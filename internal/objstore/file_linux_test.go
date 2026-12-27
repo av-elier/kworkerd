@@ -14,7 +14,7 @@ func TestReadPinnedRegularFileLinuxSymlinksAndNonRegular(t *testing.T) {
 	// 1. Valid kubelet ..data projected layout: leaf symlink -> ..data/secret.
 	mountDir := t.TempDir()
 	genDir := filepath.Join(mountDir, "..2026_12_26_00_00_00.1")
-	if err := os.Mkdir(genDir, 0o755); err != nil {
+	if err := os.Mkdir(genDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(genDir, "secret"), []byte("pinned-ok"), 0o600); err != nil {
@@ -62,7 +62,7 @@ func TestReadPinnedRegularFileLinuxSymlinksAndNonRegular(t *testing.T) {
 	// 4. Symlink inside ..data rejected.
 	inDataDir := t.TempDir()
 	inGen := filepath.Join(inDataDir, "..gen")
-	if err := os.Mkdir(inGen, 0o755); err != nil {
+	if err := os.Mkdir(inGen, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(inGen, "real"), []byte("x"), 0o600); err != nil {

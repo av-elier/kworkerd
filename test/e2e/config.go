@@ -214,14 +214,17 @@ func validateMatrixConfig(cfg Config) error {
 		{"E2E_REGISTRY_HOST", cfg.RegistryHost},
 		{"E2E_REGISTRY_NAMESPACE", cfg.RegistryNamespace},
 		{"E2E_WORKERD_V2_IMAGE", cfg.WorkerdV2Image},
-		{"E2E_MANAGER_PREV_IMAGE", cfg.ManagerPrevImage},
-		{"E2E_STAGER_MISMATCH_IMAGE", cfg.StagerMismatchImage},
 		{"E2E_STUB_IMAGE", cfg.StubImage},
 	}
 	for _, r := range required {
 		if strings.TrimSpace(r.val) == "" {
 			return fmt.Errorf("%s must be set (boot cluster with E2E_ENABLE_MATRIX=1)", r.name)
 		}
+	}
+	prevSet := strings.TrimSpace(cfg.ManagerPrevImage) != ""
+	mismatchSet := strings.TrimSpace(cfg.StagerMismatchImage) != ""
+	if prevSet != mismatchSet {
+		return fmt.Errorf("E2E_MANAGER_PREV_IMAGE and E2E_STAGER_MISMATCH_IMAGE must either both be set or both be empty")
 	}
 	return nil
 }

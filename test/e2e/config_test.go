@@ -157,6 +157,21 @@ func TestConfigFromEnvRefusesDefaultEvenWithOverrideVar(t *testing.T) {
 		t.Fatalf("matrix config mismatch: %+v", mcfg)
 	}
 
+	// Both optional prev/mismatch images omitted together is valid (e.g. initial root commit before a prior release tag).
+	noPrev := make(map[string]string, len(env))
+	for ek, ev := range env {
+		noPrev[ek] = ev
+	}
+	noPrev["E2E_MANAGER_PREV_IMAGE"] = ""
+	noPrev["E2E_STAGER_MISMATCH_IMAGE"] = ""
+	npCfg, err := configFromEnv(func(k string) string { return noPrev[k] })
+	if err != nil {
+		t.Fatalf("unexpected error with both prev/mismatch empty: %v", err)
+	}
+	if err := validateMatrixConfig(npCfg); err != nil {
+		t.Fatalf("expected validateMatrixConfig to accept both prev/mismatch empty, got: %v", err)
+	}
+
 	matrixVars := []string{
 		"E2E_REGISTRY_HOST",
 		"E2E_REGISTRY_NAMESPACE",

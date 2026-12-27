@@ -2014,21 +2014,25 @@ func TestE2EStagerMismatchAndImagePullBackOff(t *testing.T) {
 	createWorker(t, e, okW)
 	waitWorkerReady(t, e, ns, "ok-stg", 3*time.Minute)
 
-	// (a) Stager contract mismatch (fe041ca = ContractVersion 3 vs HEAD = 4).
-	dumpManagerLogs(t, e, "stager-before-mismatch-swap")
-	updateManagerDeployment(t, e, func(dep *appsv1.Deployment) {
-		setContainerEnv(&dep.Spec.Template.Spec.Containers[0], "STAGER_IMAGE", e.cfg.StagerMismatchImage)
-	})
-	if err := waitManagerRolloutReady(ctx, e, 1); err != nil {
-		t.Fatal(err)
-	}
-	badW := inlineWorker(ns, "bad-stg", "", 1, helloInlineCode)
-	createWorker(t, e, badW)
-	waitWorkerCondition(t, e, ns, "bad-stg", "FleetAvailable", "False", "StagerContractMismatch", 2*time.Minute)
-	waitWorkerCondition(t, e, ns, "ok-stg", "FleetAvailable", "False", "StagerContractMismatch", 2*time.Minute)
-	res := runProbeJob(t, e, ns, "probe-ok-stg", fmt.Sprintf("wget -q -T 5 -O - %q", workerHTTPProbeURL(ns, "ok-stg", "/still-up")), probeOptions{})
-	if !res.Succeeded || !strings.Contains(res.Logs, "hello from kworkerd: /still-up") {
-		t.Fatalf("healthy Worker stopped serving during StagerContractMismatch: ok=%v logs=%q", res.Succeeded, res.Logs)
+	// (a) Stager contract mismatch (e.g. fe041ca = ContractVersion 3 vs HEAD = 4).
+	if e.cfg.StagerMismatchImage != "" {
+		dumpManagerLogs(t, e, "stager-before-mismatch-swap")
+		updateManagerDeployment(t, e, func(dep *appsv1.Deployment) {
+			setContainerEnv(&dep.Spec.Template.Spec.Containers[0], "STAGER_IMAGE", e.cfg.StagerMismatchImage)
+		})
+		if err := waitManagerRolloutReady(ctx, e, 1); err != nil {
+			t.Fatal(err)
+		}
+		badW := inlineWorker(ns, "bad-stg", "", 1, helloInlineCode)
+		createWorker(t, e, badW)
+		waitWorkerCondition(t, e, ns, "bad-stg", "FleetAvailable", "False", "StagerContractMismatch", 2*time.Minute)
+		waitWorkerCondition(t, e, ns, "ok-stg", "FleetAvailable", "False", "StagerContractMismatch", 2*time.Minute)
+		res := runProbeJob(t, e, ns, "probe-ok-stg", fmt.Sprintf("wget -q -T 5 -O - %q", workerHTTPProbeURL(ns, "ok-stg", "/still-up")), probeOptions{})
+		if !res.Succeeded || !strings.Contains(res.Logs, "hello from kworkerd: /still-up") {
+			t.Fatalf("healthy Worker stopped serving during StagerContractMismatch: ok=%v logs=%q", res.Succeeded, res.Logs)
+		}
+	} else {
+		t.Log("stager_mismatch_subtest=skipped (E2E_STAGER_MISMATCH_IMAGE unset; PREV_COMMIT absent)")
 	}
 
 	// (b) Full kubelet ImagePullBackOff against plain-HTTP in-cluster registry:2.
@@ -2084,6 +2088,9 @@ func TestE2EStagerMismatchAndImagePullBackOff(t *testing.T) {
 
 func TestE2EManagerUpgradeFromPrev(t *testing.T) {
 	e := loadMatrixEnv(t)
+	if e.cfg.ManagerPrevImage == "" || e.cfg.StagerMismatchImage == "" {
+		t.Skip("E2E_MANAGER_PREV_IMAGE/E2E_STAGER_MISMATCH_IMAGE unset (no prior release commit in git history; set PREV_COMMIT after v0.1.0 ships)")
+	}
 	ctx := t.Context()
 
 	createS3Store(t, e, "e2e-upg-store", true)

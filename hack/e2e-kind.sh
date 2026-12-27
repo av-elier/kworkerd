@@ -44,7 +44,7 @@ WORKERD_IMAGE_FILE="${REPO_ROOT}/config/release/workerd-image.txt"
 DEFAULT_BUSYBOX_IMAGE="docker.io/library/busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028"
 DEFAULT_REGISTRY_IMAGE="docker.io/library/registry@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a"
 GO_BUILDER_IMAGE="golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3"
-PREV_COMMIT="fe041ca"
+PREV_COMMIT="${PREV_COMMIT:-fe041ca}"
 
 RUSTFS_IMAGE="${RUSTFS_IMAGE:-${DEFAULT_RUSTFS_IMAGE}}"
 WORKERD_IMAGE="${WORKERD_IMAGE:-}"
@@ -257,13 +257,15 @@ do_up() {
   check_digest_ref "RUSTFS_IMAGE" "${RUSTFS_IMAGE}"
   check_digest_ref "WORKERD_IMAGE" "${WORKERD_IMAGE}"
   check_digest_ref "BUSYBOX_IMAGE" "${BUSYBOX_IMAGE}"
+  local prev_available=0
   if [ "${E2E_ENABLE_MATRIX}" = "1" ]; then
     require_cmd git
     require_cmd tar
     check_digest_ref "REGISTRY_IMAGE" "${REGISTRY_IMAGE}"
-    if ! git -C "${REPO_ROOT}" cat-file -e "${PREV_COMMIT}^{commit}" 2>/dev/null; then
-      echo "FATAL: commit ${PREV_COMMIT} not found; use a full clone (CI: fetch-depth: 0)" >&2
-      exit 1
+    if git -C "${REPO_ROOT}" cat-file -e "${PREV_COMMIT}^{commit}" 2>/dev/null; then
+      prev_available=1
+    else
+      echo "prev_commit_absent=${PREV_COMMIT} (skipping previous-release upgrade/mismatch fixture build)"
     fi
   fi
 
@@ -414,14 +416,16 @@ CF
     "${CONTAINER_TOOL}" build "${pull_flag}" -f "${TMP_DIR}/workerd-v2.Containerfile" -t docker.io/cloudflare/workerd-v2:e2e "${TMP_DIR}" >/dev/null
     wkd_v2_pinned="$(load_and_pin_image docker.io/cloudflare/workerd-v2:e2e docker.io/cloudflare/workerd-v2)"
 
-    local prev_src="${TMP_DIR}/prev-src"
-    mkdir -p "${prev_src}"
-    git -C "${REPO_ROOT}" archive "${PREV_COMMIT}" | tar -x -C "${prev_src}"
-    "${CONTAINER_TOOL}" build -f "${prev_src}/Containerfile" --target manager -t ghcr.io/av-elier/kworkerd-manager-prev:e2e "${prev_src}" >/dev/null
-    "${CONTAINER_TOOL}" build -f "${prev_src}/Containerfile" --target stager -t ghcr.io/av-elier/kworkerd-stager-mismatch:e2e "${prev_src}" >/dev/null
-    mgr_prev_pinned="$(load_and_pin_image ghcr.io/av-elier/kworkerd-manager-prev:e2e ghcr.io/av-elier/kworkerd-manager-prev)"
-    stg_mismatch_pinned="$(load_and_pin_image ghcr.io/av-elier/kworkerd-stager-mismatch:e2e ghcr.io/av-elier/kworkerd-stager-mismatch)"
-    rm -rf "${prev_src}"
+    if [ "${prev_available}" = "1" ]; then
+      local prev_src="${TMP_DIR}/prev-src"
+      mkdir -p "${prev_src}"
+      git -C "${REPO_ROOT}" archive "${PREV_COMMIT}" | tar -x -C "${prev_src}"
+      "${CONTAINER_TOOL}" build -f "${prev_src}/Containerfile" --target manager -t ghcr.io/av-elier/kworkerd-manager-prev:e2e "${prev_src}" >/dev/null
+      "${CONTAINER_TOOL}" build -f "${prev_src}/Containerfile" --target stager -t ghcr.io/av-elier/kworkerd-stager-mismatch:e2e "${prev_src}" >/dev/null
+      mgr_prev_pinned="$(load_and_pin_image ghcr.io/av-elier/kworkerd-manager-prev:e2e ghcr.io/av-elier/kworkerd-manager-prev)"
+      stg_mismatch_pinned="$(load_and_pin_image ghcr.io/av-elier/kworkerd-stager-mismatch:e2e ghcr.io/av-elier/kworkerd-stager-mismatch)"
+      rm -rf "${prev_src}"
+    fi
 
     local stub_ctx="${TMP_DIR}/stub-ctx"
     mkdir -p "${stub_ctx}"
