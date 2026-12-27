@@ -1,0 +1,8 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Makes this directory a kustomize base, so that config/crd can reference
+# it without copying the CRDs. The files are generated from api/v1alpha1.
+resources:
+  - kworkerd.io_clusterstores.yaml
+  - kworkerd.io_workers.yaml

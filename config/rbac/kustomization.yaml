@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# The RBAC of the manager. role.yaml is generated from the markers of
+# internal/controller/rbac.go (hack/manifests.sh) and holds the ClusterRole
+# and the Role of the namespace of the controller (leader election and its
+# events); role_bindings.yaml binds both to the service account. Nothing
+# here is edited by hand except the bindings.
+resources:
+  - role.yaml
+  - role_bindings.yaml

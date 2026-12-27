@@ -1,0 +1,443 @@
+package objstore
+
+import (
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const defaultGCPMetadataURL = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+
+// GCSTarget is what probes and prefix purge need to reach the JSON API for gs://.
+type GCSTarget struct {
+	BaseURL string
+	Bucket  string
+	Base    string
+	Token   func(context.Context) (string, error)
+	HTTP    *http.Client
+}
+
+type gcpToken struct {
+	Token     string
+	ExpiresAt time.Time
+}
+
+// ServiceAccount is a Google service-account key as held in
+// GOOGLE_APPLICATION_CREDENTIALS_JSON.
+type ServiceAccount struct {
+	ClientEmail  string `json:"client_email"`
+	PrivateKeyID string `json:"private_key_id"`
+	PrivateKey   string `json:"private_key"`
+	TokenURI     string `json:"token_uri"`
+}
+
+// ParseServiceAccount reads the JSON of a service-account key and validates
+// that its RSA private key parses.
+func ParseServiceAccount(data string) (*ServiceAccount, error) {
+	var account ServiceAccount
+	if err := json.Unmarshal([]byte(data), &account); err != nil {
+		return nil, err
+	}
+	if account.ClientEmail == "" || account.PrivateKey == "" {
+		return nil, errors.New("the key holds no client_email or no private_key")
+	}
+	if _, err := privateKey(&account); err != nil {
+		return nil, err
+	}
+	return &account, nil
+}
+
+// ParseServiceAccountFile reads a Google service-account JSON key file
+// (<= 64 KiB) from a pinned regular file.
+func ParseServiceAccountFile(path string) (*ServiceAccount, error) {
+	data, err := readPinnedRegularFile(path, maxCredsFileBytes)
+	if err != nil {
+		return nil, &PurgeError{Step: "service account file", Status: "could not be read safely"}
+	}
+	account, err := ParseServiceAccount(string(data))
+	if err != nil {
+		return nil, &PurgeError{Step: "service account file", Status: "was invalid"}
+	}
+	return account, nil
+}
+
+func privateKey(account *ServiceAccount) (*rsa.PrivateKey, error) {
+	block, _ := pem.Decode([]byte(account.PrivateKey))
+	if block == nil {
+		return nil, errors.New("the private_key of the service account is not PEM")
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		key, other := x509.ParsePKCS1PrivateKey(block.Bytes)
+		if other != nil {
+			return nil, errors.New("the private_key of the service account does not parse")
+		}
+		parsed = key
+	}
+	key, ok := parsed.(*rsa.PrivateKey)
+	if !ok {
+		return nil, errors.New("the private_key of the service account is not an RSA key")
+	}
+	return key, nil
+}
+
+// TokenCache keeps one access token per service-account key and renews it
+// shortly before expiry. It is safe for concurrent use.
+type TokenCache struct {
+	mutex  sync.Mutex
+	tokens map[string]gcpToken
+	// TokenURL overrides oauth2.googleapis.com/token for tests.
+	TokenURL string
+	// HTTP posts the assertion.
+	HTTP *http.Client
+	// Now is the clock; tests move it.
+	Now func() time.Time
+	// RequestTimeout bounds token-exchange requests when HTTP is nil.
+	// Values <= 0 default to 5s so zero-value TokenCache{} is never unbounded.
+	RequestTimeout time.Duration
+}
+
+// Token returns an access token for the service account. It keeps
+// http.ErrUseLastResponse and rejects 3xx statuses before reading the body.
+func (c *TokenCache) Token(ctx context.Context, account *ServiceAccount) (string, error) {
+	key := tokenKey(account)
+	c.mutex.Lock()
+	if c.tokens == nil {
+		c.tokens = map[string]gcpToken{}
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+	now := c.Now()
+	for k, tok := range c.tokens {
+		if !now.Before(tok.ExpiresAt) {
+			delete(c.tokens, k)
+		}
+	}
+	if token, found := c.tokens[key]; found && now.Add(time.Minute).Before(token.ExpiresAt) {
+		c.mutex.Unlock()
+		return token.Token, nil
+	}
+	tokenURL := c.tokenURL()
+	client := c.HTTP
+	timeout := c.RequestTimeout
+	if timeout <= 0 {
+		timeout = metadataRequestTimeout
+	}
+	c.mutex.Unlock()
+
+	assertion, err := SignAssertion(account, tokenURL, now)
+	if err != nil {
+		return "", err
+	}
+	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:jwt-bearer"}, "assertion": {assertion}}
+	if client == nil {
+		client = &http.Client{
+			Timeout: timeout,
+			// Stop without following redirects so the signed assertion never
+			// leaves for another server; 3xx is rejected below before reading.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := client.Do(req)
+	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return "", &ProbeError{Step: "request of the probe for an access token", Status: "did not answer in time or could not be reached"}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return "", StatusError("request for an access token", resp.StatusCode)
+	}
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
+	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusBadRequest && strings.Contains(string(data), `"invalid_grant"`) {
+			return "", &ProbeError{Step: "request for an access token", Status: "answered HTTP 400 invalid_grant", CredentialsRefused: true}
+		}
+		return "", StatusError("request for an access token", resp.StatusCode)
+	}
+	var body struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int64  `json:"expires_in"`
+	}
+	if err := json.Unmarshal(data, &body); err != nil || body.AccessToken == "" {
+		return "", errors.New("answered without an access token")
+	}
+	expiresIn := time.Hour
+	if body.ExpiresIn > 0 {
+		expiresIn = time.Duration(body.ExpiresIn) * time.Second
+	}
+	c.mutex.Lock()
+	c.tokens[key] = gcpToken{Token: body.AccessToken, ExpiresAt: now.Add(expiresIn)}
+	c.mutex.Unlock()
+	return body.AccessToken, nil
+}
+
+func tokenKey(account *ServiceAccount) string {
+	sum := sha256.Sum256([]byte(account.ClientEmail + "\x00" + account.PrivateKeyID + "\x00" + account.PrivateKey))
+	return string(sum[:])
+}
+
+func (c *TokenCache) tokenURL() string {
+	if c.TokenURL != "" {
+		return c.TokenURL
+	}
+	return "https://oauth2.googleapis.com/token"
+}
+
+// SignAssertion signs an RS256 JWT assertion for a Google service account.
+func SignAssertion(account *ServiceAccount, audience string, now time.Time) (string, error) {
+	key, err := privateKey(account)
+	if err != nil {
+		return "", err
+	}
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
+	claims, err := json.Marshal(struct {
+		Iss   string `json:"iss"`
+		Sub   string `json:"sub"`
+		Aud   string `json:"aud"`
+		Scope string `json:"scope"`
+		Iat   int64  `json:"iat"`
+		Exp   int64  `json:"exp"`
+	}{
+		Iss:   account.ClientEmail,
+		Sub:   account.ClientEmail,
+		Aud:   audience,
+		Scope: "https://www.googleapis.com/auth/devstorage.read_write",
+		Iat:   now.Unix(),
+		Exp:   now.Add(time.Hour).Unix(),
+	})
+	if err != nil {
+		return "", err
+	}
+	payload := base64.RawURLEncoding.EncodeToString(claims)
+	sum := sha256.Sum256([]byte(header + "." + payload))
+	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
+	if err != nil {
+		return "", err
+	}
+	return header + "." + payload + "." + base64.RawURLEncoding.EncodeToString(signature), nil
+}
+
+// LoadGCPMetadataToken fetches a short-lived access token from the GKE
+// metadata server. Empty tokenURL selects the standard metadata server URL.
+// It bypasses HTTP(S)_PROXY, refuses redirects, requires HTTP 200 and response
+// header Metadata-Flavor: Google, and caps the JSON response at 64 KiB.
+func LoadGCPMetadataToken(ctx context.Context, client *http.Client, tokenURL string) (string, error) {
+	if tokenURL == "" {
+		tokenURL = defaultGCPMetadataURL
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tokenURL, nil)
+	if err != nil {
+		return "", &PurgeError{Step: "metadata token", Status: "failed to build request"}
+	}
+	req.Header.Set("Metadata-Flavor", "Google")
+	hc := directNoProxyClient(client, metadataRequestTimeout)
+	resp, err := hc.Do(req)
+	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if errors.Is(err, errRedirectRefused) {
+			return "", &PurgeError{Step: "metadata token", Status: "refused redirect"}
+		}
+		return "", &PurgeError{Step: "metadata token", Status: "endpoint unreachable"}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return "", &PurgeError{Step: "metadata token", Status: "refused redirect"}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", purgeStatusError("metadata token", resp.StatusCode)
+	}
+	if resp.Header.Get("Metadata-Flavor") != "Google" {
+		return "", &PurgeError{Step: "metadata token", Status: "missing metadata flavor header"}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCredsFileBytes+1))
+	if err != nil || int64(len(body)) > maxCredsFileBytes {
+		return "", &PurgeError{Step: "metadata token", Status: "response exceeded limit or failed"}
+	}
+	var payload struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil || payload.AccessToken == "" {
+		return "", &PurgeError{Step: "metadata token", Status: "response was invalid"}
+	}
+	return payload.AccessToken, nil
+}
+
+type gcsListResponse struct {
+	NextPageToken string `json:"nextPageToken"`
+	Items         []struct {
+		Name string `json:"name"`
+	} `json:"items"`
+}
+
+// PurgeGCS deletes every object under fullPrefix via the GCS JSON API using
+// nextPageToken pagination and individual DELETE requests. fullPrefix is the
+// complete prefix (target.Base is not prepended). Every object name in a page
+// is validated against fullPrefix before any DELETE on that page is issued.
+func PurgeGCS(ctx context.Context, target *GCSTarget, fullPrefix string, pageSize int) (PurgeResult, error) {
+	if target == nil || target.BaseURL == "" || target.Bucket == "" || target.Token == nil {
+		return PurgeResult{}, &PurgeError{Step: "target", Status: "is invalid"}
+	}
+	if err := validatePurgeArgPrefix(fullPrefix); err != nil {
+		return PurgeResult{}, err
+	}
+	if pageSize < 1 || pageSize > MaxPurgePageSize {
+		return PurgeResult{}, &PurgeError{Step: "page size", Status: "is out of bounds"}
+	}
+	token, err := target.Token(ctx)
+	if err != nil || token == "" {
+		var pe *PurgeError
+		if errors.As(err, &pe) {
+			return PurgeResult{}, pe
+		}
+		var pr *ProbeError
+		if errors.As(err, &pr) {
+			return PurgeResult{}, &PurgeError{Step: "token", Status: pr.Status}
+		}
+		return PurgeResult{}, &PurgeError{Step: "token", Status: "failed"}
+	}
+
+	client := purgeHTTPClient(target.HTTP)
+	baseURL := strings.TrimRight(target.BaseURL, "/")
+	listPage := func(pageToken string) (gcsListResponse, error) {
+		q := url.Values{
+			"prefix":     {fullPrefix},
+			"maxResults": {strconv.Itoa(pageSize)},
+		}
+		if pageToken != "" {
+			q.Set("pageToken", pageToken)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/storage/v1/b/"+target.Bucket+"/o?"+q.Encode(), nil)
+		if err != nil {
+			return gcsListResponse{}, &PurgeError{Step: "list", Status: "failed to build request"}
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := client.Do(req)
+		if err != nil {
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			if errors.Is(err, errRedirectRefused) {
+				return gcsListResponse{}, &PurgeError{Step: "list", Status: "refused redirect"}
+			}
+			return gcsListResponse{}, &PurgeError{Step: "list", Status: "request failed"}
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+			return gcsListResponse{}, &PurgeError{Step: "list", Status: "refused redirect"}
+		}
+		if resp.StatusCode != http.StatusOK {
+			return gcsListResponse{}, purgeStatusError("list", resp.StatusCode)
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, MaxListBodyBytes+1))
+		if err != nil {
+			return gcsListResponse{}, &PurgeError{Step: "list", Status: "read failed"}
+		}
+		if int64(len(data)) > MaxListBodyBytes {
+			return gcsListResponse{}, &PurgeError{Step: "list", Status: "response exceeded limit"}
+		}
+		var parsed gcsListResponse
+		if err := json.Unmarshal(data, &parsed); err != nil {
+			return gcsListResponse{}, &PurgeError{Step: "list", Status: "response JSON was invalid"}
+		}
+		return parsed, nil
+	}
+
+	deleteName := func(name string) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, baseURL+"/storage/v1/b/"+target.Bucket+"/o/"+url.PathEscape(name), nil)
+		if err != nil {
+			return &PurgeError{Step: "delete", Status: "failed to build request"}
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := client.Do(req)
+		if err != nil {
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			if errors.Is(err, errRedirectRefused) {
+				return &PurgeError{Step: "delete", Status: "refused redirect"}
+			}
+			return &PurgeError{Step: "delete", Status: "request failed"}
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+			return &PurgeError{Step: "delete", Status: "refused redirect"}
+		}
+		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
+			return purgeStatusError("delete", resp.StatusCode)
+		}
+		return nil
+	}
+
+	var res PurgeResult
+	seenTokens := map[string]bool{}
+	pageToken := ""
+	emptyPages := 0
+	for {
+		if res.Pages >= MaxPurgePages {
+			return res, &PurgeError{Step: "list", Status: "exceeded page limit"}
+		}
+		page, err := listPage(pageToken)
+		if err != nil {
+			return res, err
+		}
+		res.Pages++
+
+		// Validate every object name in the page before issuing any DELETE on that page.
+		names := make([]string, 0, len(page.Items))
+		for _, item := range page.Items {
+			if !strings.HasPrefix(item.Name, fullPrefix) {
+				return res, &PurgeError{Step: "prefix guard", Status: "rejected out-of-prefix key"}
+			}
+			names = append(names, item.Name)
+		}
+		for _, name := range names {
+			if err := deleteName(name); err != nil {
+				return res, err
+			}
+			res.Deleted++
+		}
+		if page.NextPageToken == "" {
+			return res, nil
+		}
+		if len(page.NextPageToken) > MaxContinuationTokenBytes {
+			return res, &PurgeError{Step: "list", Status: "returned invalid page token"}
+		}
+		if seenTokens[page.NextPageToken] {
+			return res, &PurgeError{Step: "list", Status: "repeated page token"}
+		}
+		if len(names) == 0 {
+			emptyPages++
+			if emptyPages > MaxEmptyPages {
+				return res, &PurgeError{Step: "list", Status: "exceeded empty page limit"}
+			}
+		} else {
+			emptyPages = 0
+		}
+		seenTokens[page.NextPageToken] = true
+		pageToken = page.NextPageToken
+	}
+}

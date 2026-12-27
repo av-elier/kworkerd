@@ -1,0 +1,190 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/av-elier/kworkerd/internal/stagercontract"
+)
+
+func TestRunPurgeCLI(t *testing.T) {
+	const canary = "CANARY_PURGE_CLI_SECRET"
+
+	t.Run("contract validation and precedence", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			args    []string
+			want    int
+			wantMsg string
+			forbid  []string
+		}{
+			{"missing contract", []string{"purge", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1"}, stagercontract.ExitUsage, msgInvalidContract, nil},
+			{"old contract 3", []string{"purge", "--contract=3"}, stagercontract.ExitContractMismatch, msgUnsupportedContract, []string{"3"}},
+			{"future contract 5", []string{"purge", "--contract=5"}, stagercontract.ExitContractMismatch, msgUnsupportedContract, []string{"5"}},
+			{"duplicate contract", []string{"purge", "--contract=4", "--contract=4"}, stagercontract.ExitUsage, msgInvalidContract, nil},
+			{"help returns usage", []string{"purge", "--help"}, stagercontract.ExitUsage, "usage: stager purge", nil},
+			{"unknown eq flag before mismatch", []string{"purge", "--future=" + canary, "--contract=3"}, stagercontract.ExitContractMismatch, msgUnsupportedContract, []string{canary}},
+			{"bool flag advances to mismatch", []string{"purge", "--allow-http-bucket-endpoints", "--contract=3"}, stagercontract.ExitContractMismatch, msgUnsupportedContract, nil},
+			{"value flag skips value to mismatch", []string{"purge", "--bucket-prefix", "x", "--contract=3"}, stagercontract.ExitContractMismatch, msgUnsupportedContract, nil},
+			{"value flag consumes --contract=3", []string{"purge", "--bucket-prefix", "--contract=3"}, stagercontract.ExitUsage, msgInvalidContract, nil},
+			{"duplicate bucket-prefix", []string{"purge", "--contract=4", "--bucket-prefix=s3://mybucket/ns/w1/", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1"}, stagercontract.ExitUsage, "invalid purge flags", nil},
+			{"empty optional endpoint", []string{"purge", "--contract=4", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--endpoint="}, stagercontract.ExitUsage, "empty optional purge flag", nil},
+			{"positional arg rejected", []string{"purge", "--contract=4", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "extra"}, stagercontract.ExitUsage, "unexpected positional", nil},
+			{"gs rejects endpoint", []string{"purge", "--contract=4", "--bucket-prefix=gs://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--endpoint=https://example.com"}, stagercontract.ExitUsage, "gs://", nil},
+			{"gs rejects region", []string{"purge", "--contract=4", "--bucket-prefix=gs://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--region=us-east1"}, stagercontract.ExitUsage, "gs://", nil},
+			{"gs rejects ca-file", []string{"purge", "--contract=4", "--bucket-prefix=gs://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--ca-file=/tmp/ca.pem"}, stagercontract.ExitUsage, "gs://", nil},
+			{"gs rejects allow-http-bucket-endpoints=false", []string{"purge", "--contract=4", "--bucket-prefix=gs://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--allow-http-bucket-endpoints=false"}, stagercontract.ExitUsage, "gs://", nil},
+			{"page-size 0", []string{"purge", "--contract=4", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--page-size=0"}, stagercontract.ExitUsage, "invalid --page-size", nil},
+			{"page-size 1001", []string{"purge", "--contract=4", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--page-size=1001"}, stagercontract.ExitUsage, "invalid --page-size", nil},
+			{"invalid prefix cross-ns canary", []string{"purge", "--contract=4", "--bucket-prefix=s3://mybucket/bad-ns/w1/" + canary, "--worker-namespace=ns", "--worker-name=w1"}, stagercontract.ExitUsage, "invalid purge prefix", []string{canary}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				code, outStr, errStr, procStr := captureRun(t, tc.args)
+				if code != tc.want {
+					t.Fatalf("code=%d want=%d stderr=%q", code, tc.want, errStr)
+				}
+				if tc.wantMsg != "" && !strings.Contains(errStr, tc.wantMsg) {
+					t.Fatalf("stderr=%q missing %q", errStr, tc.wantMsg)
+				}
+				combined := outStr + errStr + procStr
+				for _, f := range tc.forbid {
+					if strings.Contains(combined, f) {
+						t.Fatalf("leaked %q in output: %q", f, combined)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("S3 happy path and sanitized output", func(t *testing.T) {
+		dir := t.TempDir()
+		credsPath := filepath.Join(dir, "creds")
+		if err := os.WriteFile(credsPath, []byte("AWS_ACCESS_KEY_ID=AK\nAWS_SECRET_ACCESS_KEY="+canary+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		page := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				if page == 0 {
+					page++
+					_, _ = fmt.Fprintf(w, `<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>p2</NextContinuationToken><Contents><Key>ns/w1/secret-%s-1</Key></Contents><Contents><Key>ns/w1/k2</Key></Contents></ListBucketResult>`, canary)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>ns/w1/k3</Key></Contents></ListBucketResult>`)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		t.Cleanup(srv.Close)
+
+		code, outStr, errStr, procStr := captureRun(t, []string{
+			"purge", "--contract=4",
+			"--bucket-prefix=s3://mybucket/ns/w1/",
+			"--worker-namespace=ns", "--worker-name=w1",
+			"--endpoint=" + srv.URL,
+			"--creds-file=" + credsPath,
+			"--allow-http-bucket-endpoints=true",
+			"--page-size=2",
+		})
+		if code != stagercontract.ExitOK {
+			t.Fatalf("S3 purge code=%d stderr=%q", code, errStr)
+		}
+		if outStr != "purged bucket=mybucket deleted=3 pages=2\n" {
+			t.Fatalf("stdout = %q", outStr)
+		}
+		if strings.Contains(outStr+errStr+procStr, canary) {
+			t.Fatalf("canary leaked: out=%q err=%q proc=%q", outStr, errStr, procStr)
+		}
+	})
+
+	t.Run("GCS happy paths with key file and ambient metadata", func(t *testing.T) {
+		gcsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"items": []map[string]string{{"name": "ns/w1/obj1"}},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		t.Cleanup(gcsSrv.Close)
+
+		tokSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok-" + canary, "expires_in": 3600})
+		}))
+		t.Cleanup(tokSrv.Close)
+
+		metaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Metadata-Flavor") != "Google" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Metadata-Flavor", "Google")
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "meta-" + canary})
+		}))
+		t.Cleanup(metaSrv.Close)
+
+		origBase, origTok, origMeta := gcsBaseURL, gcsTokenURL, gcpMetadataURL
+		t.Cleanup(func() { gcsBaseURL, gcsTokenURL, gcpMetadataURL = origBase, origTok, origMeta })
+		gcsBaseURL, gcsTokenURL, gcpMetadataURL = gcsSrv.URL, tokSrv.URL, metaSrv.URL
+
+		// Key file path.
+		rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkcs8, err := x509.MarshalPKCS8PrivateKey(rsaKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pemKey := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
+		saBytes, _ := json.Marshal(map[string]string{
+			"client_email": "purge@example.iam.gserviceaccount.com",
+			"private_key":  string(pemKey),
+		})
+		saPath := filepath.Join(t.TempDir(), "sa.json")
+		if err := os.WriteFile(saPath, saBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, outStr, errStr, procStr := captureRun(t, []string{
+			"purge", "--contract=4", "--bucket-prefix=gs://mybucket/ns/w1/",
+			"--worker-namespace=ns", "--worker-name=w1", "--creds-file=" + saPath,
+		})
+		if code != stagercontract.ExitOK || outStr != "purged bucket=mybucket deleted=1 pages=1\n" {
+			t.Fatalf("GCS key-file purge: code=%d out=%q err=%q", code, outStr, errStr)
+		}
+		if strings.Contains(outStr+errStr+procStr, canary) {
+			t.Fatalf("canary leaked in GCS key-file purge")
+		}
+
+		// Ambient metadata path (no --creds-file).
+		code, outStr, errStr, procStr = captureRun(t, []string{
+			"purge", "--contract=4", "--bucket-prefix=gs://mybucket/ns/w1/",
+			"--worker-namespace=ns", "--worker-name=w1",
+		})
+		if code != stagercontract.ExitOK || outStr != "purged bucket=mybucket deleted=1 pages=1\n" {
+			t.Fatalf("GCS ambient purge: code=%d out=%q err=%q", code, outStr, errStr)
+		}
+		if strings.Contains(outStr+errStr+procStr, canary) {
+			t.Fatalf("canary leaked in GCS ambient purge")
+		}
+	})
+
+	t.Run("formatPurgeError hides non-StagerError text", func(t *testing.T) {
+		if got := formatPurgeError(errors.New(canary)); got != "internal purge error" || strings.Contains(got, canary) {
+			t.Fatalf("formatPurgeError leaked: %q", got)
+		}
+	})
+}

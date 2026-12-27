@@ -1,0 +1,91 @@
+# The manager talks to nobody and is talked to by nobody: the metrics are
+# on 127.0.0.1, and the probes come from the kubelet, which the network
+# plugin of the cluster admits from the node. It leaves the cluster
+# towards the API server, towards DNS, and towards the buckets its
+# ClusterStores name on 443.
+#
+# The base alone does not start (the manager refuses an image that is not
+# pinned by digest), and the base alone does not reach the API server
+# either: the CIDR below is the documentation range of RFC 5737, which
+# routes nowhere. A release overlay replaces it with what the cluster
+# needs. The Kubernetes API is implementation-specific about whether a
+# policy is evaluated on the service address or on the address of the
+# endpoint behind it, so the overlay chooses one of:
+#   - the service network (kubectl get cm -n kube-system kubeadm-config
+#     or the service CIDR of the cluster), which works where the policy is
+#     evaluated before the translation;
+#   - the address of the API server endpoint (kubectl get endpoints
+#     kubernetes), as a /32, which works where it is evaluated after.
+# On the network plugin of k3s neither is seen: the traffic of the
+# manager to the API server met no rule of its policy in the k3d runs
+# of Blocks 2 and 3, so the RBAC, not the policy, is the boundary there.
+# The ports cover both the 443 of a service and the 6443 of k3s.
+#
+# DNS: the rule names the pods labelled k8s-app: kube-dns in the
+# namespace labelled kubernetes.io/metadata.name: kube-system, where a
+# cluster that runs CoreDNS in kube-system has them. A cluster whose DNS
+# lives elsewhere patches the two selectors.
+#
+# Buckets: the probe of a ClusterStore (Block 3 of the roadmap) resolves
+# the name of the bucket and dials it on TCP 443. The rule admits every
+# address outside the private, link-local, and shared blocks, which
+# no public bucket has; an overlay narrows it the way it narrows the
+# block of the API server. No IPv6 address is admitted. A store whose
+# spec.endpoint is a private address, another port, or http needs a rule
+# from the overlay of the release, with its block and its port. On the
+# network plugin of k3s, the policy compares the address of the pod
+# behind a Service with the rule, not the address of the Service: a
+# bucket reached through a Service inside the cluster needs a rule that
+# names the address of the pod or the pod network of the cluster, and a
+# rule on the service network does not admit it (the k3d run of Block
+# 3, on one node).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kworkerd-controller
+  namespace: kworkerd-controller
+  labels:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: manager
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kworkerd
+      app.kubernetes.io/component: manager
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.0/24
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 6443
+    - to:
+        - podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+          namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 100.64.0.0/10
+      ports:
+        - protocol: TCP
+          port: 443

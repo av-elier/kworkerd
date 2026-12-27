@@ -1,0 +1,258 @@
+# Reusable workflow: build a pre-bundled Worker ("no_bundle": true) into a slim
+# FROM scratch OCI artifact, push it, and pin the immutable @sha256:... digest
+# into a Worker manifest. Call it from your app repo's CI:
+#
+#   jobs:
+#     release:
+#       permissions: { contents: write, packages: write }
+#       # Replace @main with the published v0.1.0 release commit SHA once available.
+#       uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@main
+#       with:
+#         image: ghcr.io/acme/agents-app
+#         build: npm ci && npx esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js
+#         manifest: deploy/worker.yaml
+#       secrets: inherit
+#
+# SECURITY WARNING: inputs.build executes a caller-supplied shell command. Pass
+# only trusted static strings from your own workflow YAML — never untrusted PR
+# data or dynamic input. GITHUB_TOKEN is only sent when registry is ghcr.io.
+#
+# CI needs only a registry token (GITHUB_TOKEN) and Git access — never
+# ClusterStore bucket credentials.
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: "OCI repository to push, e.g. ghcr.io/acme/agents-app"
+        type: string
+        required: true
+      registry:
+        description: "Registry to log in to (only ghcr.io is allowed with GITHUB_TOKEN)"
+        type: string
+        required: false
+        default: ghcr.io
+      tag:
+        description: "Image tag (empty defaults to github.sha; Worker manifest always pins the digest)"
+        type: string
+        required: false
+        default: ""
+      dockerfile:
+        description: "Containerfile path in the caller repo (default: Containerfile with FROM scratch + COPY dist/ /)"
+        type: string
+        required: false
+        default: Containerfile
+      context:
+        description: "Build context in the caller repo"
+        type: string
+        required: false
+        default: .
+      build:
+        description: "Trusted static shell command producing dist/ before the image build (empty = dist/ already present)"
+        type: string
+        required: false
+        default: ""
+      manifest:
+        description: "Tracked Worker manifest path to pin the digest into, e.g. deploy/worker.yaml (empty = do not pin)"
+        type: string
+        required: false
+        default: ""
+    outputs:
+      digest:
+        description: "Digest of the pushed artifact, sha256:..."
+        value: ${{ jobs.release.outputs.digest }}
+      reference:
+        description: "Digest-pinned reference, <image>@sha256:..."
+        value: ${{ jobs.release.outputs.reference }}
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
+      reference: ${{ steps.digest.outputs.reference }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Validate workflow inputs
+        id: validate
+        shell: bash
+        env:
+          INPUT_REGISTRY: ${{ inputs.registry }}
+          INPUT_IMAGE: ${{ inputs.image }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DOCKERFILE: ${{ inputs.dockerfile }}
+          INPUT_CONTEXT: ${{ inputs.context }}
+        run: |
+          set -euo pipefail
+          if [ "${INPUT_REGISTRY}" != "ghcr.io" ]; then
+            echo "FATAL: only registry ghcr.io is permitted with GITHUB_TOKEN" >&2
+            exit 1
+          fi
+          case "${INPUT_IMAGE}" in
+            *$'\n'*|*$'\r'*) echo "FATAL: invalid image repository" >&2; exit 1 ;;
+          esac
+          if ! printf '%s' "${INPUT_IMAGE}" | grep -Eq '^[a-z0-9][a-z0-9._/-]*$'; then
+            echo "FATAL: invalid image repository" >&2
+            exit 1
+          fi
+          img_host="${INPUT_IMAGE%%/*}"
+          if [ "${img_host}" != "${INPUT_REGISTRY}" ]; then
+            echo "FATAL: image host (${img_host}) must match registry (${INPUT_REGISTRY})" >&2
+            exit 1
+          fi
+          resolved_tag="${INPUT_TAG:-${GITHUB_SHA}}"
+          case "${resolved_tag}" in
+            *$'\n'*|*$'\r'*) echo "FATAL: invalid image tag" >&2; exit 1 ;;
+          esac
+          if ! printf '%s' "${resolved_tag}" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$'; then
+            echo "FATAL: invalid image tag" >&2
+            exit 1
+          fi
+          check_rel_path() {
+            local label="$1"
+            local val="$2"
+            case "${val}" in
+              ""|/*|*/|*\\*|..|../*|*/..|*/../*|*$'\n'*|*$'\r'*)
+                echo "FATAL: ${label} must be a clean relative path without .., backslashes, or trailing /" >&2
+                exit 1
+                ;;
+            esac
+            if [ -L "${val}" ]; then
+              echo "FATAL: ${label} must not be a symlink" >&2
+              exit 1
+            fi
+          }
+          check_rel_path "dockerfile" "${INPUT_DOCKERFILE}"
+          if [ "${INPUT_CONTEXT}" != "." ]; then
+            check_rel_path "context" "${INPUT_CONTEXT}"
+          fi
+          printf 'tag=%s\n' "${resolved_tag}" >> "${GITHUB_OUTPUT}"
+          printf 'image=%s\n' "${INPUT_IMAGE}" >> "${GITHUB_OUTPUT}"
+      - name: Build bundle into dist/
+        if: inputs.build != ''
+        shell: bash
+        env:
+          BUILD_CMD: ${{ inputs.build }}
+        run: bash -euo pipefail -c "${BUILD_CMD}"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ inputs.registry }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        id: build
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          push: true
+          tags: ${{ steps.validate.outputs.image }}:${{ steps.validate.outputs.tag }}
+      - name: Validate and emit digest outputs
+        id: digest
+        shell: bash
+        env:
+          IMAGE: ${{ steps.validate.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          case "${DIGEST}${IMAGE}" in
+            *$'\n'*|*$'\r'*) echo "FATAL: unexpected newline in output value" >&2; exit 1 ;;
+          esac
+          if ! printf '%s' "${DIGEST}" | grep -Eq '^sha256:[a-f0-9]{64}$'; then
+            echo "FATAL: unexpected digest format" >&2
+            exit 1
+          fi
+          if ! printf '%s' "${IMAGE}" | grep -Eq '^[a-z0-9][a-z0-9._/-]*$'; then
+            echo "FATAL: unexpected image format" >&2
+            exit 1
+          fi
+          printf 'digest=%s\n' "${DIGEST}" >> "${GITHUB_OUTPUT}"
+          printf 'reference=%s@%s\n' "${IMAGE}" "${DIGEST}" >> "${GITHUB_OUTPUT}"
+
+  pin:
+    needs: release
+    if: inputs.manifest != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install SHA-256 verified yq
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin_dir="${RUNNER_TEMP}/yq-bin"
+          mkdir -p "${bin_dir}"
+          curl -fsSL --retry 3 https://github.com/mikefarah/yq/releases/download/v4.45.4/yq_linux_amd64 -o "${bin_dir}/yq"
+          echo "b96de04645707e14a12f52c37e6266832e03c29e95b9b139cddcae7314466e69  ${bin_dir}/yq" | sha256sum -c -
+          chmod 0755 "${bin_dir}/yq"
+          echo "${bin_dir}" >> "${GITHUB_PATH}"
+      - name: Pin digest in Worker manifest
+        shell: bash
+        env:
+          REF: ${{ needs.release.outputs.reference }}
+          MANIFEST: ${{ inputs.manifest }}
+          GH_TOKEN_FOR_PUSH: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-}" != "branch" ] || [ -z "${GITHUB_REF_NAME:-}" ]; then
+            echo "FATAL: manifest pinning requires a branch ref trigger" >&2
+            exit 1
+          fi
+          case "${REF}" in
+            *$'\n'*|*$'\r'*) echo "FATAL: unexpected newline in reference" >&2; exit 1 ;;
+          esac
+          if ! printf '%s' "${REF}" | grep -Eq '^ghcr\.io/[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}$'; then
+            echo "FATAL: invalid digest-pinned ghcr.io reference" >&2
+            exit 1
+          fi
+          case "${MANIFEST}" in
+            ""|/*|*/|*\\*|..|../*|*/..|*/../*|*$'\n'*|*$'\r'*)
+              echo "FATAL: manifest must be a clean relative path without .., backslashes, or trailing /" >&2
+              exit 1
+              ;;
+          esac
+          if [ -L "${MANIFEST}" ] || [ ! -f "${MANIFEST}" ]; then
+            echo "FATAL: manifest must be a regular non-symlink file" >&2
+            exit 1
+          fi
+          git ls-files --error-unmatch -- "${MANIFEST}" >/dev/null
+
+          matched="$(yq 'select(.kind == "Worker" and .apiVersion == "kworkerd.io/v1alpha1") | .metadata.name' "${MANIFEST}")"
+          if [ -z "${matched}" ]; then
+            echo "FATAL: no kworkerd.io/v1alpha1 Worker document found in ${MANIFEST}" >&2
+            exit 1
+          fi
+          export REF
+          yq -i '(select(.kind == "Worker" and .apiVersion == "kworkerd.io/v1alpha1") | .spec.source.oci.reference) = strenv(REF)' -- "${MANIFEST}"
+          if git diff --quiet -- "${MANIFEST}"; then
+            echo "manifest already pinned to ${REF}"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --only -m "[pin] ${REF}" -- "${MANIFEST}"
+
+          askpass="$(mktemp "${RUNNER_TEMP}/git-askpass.XXXXXX")"
+          trap 'rm -f "${askpass}"' EXIT
+          cat > "${askpass}" <<'SH'
+          #!/usr/bin/env bash
+          case "${1:-}" in
+            Username*) printf '%s\n' "x-access-token" ;;
+            Password*) printf '%s\n' "${GH_TOKEN_FOR_PUSH}" ;;
+          esac
+          SH
+          chmod 0700 "${askpass}"
+          GIT_ASKPASS="${askpass}" GIT_TERMINAL_PROMPT=0 git push origin "HEAD:refs/heads/${GITHUB_REF_NAME}"

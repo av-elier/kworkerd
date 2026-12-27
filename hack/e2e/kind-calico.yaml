@@ -1,0 +1,29 @@
+# Kind cluster config for kworkerd Block 8 e2e verification.
+# - disableDefaultCNI: true lets hack/e2e-kind.sh install Calico v3.33.1
+#   (iptables dataplane) so NetworkPolicy rules are enforced.
+# - kubeadmConfigPatches explicitly enables OwnerReferencesPermissionEnforcement
+#   alongside NodeRestriction (deviating from stock kubeadm/kind default of
+#   NodeRestriction only) to match the envtest harness and prove live
+#   blockOwnerDeletion enforcement.
+# - containerdConfigPatches points containerd at /etc/containerd/certs.d so
+#   hack/e2e-kind.sh (under E2E_ENABLE_MATRIX=1) can mount a per-registry
+#   hosts.toml targeting svc/registry's ClusterIP over plain HTTP.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  disableDefaultCNI: true
+  podSubnet: 10.244.0.0/16
+  serviceSubnet: 10.96.0.0/16
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".registry]
+      config_path = "/etc/containerd/certs.d"
+kubeadmConfigPatches:
+  - |
+    kind: ClusterConfiguration
+    apiServer:
+      extraArgs:
+        enable-admission-plugins: NodeRestriction,OwnerReferencesPermissionEnforcement
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.32.2@sha256:f226345927d7e348497136874b6d207e0b32cc52154ad8323129352923a3142f

@@ -1,0 +1,345 @@
+package stager
+
+import (
+	"os"
+	"regexp"
+	"strings"
+
+	"github.com/av-elier/kworkerd/internal/stagercontract"
+)
+
+// ConfigOptions selects inline or OCI validation semantics for
+// ValidateAndNormalizeConfig.
+type ConfigOptions struct {
+	WorkerName string
+	Inline     bool
+}
+
+var (
+	bindingNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	drivePrefixPattern = regexp.MustCompile(`^[A-Za-z]:`)
+
+	// allowedTopLevelKeys holds the 19 cluster-supported keys from
+	// docs/architecture.md §3 plus the 8 deploy-only keys verified on
+	// workerd 2026-12-17 in probe-5-2-types.log. "secrets" is deliberately
+	// excluded per architecture.md §3.
+	allowedTopLevelKeys = map[string]struct{}{
+		// Cluster-supported keys (19).
+		"$schema":               {},
+		"name":                  {},
+		"main":                  {},
+		"compatibility_date":    {},
+		"compatibility_flags":   {},
+		"vars":                  {},
+		"durable_objects":       {},
+		"exports":               {},
+		"migrations":            {},
+		"kv_namespaces":         {},
+		"r2_buckets":            {},
+		"triggers":              {},
+		"queues":                {},
+		"workflows":             {},
+		"d1_databases":          {},
+		"secrets_store_secrets": {},
+		"ratelimits":            {},
+		"assets":                {},
+		"no_bundle":             {},
+		// Deploy-only keys ignored by workerd with a warning (8).
+		"observability":      {},
+		"account_id":         {},
+		"workers_dev":        {},
+		"preview_urls":       {},
+		"routes":             {},
+		"route":              {},
+		"upload_source_maps": {},
+		"logpush":            {},
+	}
+
+	forbiddenEncodedPathTokens = []string{
+		"%2e", "%2f", "%5c", "%00",
+		"%252e", "%252f", "%255c", "%2500",
+	}
+)
+
+// ValidateAndNormalizeConfig strips JSONC, parses strictly, rejects duplicate
+// keys (exit 11 for direct children of top-level vars, exit 10 otherwise),
+// enforces the top-level allowlist, validates triggers, main, assets, and vars
+// binding names, applies inline or OCI field rules, and returns canonical JSON.
+// All returned errors are *stagercontract.StagerError with fixed messages.
+func ValidateAndNormalizeConfig(raw []byte, opts ConfigOptions) ([]byte, map[string]any, error) {
+	if !stagercontract.ValidWorkerName(opts.WorkerName) {
+		return nil, nil, &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "invalid worker name"}
+	}
+	stripped, err := stripJSONC(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := parseWranglerJSON(stripped)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := checkNoDuplicateKeys(stripped); err != nil {
+		return nil, nil, err
+	}
+	for k := range cfg {
+		if _, ok := allowedTopLevelKeys[k]; !ok {
+			return nil, nil, invalidWranglerErr("wrangler.json contains unsupported top-level key")
+		}
+	}
+	if err := validateTriggers(cfg); err != nil {
+		return nil, nil, err
+	}
+	if err := validateMainField(cfg, !opts.Inline); err != nil {
+		return nil, nil, err
+	}
+	if err := validateAssetsField(cfg, opts.Inline); err != nil {
+		return nil, nil, err
+	}
+	if err := validateVarsField(cfg); err != nil {
+		return nil, nil, err
+	}
+
+	cfg["name"] = opts.WorkerName
+	if opts.Inline {
+		cfg["main"] = indexFileName
+		cfg["no_bundle"] = true
+		if rawDate, present := cfg["compatibility_date"]; !present {
+			cfg["compatibility_date"] = stagercontract.DefaultCompatibilityDate
+		} else if dateStr, ok := rawDate.(string); !ok || !validCompatibilityDate(dateStr) {
+			return nil, nil, invalidWranglerErr("wrangler.json compatibility_date is invalid or out of supported range")
+		}
+	} else {
+		nb, ok := cfg["no_bundle"].(bool)
+		if !ok || !nb {
+			return nil, nil, invalidWranglerErr("wrangler.json must set no_bundle to true")
+		}
+		rawDate, present := cfg["compatibility_date"]
+		if !present {
+			return nil, nil, invalidWranglerErr("wrangler.json compatibility_date is required")
+		}
+		if dateStr, ok := rawDate.(string); !ok || !validCompatibilityDate(dateStr) {
+			return nil, nil, invalidWranglerErr("wrangler.json compatibility_date is invalid or out of supported range")
+		}
+	}
+
+	canonical, err := encodeCanonicalJSON(cfg)
+	if err != nil {
+		return nil, nil, invalidWranglerErr("failed to encode canonical wrangler.json")
+	}
+	return canonical, cfg, nil
+}
+
+func validateTriggers(cfg map[string]any) error {
+	raw, present := cfg["triggers"]
+	if !present {
+		return nil
+	}
+	trig, ok := raw.(map[string]any)
+	if !ok || trig == nil {
+		return invalidWranglerErr("wrangler.json triggers must be an object")
+	}
+	for k := range trig {
+		if k != "crons" {
+			return invalidWranglerErr("wrangler.json triggers contains unsupported field")
+		}
+	}
+	rawCrons, hasCrons := trig["crons"]
+	if !hasCrons {
+		return nil
+	}
+	crons, ok := rawCrons.([]any)
+	if !ok {
+		return invalidWranglerErr("wrangler.json triggers.crons must be an array")
+	}
+	for _, item := range crons {
+		s, ok := item.(string)
+		if !ok || len(strings.Fields(s)) != 5 {
+			return invalidWranglerErr("wrangler.json triggers.crons entry must be a 5-field cron string")
+		}
+	}
+	return nil
+}
+
+func validateMainField(cfg map[string]any, required bool) error {
+	raw, present := cfg["main"]
+	if !present {
+		if required {
+			return invalidWranglerErr("wrangler.json main is required")
+		}
+		return nil
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return invalidWranglerErr("wrangler.json main must be a string")
+	}
+	if _, err := validateBundleRelPath(s, true); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateAssetsField(cfg map[string]any, inline bool) error {
+	raw, present := cfg["assets"]
+	if !present {
+		return nil
+	}
+	if inline {
+		return invalidWranglerErr("assets is not supported for inline Workers")
+	}
+	assets, ok := raw.(map[string]any)
+	if !ok || assets == nil {
+		return invalidWranglerErr("wrangler.json assets must be an object")
+	}
+	rawDir, hasDir := assets["directory"]
+	if !hasDir {
+		return nil
+	}
+	dirStr, ok := rawDir.(string)
+	if !ok {
+		return invalidWranglerErr("wrangler.json assets.directory must be a string")
+	}
+	if _, err := validateBundleRelPath(dirStr, true); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateVarsField(cfg map[string]any) error {
+	raw, present := cfg["vars"]
+	if !present {
+		return nil
+	}
+	vars, ok := raw.(map[string]any)
+	if !ok || vars == nil {
+		return invalidWranglerErr("wrangler.json vars must be an object")
+	}
+	for k := range vars {
+		if !bindingNamePattern.MatchString(k) {
+			return &stagercontract.StagerError{
+				Code: stagercontract.ExitBindingNameConflict,
+				Msg:  "invalid binding name in wrangler.json vars",
+			}
+		}
+	}
+	return nil
+}
+
+// validateBundleRelPath performs pure slash-based lexical validation
+// independent of host filepath rules. When allowDotPrefix is true (for
+// assets.directory), at most one leading "./" is stripped before all other
+// checks; bare ".", "./", and "./." are always rejected so wrangler.json can
+// never be exposed as a static asset. No percent-decoding is performed.
+func validateBundleRelPath(raw string, allowDotPrefix bool) (string, error) {
+	s := raw
+	if allowDotPrefix {
+		s = strings.TrimPrefix(s, "./")
+	}
+	if s == "" {
+		return "", invalidWranglerErr("wrangler.json contains invalid relative path")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return "", invalidWranglerErr("wrangler.json contains invalid relative path")
+		}
+	}
+	if strings.ContainsRune(s, '\\') ||
+		strings.HasPrefix(s, "/") ||
+		strings.HasSuffix(s, "/") ||
+		strings.Contains(s, "//") ||
+		drivePrefixPattern.MatchString(s) {
+		return "", invalidWranglerErr("wrangler.json contains invalid relative path")
+	}
+	lower := strings.ToLower(s)
+	for _, tok := range forbiddenEncodedPathTokens {
+		if strings.Contains(lower, tok) {
+			return "", invalidWranglerErr("wrangler.json contains invalid relative path")
+		}
+	}
+	for _, seg := range strings.Split(s, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", invalidWranglerErr("wrangler.json contains invalid relative path")
+		}
+	}
+	return s, nil
+}
+
+// ValidateAssetsDir verifies that an OCI bundle's assets.directory exists as a
+// real (non-symlink) directory inside root and contains no symlinks anywhere
+// beneath it (preventing links to ../wrangler.json or outside assets.directory).
+// Note: os.Root does not defend against host bind mounts or device files.
+func ValidateAssetsDir(root *os.Root, cfg map[string]any) error {
+	raw, present := cfg["assets"]
+	if !present {
+		return nil
+	}
+	assets, ok := raw.(map[string]any)
+	if !ok || assets == nil {
+		return invalidWranglerErr("wrangler.json assets must be an object")
+	}
+	rawDir, hasDir := assets["directory"]
+	if !hasDir {
+		return nil
+	}
+	dirStr, ok := rawDir.(string)
+	if !ok {
+		return invalidWranglerErr("wrangler.json assets.directory must be a string")
+	}
+	cleanDir, err := validateBundleRelPath(dirStr, true)
+	if err != nil {
+		return err
+	}
+	prefix := ""
+	for _, seg := range strings.Split(cleanDir, "/") {
+		if prefix == "" {
+			prefix = seg
+		} else {
+			prefix = prefix + "/" + seg
+		}
+		info, err := root.Lstat(prefix)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return invalidWranglerErr("wrangler.json assets.directory is missing or not a regular directory")
+		}
+	}
+	assetsRoot, err := root.OpenRoot(cleanDir)
+	if err != nil {
+		return invalidWranglerErr("wrangler.json assets.directory cannot be opened")
+	}
+	defer func() { _ = assetsRoot.Close() }()
+	return walkNoSymlinks(assetsRoot, ".", 0)
+}
+
+func walkNoSymlinks(root *os.Root, rel string, depth int) error {
+	if depth > MaxJSONDepth {
+		return invalidWranglerErr("assets directory exceeds maximum nesting depth")
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return invalidWranglerErr("failed to inspect assets directory")
+	}
+	entries, err := f.ReadDir(-1)
+	_ = f.Close()
+	if err != nil {
+		return invalidWranglerErr("failed to read assets directory")
+	}
+	for _, entry := range entries {
+		child := entry.Name()
+		if rel != "." {
+			child = rel + "/" + child
+		}
+		info, err := root.Lstat(child)
+		if err != nil {
+			return invalidWranglerErr("failed to inspect assets entry")
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return invalidWranglerErr("assets directory must not contain symlinks")
+		}
+		if info.IsDir() {
+			if err := walkNoSymlinks(root, child, depth+1); err != nil {
+				return err
+			}
+		} else if !info.Mode().IsRegular() {
+			return invalidWranglerErr("assets directory must contain only regular files and directories")
+		}
+	}
+	return nil
+}

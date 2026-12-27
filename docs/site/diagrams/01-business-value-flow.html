@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>FIG. 01 · Business Value, Decoupled CI &amp; Measured Speed — kworkerd</title>
+  <link rel="icon" type="image/svg+xml" href="../icon.svg">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../diagram.css">
+  <script src="../diagram.js" defer></script>
+</head>
+<body class="plate-page">
+  <a class="skip-link" href="#plate-01">Skip to diagram</a>
+
+  <header class="plate-topbar">
+    <div class="plate-topbar-inner">
+      <a class="plate-brand" href="../index.html#diagrams">
+        <img class="plate-brand-icon" src="../icon.svg" width="26" height="26" alt="">
+        <span>kworkerd</span>
+        <span class="plate-brand-back">&larr; Atlas</span>
+      </a>
+      <nav class="plate-nav" aria-label="Diagram plates">
+        <span class="plate-nav-label">Plates</span>
+        <a class="plate-nav-link" href="./01-business-value-flow.html" aria-current="page">01</a>
+        <a class="plate-nav-link" href="./02-architecture-c4.html">02</a>
+        <a class="plate-nav-link" href="./03-pod-staging-anatomy.html">03</a>
+        <a class="plate-nav-link" href="./04-secrets-refcache.html">04</a>
+        <a class="plate-nav-link" href="./05-do-handoff-rollout.html">05</a>
+        <a class="plate-nav-link" href="./06-security-cas-purge.html">06</a>
+      </nav>
+      <div class="plate-actions">
+        <button type="button" id="theme-toggle" class="plate-theme-btn" aria-pressed="false">[DARK]</button>
+      </div>
+    </div>
+    <div class="plate-spectral-rule" aria-hidden="true"></div>
+  </header>
+
+  <main class="plate-main">
+    <div class="plate-lead">
+      <p class="plate-lead-text">
+        Why platform teams adopt <code>kworkerd</code> over raw <code>FROM cloudflare/workerd</code> manifests: decoupled <code>FROM scratch</code> CI, zero bucket credentials in CI, central <code>--workerd-image</code> CVE patching, and Step 9.3 Run 2 timings calibrated against <code>minReadySeconds=10s</code>.
+      </p>
+      <p class="plate-kbd-hint">Keys: <kbd>&larr;</kbd> <kbd>&rarr;</kbd> step &middot; <kbd>Space</kbd> play &middot; <kbd>0</kbd>&ndash;<kbd>5</kbd> jump</p>
+    </div>
+
+    <section class="diag-plate" id="plate-01" data-diagram="01-business-value-flow" data-step="0" data-steps="5" tabindex="0" aria-labelledby="plate-01-title">
+      <header class="diag-head">
+        <div class="diag-meta">
+          <span class="diag-fig">FIG. 01</span>
+          <span class="diag-cat">[BUSINESS]</span>
+          <h1 class="diag-title" id="plate-01-title">Business Value, Decoupled CI &amp; Measured Speed</h1>
+        </div>
+        <div class="diag-domains" aria-label="Semantic domains">
+          <span class="dom-chip dom-chip--app">APP/JS</span>
+          <span class="dom-chip dom-chip--k8s">K8S CTRL</span>
+          <span class="dom-chip dom-chip--store">CAS STORE</span>
+          <span class="dom-chip dom-chip--sec">SEC/ISO</span>
+        </div>
+      </header>
+
+      <div class="diag-viewport">
+        <svg class="diag-svg" viewBox="0 0 1040 560" role="img" aria-describedby="plate-01-desc">
+          <title>kworkerd Business Value, Decoupled CI, and Calibrated Measured Latency</title>
+          <desc id="plate-01-desc">Two-band SPEC-KMD plate contrasting raw cloudflare/workerd Kubernetes manifests against kworkerd decoupled FROM scratch OCI bundles, central --workerd-image patching, and auto-hardened defaults, paired with a calibrated 0s to 16s latency ruler showing Step 9.3 Run 2 commit 05f7b89 timings against the 10s minReadySeconds reference line.</desc>
+
+          <defs>
+            <pattern id="p1-pat-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+              <path class="d-grid-line" d="M 24 0 H 0 V 24"/>
+            </pattern>
+            <pattern id="p1-pat-tmpfs" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line class="d-pat-tmpfs" x1="0" y1="0" x2="0" y2="7"/>
+            </pattern>
+            <pattern id="p1-pat-sec" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+              <line class="d-pat-sec" x1="0" y1="0" x2="0" y2="10"/>
+            </pattern>
+            <pattern id="p1-pat-store" width="10" height="10" patternUnits="userSpaceOnUse">
+              <path class="d-pat-store" d="M 0 0 L 10 10 M 10 0 L 0 10"/>
+            </pattern>
+            <pattern id="p1-pat-sandbox" width="12" height="12" patternUnits="userSpaceOnUse">
+              <path class="d-pat-sandbox" d="M 4 6 H 8 M 6 4 V 8"/>
+            </pattern>
+            <marker id="p1-arrow-app" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-app" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p1-arrow-k8s" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-k8s" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p1-arrow-store" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-store" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p1-arrow-sec" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-sec" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p1-arrow-ink" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-ink" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p1-arrow-err" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-err" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p1-pin" viewBox="0 0 6 6" refX="3" refY="3" markerWidth="5" markerHeight="5">
+              <rect class="d-m-ink" x="1" y="1" width="4" height="4"/>
+            </marker>
+            <marker id="p1-tick" viewBox="0 0 8 8" refX="4" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <line class="d-m-tick" x1="1" y1="7" x2="7" y2="1"/>
+            </marker>
+          </defs>
+
+          <!-- Canvas & Coordinate Grid -->
+          <rect class="d-canvas" x="0" y="0" width="1040" height="560"/>
+          <rect x="0" y="0" width="1040" height="560" fill="url(#p1-pat-grid)"/>
+
+          <!-- Corner Registration Marks -->
+          <g class="d-regmarks" aria-hidden="true">
+            <path class="d-regmark" d="M 8 14 H 20 M 14 8 V 20"/>
+            <path class="d-regmark" d="M 1020 14 H 1032 M 1026 8 V 20"/>
+            <path class="d-regmark" d="M 8 546 H 20 M 14 540 V 552"/>
+            <path class="d-regmark" d="M 1020 546 H 1032 M 1026 540 V 552"/>
+          </g>
+
+          <!-- ============================================================
+               UPPER LEFT: RAW MANIFESTS CONTRAST (Step 1)
+               ============================================================ -->
+          <g class="d-zone d-zone--muted" data-steps="1">
+            <rect class="d-zone-rect" x="24" y="24" width="444" height="280"/>
+            <rect class="d-zone-tab" x="24" y="24" width="302" height="20"/>
+            <text class="d-zone-label d-zone-label--err" x="32" y="37">RAW MANIFESTS · FROM cloudflare/workerd</text>
+
+            <!-- 3 App Repos -->
+            <g class="d-node d-node--muted">
+              <rect class="d-box" x="40" y="56" width="128" height="50"/>
+              <rect class="d-accent-bar" x="40" y="56" width="128" height="3"/>
+              <text class="d-title d-title--sm" x="50" y="75">App Repo A</text>
+              <text class="d-mono d-mono--sm" x="50" y="93">FROM workerd</text>
+            </g>
+            <g class="d-node d-node--muted">
+              <rect class="d-box" x="182" y="56" width="128" height="50"/>
+              <rect class="d-accent-bar" x="182" y="56" width="128" height="3"/>
+              <text class="d-title d-title--sm" x="192" y="75">App Repo B</text>
+              <text class="d-mono d-mono--sm" x="192" y="93">FROM workerd</text>
+            </g>
+            <g class="d-node d-node--muted">
+              <rect class="d-box" x="324" y="56" width="128" height="50"/>
+              <rect class="d-accent-bar" x="324" y="56" width="128" height="3"/>
+              <text class="d-title d-title--sm" x="334" y="75">App Repo N</text>
+              <text class="d-mono d-mono--sm" x="334" y="93">FROM workerd</text>
+            </g>
+
+            <!-- Orthogonal drop lines -->
+            <g class="d-edge-group" data-steps="1">
+              <path class="d-edge d-edge--err" d="M 104 106 V 136" marker-end="url(#p1-arrow-err)"/>
+              <path class="d-pulse" d="M 104 106 V 136"/>
+              <path class="d-edge d-edge--err" d="M 246 106 V 120 H 168 V 136" marker-end="url(#p1-arrow-err)"/>
+              <path class="d-edge d-edge--err" d="M 388 106 V 136" marker-end="url(#p1-arrow-err)"/>
+              <path class="d-pulse" d="M 388 106 V 136"/>
+            </g>
+
+            <!-- Failure Modes -->
+            <g class="d-node d-node--err">
+              <rect class="d-box" x="40" y="136" width="196" height="68"/>
+              <rect class="d-accent-bar" x="40" y="136" width="196" height="3"/>
+              <text class="d-title d-title--sm d-title--err" x="50" y="156">N&#x00D7; Runtime Rebuilds</text>
+              <text class="d-sub d-sub--sm" x="50" y="174">Every V8 / workerd CVE forces</text>
+              <text class="d-sub d-sub--sm" x="50" y="190">coordinated PRs across N repos</text>
+            </g>
+            <g class="d-node d-node--err">
+              <rect class="d-box" x="250" y="136" width="202" height="68"/>
+              <rect class="d-accent-bar" x="250" y="136" width="202" height="3"/>
+              <text class="d-title d-title--sm d-title--err" x="260" y="156">Bucket Creds Risk in CI</text>
+              <text class="d-sub d-sub--sm" x="260" y="174">Teams copy S3 / GCS keys to CI</text>
+              <text class="d-deny-text" x="260" y="192">[&#x2715; WIDE CI BLAST RADIUS]</text>
+            </g>
+
+            <!-- Hand-Rolled YAML -->
+            <g class="d-node d-node--muted">
+              <rect class="d-box" x="40" y="220" width="412" height="68"/>
+              <rect class="d-accent-bar" x="40" y="220" width="4" height="68"/>
+              <text class="d-title d-title--sm" x="54" y="241">Hand-Rolled Per-App Kubernetes YAML</text>
+              <text class="d-mono d-mono--sm" x="54" y="260">Manual Deployment, Service, Secret, NetworkPolicy :7000,</text>
+              <text class="d-mono d-mono--sm" x="54" y="276">PDB, 32-byte ClusterKey, PSS restricted &amp; bucket prefixes</text>
+            </g>
+          </g>
+
+          <!-- Center Decoupling Divider -->
+          <g class="d-step-item" data-persist="always">
+            <path class="d-dim" d="M 492 24 V 304"/>
+            <rect class="d-box--raised" x="478" y="150" width="28" height="22"/>
+            <text class="d-mono--strong" x="492" y="164" text-anchor="middle">VS</text>
+          </g>
+
+          <!-- ============================================================
+               UPPER RIGHT: KWORKERD DECOUPLED MODEL (Steps 2, 3, 4)
+               ============================================================ -->
+          <g class="d-zone d-zone--k8s" data-persist="always">
+            <rect class="d-zone-rect" x="516" y="24" width="500" height="280"/>
+            <rect class="d-zone-tab" x="516" y="24" width="286" height="20"/>
+            <text class="d-zone-label d-zone-label--k8s" x="524" y="37">KWORKERD (v1alpha1) · DECOUPLED MODEL</text>
+          </g>
+
+          <!-- Step 2: Decoupled App CI -->
+          <g class="d-node d-node--app d-node--artifact" data-steps="2">
+            <polygon class="d-box" points="532,56 734,56 746,68 746,148 532,148"/>
+            <rect class="d-accent-bar" x="532" y="56" width="202" height="3"/>
+            <text class="d-title d-title--sm d-title--app" x="544" y="76">App CI · FROM scratch OCI</text>
+            <text class="d-mono d-mono--sm" x="544" y="94">esbuild once -&gt; "no_bundle": true</text>
+            <text class="d-mono d-mono--sm" x="544" y="110">Pin @sha256: in GitOps repo</text>
+            <g class="d-status-ok">
+              <rect class="d-status-box" x="544" y="120" width="188" height="19"/>
+              <rect class="d-status-dot" x="550" y="127" width="5" height="5"/>
+              <text class="d-status-text" x="560" y="133">ZERO BUCKET CREDS IN CI</text>
+            </g>
+          </g>
+
+          <!-- Step 3: Central Runtime Patching -->
+          <g class="d-node d-node--k8s" data-steps="3">
+            <rect class="d-box" x="766" y="56" width="234" height="92"/>
+            <rect class="d-accent-bar" x="766" y="56" width="234" height="3"/>
+            <text class="d-title d-title--sm d-title--k8s" x="778" y="76">Central Controller Patch</text>
+            <text class="d-mono d-mono--sm" x="778" y="94">1 flag: --workerd-image @sha256:</text>
+            <text class="d-mono d-mono--sm" x="778" y="110">Rolls all healthy fleets centrally</text>
+            <g class="d-status-ok">
+              <rect class="d-status-box" x="778" y="120" width="210" height="19"/>
+              <rect class="d-status-dot" x="784" y="127" width="5" height="5"/>
+              <text class="d-status-text" x="794" y="133">0 APP PRs · maxSurge: 1 / 0</text>
+            </g>
+          </g>
+
+          <!-- Edges into Auto-Hardened Fleet -->
+          <g class="d-edge-group" data-steps="2 4">
+            <path class="d-edge d-edge--data d-edge--app" d="M 639 148 V 178" marker-end="url(#p1-arrow-app)"/>
+            <path class="d-pulse" d="M 639 148 V 178"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--app" x="580" y="155" width="118" height="15"/>
+            <text class="d-edge-label" x="639" y="166" text-anchor="middle">@sha256: bundle</text>
+          </g>
+          <g class="d-edge-group" data-steps="3 4">
+            <path class="d-edge d-edge--data d-edge--k8s" d="M 883 148 V 178" marker-end="url(#p1-arrow-k8s)"/>
+            <path class="d-pulse" d="M 883 148 V 178"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--k8s" x="820" y="155" width="126" height="15"/>
+            <text class="d-edge-label" x="883" y="166" text-anchor="middle">workerd CVE patch</text>
+          </g>
+
+          <!-- Step 4: Auto-Hardened Defaults -->
+          <g class="d-zone d-zone--sec" data-steps="4">
+            <rect x="532" y="178" width="468" height="112" fill="url(#p1-pat-sec)"/>
+            <rect class="d-zone-rect" x="532" y="178" width="468" height="112"/>
+            <rect class="d-zone-tab" x="532" y="178" width="468" height="22"/>
+            <text class="d-zone-label d-zone-label--sec" x="542" y="193">2 CRDs (ClusterStore + Worker) -&gt; AUTOMATIC HARDENED DEFAULTS</text>
+
+            <g class="d-node d-node--sec">
+              <rect class="d-box" x="544" y="210" width="105" height="68"/>
+              <rect class="d-accent-bar" x="544" y="210" width="105" height="3"/>
+              <text class="d-title d-title--sm d-title--sec" x="552" y="229">NetPol :7000</text>
+              <text class="d-mono d-mono--sm" x="552" y="246">Isolates RPC</text>
+              <text class="d-mono d-mono--sm" x="552" y="262">auto-created</text>
+            </g>
+            <g class="d-node d-node--sec">
+              <rect class="d-box" x="657" y="210" width="105" height="68"/>
+              <rect class="d-accent-bar" x="657" y="210" width="105" height="3"/>
+              <text class="d-title d-title--sm d-title--sec" x="665" y="229">ClusterKey</text>
+              <text class="d-mono d-mono--sm" x="665" y="246">32-byte hex</text>
+              <text class="d-mono d-mono--sm" x="665" y="262">auto-minted</text>
+            </g>
+            <g class="d-node d-node--sec">
+              <rect class="d-box" x="770" y="210" width="105" height="68"/>
+              <rect class="d-accent-bar" x="770" y="210" width="105" height="3"/>
+              <text class="d-title d-title--sm d-title--sec" x="778" y="229">PSS + tmpfs</text>
+              <text class="d-mono d-mono--sm" x="778" y="246">UID 65532 RO</text>
+              <text class="d-mono d-mono--sm" x="778" y="262">0 B disk sec</text>
+            </g>
+            <g class="d-node d-node--store">
+              <rect class="d-box" x="883" y="210" width="105" height="68"/>
+              <rect class="d-accent-bar" x="883" y="210" width="105" height="3"/>
+              <text class="d-title d-title--sm d-title--store" x="891" y="229">PDB + Jail</text>
+              <text class="d-mono d-mono--sm" x="891" y="246">maxUnavail: 1</text>
+              <text class="d-mono d-mono--sm" x="891" y="262">&lt;ns&gt;/&lt;name&gt;/</text>
+            </g>
+          </g>
+
+          <!-- ============================================================
+               LOWER BAND: CALIBRATED 0s - 16s MEASURED LATENCY RULER (Step 5)
+               Scale: x=290 (0s) to x=850 (16s) => 35 px/s, 10s = x 640
+               ============================================================ -->
+          <g class="d-node" data-steps="5">
+            <rect class="d-box" x="24" y="322" width="992" height="218"/>
+            <rect class="d-header-bg" x="24" y="322" width="992" height="26"/>
+            <line class="d-divider" x1="24" y1="348" x2="1016" y2="348"/>
+            <text class="d-zone-label" x="36" y="339">MEASURED LATENCY · STEP 9.3 RUN 2 (05f7b89) · LOCAL kind v0.27.0 (node v1.32.2) + Calico v3.33.1</text>
+            <text class="d-mono d-mono--sm d-mono--warn" x="1004" y="339" text-anchor="end">ALWAYS-ON HA (replicas: 2) · EXCL. CI &amp; REMOTE PULL</text>
+
+            <!-- Scale Grid Lines (0s..16s every 2s = 70px) -->
+            <path class="d-dim" d="M 290 368 V 502 M 360 368 V 502 M 430 368 V 502 M 500 368 V 502 M 570 368 V 502 M 710 368 V 502 M 780 368 V 502 M 850 368 V 502"/>
+
+            <!-- Bar 1: T_INSTALL 3.05s (3047.7 ms) -> 107px -->
+            <text class="d-mono--strong d-mono--k8s" x="36" y="386">T_INSTALL</text>
+            <text class="d-sub d-sub--sm" x="122" y="386">Operator + CRDs + HMAC key</text>
+            <rect class="d-bar-track" x="290" y="374" width="560" height="16"/>
+            <rect class="d-bar-k8s" x="290" y="374" width="107" height="16"/>
+            <text class="d-mono--strong" x="862" y="386">3.05s</text>
+            <text class="d-mono d-mono--sm" x="916" y="386">3047.7 ms</text>
+
+            <!-- Bar 2: T_STORE 1.40s (1398.6 ms) -> 49px -->
+            <text class="d-mono--strong d-mono--store" x="36" y="412">T_STORE</text>
+            <text class="d-sub d-sub--sm" x="122" y="412">ClusterStore (RustFS) -&gt; Ready</text>
+            <rect class="d-bar-track" x="290" y="400" width="560" height="16"/>
+            <rect class="d-bar-store" x="290" y="400" width="49" height="16"/>
+            <text class="d-mono--strong" x="862" y="412">1.40s</text>
+            <text class="d-mono d-mono--sm" x="916" y="412">1398.6 ms</text>
+
+            <!-- Bar 3: T_INLINE_V1 14.92s (14916.0 ms) -> 522px -->
+            <text class="d-mono--strong d-mono--app" x="36" y="438">T_INLINE_V1</text>
+            <text class="d-sub d-sub--sm" x="122" y="438">2-rep inline Worker -&gt; HTTP 200</text>
+            <rect class="d-bar-track" x="290" y="426" width="560" height="16"/>
+            <rect class="d-bar-app" x="290" y="426" width="522" height="16"/>
+            <text class="d-mono--strong" x="862" y="438">14.92s</text>
+            <text class="d-mono d-mono--sm" x="916" y="438">14916.0 ms</text>
+
+            <!-- Bar 4: T_INLINE_V2 14.10s (14100.7 ms) -> 494px -->
+            <text class="d-mono--strong d-mono--app" x="36" y="464">T_INLINE_V2</text>
+            <text class="d-sub d-sub--sm" x="122" y="464">Inline code v1-&gt;v2 HA rollout</text>
+            <rect class="d-bar-track" x="290" y="452" width="560" height="16"/>
+            <rect class="d-bar-app" x="290" y="452" width="494" height="16"/>
+            <text class="d-mono--strong" x="862" y="464">14.10s</text>
+            <text class="d-mono d-mono--sm" x="916" y="464">14100.7 ms</text>
+
+            <!-- Bar 5: T_OCI_V2 15.23s (15232.9 ms) -> 533px -->
+            <text class="d-mono--strong d-mono--app" x="36" y="490">T_OCI_V2</text>
+            <text class="d-sub d-sub--sm" x="122" y="490">FROM scratch OCI digest v1-&gt;v2</text>
+            <rect class="d-bar-track" x="290" y="478" width="560" height="16"/>
+            <rect class="d-bar-app" x="290" y="478" width="533" height="16"/>
+            <text class="d-mono--strong" x="862" y="490">15.23s</text>
+            <text class="d-mono d-mono--sm" x="916" y="490">15232.9 ms</text>
+
+            <!-- minReadySeconds = 10s Reference Line (x=640) -->
+            <path class="d-dim--warn" d="M 640 368 V 502"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--warn" x="572" y="352" width="136" height="16"/>
+            <text class="d-edge-label d-mono--warn" x="640" y="363" text-anchor="middle">minReadySeconds = 10s</text>
+
+            <!-- Axis Ticks -->
+            <text class="d-dim-text" x="290" y="514" text-anchor="middle">0s</text>
+            <text class="d-dim-text" x="360" y="514" text-anchor="middle">2s</text>
+            <text class="d-dim-text" x="430" y="514" text-anchor="middle">4s</text>
+            <text class="d-dim-text" x="500" y="514" text-anchor="middle">6s</text>
+            <text class="d-dim-text" x="570" y="514" text-anchor="middle">8s</text>
+            <text class="d-dim-text d-mono--warn" x="640" y="514" text-anchor="middle">10s</text>
+            <text class="d-dim-text" x="710" y="514" text-anchor="middle">12s</text>
+            <text class="d-dim-text" x="780" y="514" text-anchor="middle">14s</text>
+            <text class="d-dim-text" x="850" y="514" text-anchor="middle">16s</text>
+
+            <!-- Honest Scope Footnote -->
+            <text class="d-sub d-sub--muted" x="36" y="532">Scope: pre-loaded workerd 2026-12-23 (v8 16.1.169.4) &amp; stager on kind, RustFS &amp; registry:2, 0.5s busybox poll; excludes CI &amp; remote pulls.</text>
+          </g>
+        </svg>
+      </div>
+
+      <div class="diag-inspector" role="status" aria-live="polite">
+        <span class="diag-inspector-step" data-role="step-badge">STEP 00/05 · OVERVIEW</span>
+        <span class="diag-inspector-text" data-role="step-text">Complete business-value map: contrast raw manifests against kworkerd decoupled CI, central runtime patching, automatic security defaults, and calibrated Step 9.3 Run 2 timings.</span>
+      </div>
+
+      <div class="diag-controls" role="toolbar" aria-label="Diagram step controls">
+        <div class="diag-transport">
+          <button type="button" class="d-btn d-btn--play" data-action="play" aria-pressed="false">Play</button>
+          <button type="button" class="d-btn" data-action="prev" aria-label="Previous step">&larr; Prev</button>
+          <button type="button" class="d-btn" data-action="next" aria-label="Next step">Next &rarr;</button>
+          <button type="button" class="d-btn" data-action="reset" aria-label="Show full overview">Reset (0)</button>
+        </div>
+        <div class="diag-scrubber-wrap">
+          <label class="sr-only" for="scrub-01">Diagram timeline step</label>
+          <input id="scrub-01" class="diag-scrubber" type="range" min="0" max="5" step="1" value="0" data-role="scrubber">
+        </div>
+        <div class="diag-pills" role="tablist" aria-label="Jump to step">
+          <button type="button" class="d-pill is-current" role="tab" aria-selected="true" data-goto="0">00 All</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="1">01 Raw Cost</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="2">02 Decoupled CI</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="3">03 Central Patch</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="4">04 Auto Defaults</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="5">05 Latency Ruler</button>
+        </div>
+      </div>
+
+      <ol class="diag-captions">
+        <li data-caption-step="0" data-label="OVERVIEW">Complete business-value map: contrast raw manifests against kworkerd decoupled CI, central runtime patching, automatic security defaults, and calibrated Step 9.3 Run 2 timings.</li>
+        <li data-caption-step="1" data-label="RAW COST">Raw manifests force N app repositories to rebuild FROM cloudflare/workerd on every V8 CVE, risk copying bucket credentials into CI, and require hand-rolled NetworkPolicy, PDB, ClusterKey, and prefix YAML per app.</li>
+        <li data-caption-step="2" data-label="DECOUPLED CI">App CI pre-bundles once with esbuild ("no_bundle": true), pushes a slim FROM scratch OCI bundle pinned by @sha256:, and commits the digest to GitOps with zero bucket credentials in CI.</li>
+        <li data-caption-step="3" data-label="CENTRAL PATCH">Platform engineers patch V8 and workerd across the entire cluster by updating one digest-pinned --workerd-image flag on kworkerd-controller; healthy fleets roll with maxSurge: 1, maxUnavailable: 0 and zero app PRs.</li>
+        <li data-caption-step="4" data-label="AUTO DEFAULTS">Two focused CRDs (ClusterStore and Worker) automatically reconcile NetworkPolicy :7000, a 32-byte hex WORKERD_CLUSTER_KEY, PSS restricted (UID 65532) with RAM-only /app, PDB (maxUnavailable: 1), and &lt;ns&gt;/&lt;name&gt;/ prefix jailing.</li>
+        <li data-caption-step="5" data-label="LATENCY RULER">Step 9.3 Run 2 (05f7b89) on local kind + Calico v3.33.1 measured T_INSTALL 3.05s, T_STORE 1.40s, T_INLINE_V1 14.92s, T_INLINE_V2 14.10s, and T_OCI_V2 15.23s — 10s of every 2-replica HA rollout is the deliberate minReadySeconds window.</li>
+      </ol>
+    </section>
+
+    <footer class="plate-footer">
+      <span>SPEC-KMD &middot; FIG. 01 &middot; Ground truth: docs/business-value.md</span>
+      <div class="plate-footer-links">
+        <a href="../index.html#diagrams">&larr; Back to Atlas</a>
+        <a href="./02-architecture-c4.html">Next: FIG. 02 Architecture C4 &rarr;</a>
+      </div>
+    </footer>
+  </main>
+</body>
+</html>

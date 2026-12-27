@@ -1,0 +1,191 @@
+# Base objects of the behaviour table. A minimal base holds only what the
+# schema requires. A full base sets every field to a value other than its
+# default, which is how the table checks that no field is lost.
+name: clusterstore-minimal
+object:
+  apiVersion: kworkerd.io/v1alpha1
+  kind: ClusterStore
+  metadata:
+    name: base
+  spec:
+    bucket: s3://kcelld-tests
+---
+name: clusterstore-full
+object:
+  apiVersion: kworkerd.io/v1alpha1
+  kind: ClusterStore
+  metadata:
+    name: base
+  spec:
+    bucket: s3://kcelld-tests/eu-1
+    endpoint: https://storage.example.com
+    region: auto
+    caBundleConfigMapRef:
+      name: storage-ca
+      namespace: kworkerd-system
+      key: custom-ca.crt
+    credentialsSecretRef:
+      name: storage-creds
+      namespace: kworkerd-system
+    isDefault: true
+    allowedNamespaces:
+      from: Selector
+      selector:
+        matchLabels:
+          kworkerd.io/enabled: "true"
+        matchExpressions:
+          - key: team
+            operator: In
+            values: [alpha, beta]
+  status:
+    observedGeneration: 3
+    phase: Ready
+    workerCount: 2
+    lastProbedAt: "2026-01-01T00:00:00Z"
+    conditions:
+      - type: Ready
+        status: "True"
+        observedGeneration: 3
+        lastTransitionTime: "2026-01-01T00:00:00Z"
+        reason: Probed
+        message: bucket reachable
+---
+name: worker-minimal
+object:
+  apiVersion: kworkerd.io/v1alpha1
+  kind: Worker
+  metadata:
+    name: base
+  spec:
+    source:
+      inline:
+        code: export default { fetch() { return new Response("ok"); } };
+---
+name: worker-full
+object:
+  apiVersion: kworkerd.io/v1alpha1
+  kind: Worker
+  metadata:
+    name: base
+  spec:
+    source:
+      oci:
+        reference: ghcr.io/acme/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        subPath: dist
+        pullSecretRefs:
+          - name: registry-pull
+    storage:
+      storeRef: prod
+      deletionPolicy: Purge
+    env:
+      vars:
+        LOG_LEVEL: info
+      configMapRefs:
+        - name: settings
+          optional: true
+          prefix: cfg_
+          keys:
+            - key: a
+              as: b
+      secretRefs:
+        - name: tokens
+          optional: true
+          prefix: p_
+          keys:
+            - key: a
+              as: d
+      secretsStoreRefs:
+        - name: api-tokens
+          optional: true
+          prefix: s-
+          keys:
+            - key: a
+              as: b.c
+    runtime:
+      replicas: 3
+      serviceAccountName: worker
+      imagePullSecrets:
+        - name: registry-pull
+      runtimeClassName: gvisor
+      resources:
+        requests:
+          cpu: "1"
+          memory: 2Gi
+        limits:
+          cpu: "2"
+          memory: 4Gi
+      stageResources:
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          cpu: 500m
+          memory: 256Mi
+      workDirSizeLimit: 2Gi
+      appDirSizeLimit: 256Mi
+      terminationGracePeriodSeconds: 60
+      podAnnotations:
+        example.com/scrape: "true"
+      nodeSelector:
+        kubernetes.io/os: linux
+      tolerations:
+        - key: dedicated
+          operator: Equal
+          value: workerd
+          effect: NoSchedule
+          tolerationSeconds: 30
+      networkPolicy:
+        httpIngressFrom:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: ingress
+              matchExpressions:
+                - key: team
+                  operator: In
+                  values: [api]
+            podSelector:
+              matchLabels:
+                app: ingress
+              matchExpressions:
+                - key: app
+                  operator: Exists
+                - key: tier
+                  operator: NotIn
+                  values: [edge]
+          - ipBlock:
+              cidr: 10.0.0.0/8
+              except: [10.1.0.0/16]
+      workerd:
+        shutdownDelayMs: 30000
+        clusterStopTimeoutMs: 9000
+        verbose: true
+      telemetry:
+        mode: otlp
+        otlpEndpoint: http://otel-collector.observability:4318
+        otlpProtocol: http/json
+        otlpHeadersSecretRef:
+          name: otlp-headers
+          key: custom-headers
+        tracesSampleRatio: "0.05"
+  status:
+    observedGeneration: 1
+    phase: Ready
+    storeName: prod
+    replicas: 3
+    desiredReplicas: 3
+    readyReplicas: 3
+    updatedReplicas: 3
+    selector: app.kubernetes.io/name=base
+    serviceName: base
+    bucketPrefix: s3://kcelld-tests/default/base/
+    reconciledRevision:
+      sourceDigest: 0123456789abcdef
+      workerdImage: docker.io/cloudflare/workerd@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      updatedAt: "2026-01-01T00:00:00Z"
+    conditions:
+      - type: Ready
+        status: "True"
+        observedGeneration: 1
+        lastTransitionTime: "2026-01-01T00:00:00Z"
+        reason: FleetAvailable
+        message: 3 of 3 pods ready

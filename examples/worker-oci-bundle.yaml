@@ -1,0 +1,77 @@
+apiVersion: kworkerd.io/v1alpha1
+kind: Worker
+metadata:
+  name: agents-app
+  namespace: prod
+spec:
+  # Recommended production path: immutable digest-pinned OCI artifact containing
+  # a pre-bundled Worker (wrangler.json or wrangler.jsonc with "no_bundle": true
+  # and compatibility_date + compiled JS/Wasm + optional static assets), e.g.
+  # built in CI via Containerfile:
+  #   FROM scratch
+  #   COPY dist/ /
+  # Decouples app builds from operator-managed docker.io/cloudflare/workerd
+  # runtime upgrades; staged into a pod-local RAM-backed /app volume.
+  source:
+    oci:
+      reference: ghcr.io/acme/agents-app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      pullSecretRefs:
+        - name: ghcr-pull-secret
+
+  storage:
+    storeRef: prod-r2
+    # Bucket path is fixed to <ClusterStore.spec.bucket>/<namespace>/<metadata.name>/
+    # (here: s3://kworkerd-cluster-state/cluster-eu1/prod/agents-app/, passed to
+    # WORKERD_CLUSTER_BUCKET; workerd writes cluster data under v1/).
+    deletionPolicy: Retain
+
+  # Environment-specific overlay so the same immutable OCI digest promotes
+  # cleanly across dev/staging/prod. Neither secretsStoreRefs (bare <NAME>
+  # env vars) nor secretRefs (RAM-only tmpfs /app) are ever persisted to node
+  # disk or the object-storage bucket.
+  env:
+    vars:
+      LOG_LEVEL: info
+    configMapRefs:
+      - name: agents-app-config
+        optional: true
+    secretsStoreRefs:
+      - name: agents-app-secrets
+
+  runtime:
+    # Configure Argo CD ignoreDifferences (or Flux SSA field ownership) on
+    # .spec.runtime.replicas when attaching an HPA.
+    replicas: 3
+    # Zero-RBAC ServiceAccount for per-namespace EKS Pod Identity or Workload
+    # Identity Federation for GKE when ClusterStore omits credentialsSecretRef.
+    # serviceAccountName: agents-app-sa
+    # Optional sandbox isolation (recommended when executing untrusted code):
+    # runtimeClassName: gvisor
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        # Each workerd instance runs JS on a single thread (1 CPU core);
+        # scale replicas to utilize more cores.
+        cpu: "1"
+        memory: 2Gi
+    workDirSizeLimit: 2Gi
+    appDirSizeLimit: 128Mi
+    # Enforced by CEL: >= (shutdownDelayMs + clusterStopTimeoutMs) + 5s.
+    terminationGracePeriodSeconds: 45
+    # Optional zero-trust HTTP :8787 ingress scoping (cluster RPC :7000 is
+    # always restricted strictly to pods of this Worker).
+    # networkPolicy:
+    #   httpIngressFrom:
+    #     - namespaceSelector:
+    #         matchLabels:
+    #           kubernetes.io/metadata.name: gateway-system
+    workerd:
+      shutdownDelayMs: 20000
+      clusterStopTimeoutMs: 8000
+    telemetry:
+      mode: otlp
+      otlpEndpoint: http://otel-collector.observability.svc.cluster.local:4318
+      otlpProtocol: http/protobuf
+      tracesSampleRatio: "0.05"

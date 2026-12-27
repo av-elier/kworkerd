@@ -1,0 +1,65 @@
+# Create the referenced Secret out-of-band before (or alongside) applying this
+# manifest — never commit real secret values to Git:
+#
+#   kubectl -n prod create secret generic agents-app-secrets \
+#     --from-literal=api-token=<VALUE>
+#
+# For a private OCI registry, create an image-pull Secret and uncomment
+# spec.source.oci.pullSecretRefs below:
+#
+#   kubectl -n prod create secret docker-registry ghcr-pull-secret \
+#     --docker-server=ghcr.io \
+#     --docker-username=<USER> \
+#     --docker-password=<TOKEN>
+apiVersion: kworkerd.io/v1alpha1
+kind: Worker
+metadata:
+  name: agents-app
+  namespace: prod
+spec:
+  source:
+    oci:
+      # Placeholder digest; .github/workflows/release.yml pins the pushed digest.
+      reference: ghcr.io/acme/agents-app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      # pullSecretRefs:
+      #   - name: ghcr-pull-secret
+
+  storage:
+    # Omit storeRef to bind the cluster default ClusterStore, or set it
+    # explicitly before the first reconcile (immutable once pinned).
+    deletionPolicy: Retain
+
+  env:
+    # Overrides wrangler.json vars.LOG_LEVEL in the pod-local RAM-backed /app volume.
+    vars:
+      LOG_LEVEL: info
+    # Native workerd Secrets Store: api-token is injected into the workerd
+    # container as bare env var API_TOKEN (matching wrangler.json secret_name).
+    # Values are never written to wrangler.json, node disk, or the bucket.
+    secretsStoreRefs:
+      - name: agents-app-secrets
+        keys:
+          - key: api-token
+            as: api-token
+
+  runtime:
+    replicas: 2
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        # Each workerd instance runs JS on a single thread (1 CPU core);
+        # scale replicas to use more cores.
+        cpu: "1"
+        memory: 512Mi
+    appDirSizeLimit: 128Mi
+    # CEL requires >= (shutdownDelayMs + clusterStopTimeoutMs) + 5s (default: 20s + 8s + 5s = 33s).
+    terminationGracePeriodSeconds: 45
+    # In zero-trust namespaces, scope HTTP :8787 ingress explicitly (cluster
+    # RPC :7000 is always restricted strictly to pods of this Worker):
+    # networkPolicy:
+    #   httpIngressFrom:
+    #     - namespaceSelector:
+    #         matchLabels:
+    #           kubernetes.io/metadata.name: gateway-system

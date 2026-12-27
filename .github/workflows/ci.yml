@@ -1,0 +1,323 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: make lint
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - run: make build
+      # The images are built for Linux; catch build-tag problems before the image job.
+      - run: GOOS=linux go build ./...
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        k8s: ["1.28.3", "1.35.0"]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/kworkerd-envtest
+          key: envtest-${{ matrix.k8s }}
+      # envtest writes no log files; keep the test output, which carries the
+      # control-plane output, and upload it when the job fails.
+      - shell: bash
+        run: |
+          set -euo pipefail
+          make test ENVTEST_K8S_VERSION=${{ matrix.k8s }} 2>&1 | tee test-output.txt
+        env:
+          ENVTEST_BIN_DIR: ${{ runner.temp }}/kworkerd-envtest
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: test-output-k8s-${{ matrix.k8s }}
+          path: test-output.txt
+          if-no-files-found: warn
+
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/kworkerd-envtest
+          key: envtest-1.28.3
+      - shell: bash
+        run: |
+          set -euo pipefail
+          ./hack/test.sh -race 2>&1 | tee race-output.txt
+        env:
+          ENVTEST_K8S_VERSION: "1.28.3"
+          ENVTEST_BIN_DIR: ${{ runner.temp }}/kworkerd-envtest
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: race-output
+          path: race-output.txt
+          if-no-files-found: warn
+
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/kworkerd-envtest
+          key: envtest-1.28.3
+      - run: make coverage
+        env:
+          COVERAGE_OUT: coverage.out
+          ENVTEST_K8S_VERSION: "1.28.3"
+          ENVTEST_BIN_DIR: ${{ runner.temp }}/kworkerd-envtest
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: coverage-profile
+          path: coverage.out
+          if-no-files-found: warn
+
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      # The generated files must be committed as the types produce them. This
+      # also catches stale deepcopy code and files that were never added.
+      - run: make generate manifests
+      - run: git add -A && git diff --cached --exit-code
+      - run: make verify-crds
+      - run: make verify-deps
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The build runs inside the golang image of the Containerfile; no host Go is needed.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: make image
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Install SHA-256 verified gitleaks and trivy
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin_dir="${RUNNER_TEMP}/sec-bin"
+          mkdir -p "${bin_dir}"
+
+          gl_tgz="${RUNNER_TEMP}/gitleaks.tar.gz"
+          curl -fsSL --retry 3 https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz -o "${gl_tgz}"
+          echo "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c  ${gl_tgz}" | sha256sum -c -
+          tar -xzf "${gl_tgz}" -C "${bin_dir}" gitleaks
+          rm -f "${gl_tgz}"
+
+          tv_tgz="${RUNNER_TEMP}/trivy.tar.gz"
+          curl -fsSL --retry 3 https://github.com/aquasecurity/trivy/releases/download/v0.69.3/trivy_0.69.3_Linux-64bit.tar.gz -o "${tv_tgz}"
+          echo "1816b632dfe529869c740c0913e36bd1629cb7688bd5634f4a858c1d57c88b75  ${tv_tgz}" | sha256sum -c -
+          tar -xzf "${tv_tgz}" -C "${bin_dir}" trivy
+          rm -f "${tv_tgz}"
+
+          echo "${bin_dir}" >> "${GITHUB_PATH}"
+      - name: Scan git history for secrets (gitleaks)
+        run: gitleaks detect --source . --redact --verbose
+      - name: Check Go vulnerabilities (govulncheck)
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+      - name: Lint GitHub Actions workflows (actionlint)
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.9
+      - name: Build and scan runtime images (trivy)
+        shell: bash
+        run: |
+          set -euo pipefail
+          make image
+          trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --pkg-types os,library --scanners vuln kworkerd-manager:dev
+          trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --pkg-types os,library --scanners vuln kworkerd-stager:dev
+
+  kind-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      E2E_REQUIRE_DIGEST: "1"
+      E2E_ENABLE_MATRIX: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Install SHA-256 verified kind and kubectl
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin_dir="${RUNNER_TEMP}/bin"
+          mkdir -p "${bin_dir}"
+
+          curl -fsSL --retry 3 https://github.com/kubernetes-sigs/kind/releases/download/v0.27.0/kind-linux-amd64 -o "${bin_dir}/kind"
+          echo "a6875aaea358acf0ac07786b1a6755d08fd640f4c79b7a2e46681cc13f49a04b  ${bin_dir}/kind" | sha256sum -c -
+          chmod 0755 "${bin_dir}/kind"
+
+          curl -fsSL --retry 3 https://dl.k8s.io/release/v1.32.2/bin/linux/amd64/kubectl -o "${bin_dir}/kubectl"
+          echo "4f6a959dcc5b702135f8354cc7109b542a2933c46b808b248a214c1f69f817ea  ${bin_dir}/kubectl" | sha256sum -c -
+          chmod 0755 "${bin_dir}/kubectl"
+
+          echo "${bin_dir}" >> "${GITHUB_PATH}"
+          echo "WORK_DIR=${RUNNER_TEMP}/kcelld-e2e" >> "${GITHUB_ENV}"
+          echo "KUBECONFIG_OUT=${RUNNER_TEMP}/kcelld-e2e/kubeconfig" >> "${GITHUB_ENV}"
+          echo "E2E_ENV_OUT=${RUNNER_TEMP}/kcelld-e2e/e2e.env" >> "${GITHUB_ENV}"
+          echo "E2E_LOG_DIR=${RUNNER_TEMP}/kcelld-e2e-logs" >> "${GITHUB_ENV}"
+      - name: Boot kind + Calico and run Step 8.1/8.2 e2e suite
+        id: run_e2e
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p -m 0700 "${E2E_LOG_DIR}"
+          ./hack/e2e-kind.sh --up 2>&1 | tee "${E2E_LOG_DIR}/run.out"
+          suite_rc=0
+          (
+            set -a
+            # shellcheck disable=SC1090
+            . "${E2E_ENV_OUT}"
+            set +a
+            set +e
+            PASS1_RE='^(TestE2EBaselineInlineHappyPath|TestE2EClusterNetworkPolicyAndAdmission|TestE2EOCIAndORASBundles|TestE2ESecretRotationAndEnvInspection|TestE2EHTTPIngressFromAndDefaultDenyEgress|TestE2EScaleSuspendHPAAndGitOps|TestE2EPurgeLifecycleAndErrors|TestE2EGCSRequiresCloudAccount)$'
+            PASS2_TESTS=(
+              TestE2ECustomCAAndOTEL
+              TestE2ESilentStoreLatencyBound
+              TestE2EPurgeJobFailedAndRetry
+              TestE2ELeaderFailoverDuringReconcile
+              TestE2EWorkerdUpgradeAndDOContinuity
+              TestE2EStagerMismatchAndImagePullBackOff
+              TestE2EManagerUpgradeFromPrev
+            )
+            go test -tags=e2e -v -count=1 -timeout 25m -run "${PASS1_RE}" ./test/e2e 2>&1 | tee "${E2E_LOG_DIR}/pass1.log" | tee -a "${E2E_LOG_DIR}/run.out"
+            p1="${PIPESTATUS[0]}"
+            echo "pass1_rc=${p1}" | tee -a "${E2E_LOG_DIR}/run.out"
+            p2=0
+            for tname in "${PASS2_TESTS[@]}"; do
+              go test -tags=e2e -v -count=1 -timeout 15m -run "^${tname}$" ./test/e2e 2>&1 | tee "${E2E_LOG_DIR}/pass2-${tname}.log" | tee -a "${E2E_LOG_DIR}/run.out"
+              trc="${PIPESTATUS[0]}"
+              echo "pass2_test=${tname} rc=${trc}" | tee -a "${E2E_LOG_DIR}/run.out"
+              if [ "${trc}" -ne 0 ]; then
+                p2=1
+              fi
+            done
+            echo "pass2_rc=${p2}" | tee -a "${E2E_LOG_DIR}/run.out"
+            if [ "${p1}" -ne 0 ] || [ "${p2}" -ne 0 ]; then
+              exit 1
+            fi
+          ) || suite_rc=1
+          pf_pid=""
+          cleanup_pf() {
+            if [ -n "${pf_pid}" ]; then
+              kill "${pf_pid}" >/dev/null 2>&1 || true
+              wait "${pf_pid}" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup_pf EXIT
+          metrics_ok=0
+          for attempt in 1 2 3 4 5; do
+            port="$((18080 + attempt))"
+            kubectl --kubeconfig "${KUBECONFIG_OUT}" -n kworkerd-controller port-forward --address 127.0.0.1 deploy/kworkerd-controller "${port}:8080" >/dev/null 2>&1 &
+            pf_pid="$!"
+            sleep 2
+            code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${port}/metrics" || true)"
+            cleanup_pf
+            pf_pid=""
+            if [ "${code}" = "200" ]; then
+              echo "metrics_http=200 attempt=${attempt}" | tee -a "${E2E_LOG_DIR}/run.out"
+              metrics_ok=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "${metrics_ok}" -ne 1 ]; then
+            echo "FATAL: manager /metrics did not return HTTP 200" | tee -a "${E2E_LOG_DIR}/run.out" >&2
+            exit 1
+          fi
+          if [ "${suite_rc}" -ne 0 ]; then
+            echo "FATAL: e2e suite failed (see ${E2E_LOG_DIR})" | tee -a "${E2E_LOG_DIR}/run.out" >&2
+            exit 1
+          fi
+      - name: Collect manager logs on failure or timeout
+        if: always() && (steps.run_e2e.outcome == 'failure' || job.status == 'cancelled')
+        shell: bash
+        run: |
+          mkdir -p -m 0700 "${E2E_LOG_DIR}"
+          kubectl --kubeconfig "${KUBECONFIG_OUT}" -n kworkerd-controller logs -l app.kubernetes.io/name=kworkerd,app.kubernetes.io/component=manager --all-containers=true --prefix=true > "${E2E_LOG_DIR}/manager-final.log" 2>&1 || true
+          kubectl --kubeconfig "${KUBECONFIG_OUT}" -n kworkerd-controller logs -l app.kubernetes.io/name=kworkerd,app.kubernetes.io/component=manager --all-containers=true --prefix=true --previous=true > "${E2E_LOG_DIR}/manager-final-previous.log" 2>&1 || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure() || cancelled()
+        with:
+          name: kind-e2e-logs
+          path: ${{ runner.temp }}/kcelld-e2e-logs
+          if-no-files-found: warn
+      - name: Tear down kind cluster
+        if: always()
+        run: ./hack/e2e-kind.sh --down

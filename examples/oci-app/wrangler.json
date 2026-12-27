@@ -1,0 +1,16 @@
+{
+  "name": "agents-app",
+  "main": "index.js",
+  "no_bundle": true,
+  "compatibility_date": "2026-12-17",
+  "vars": {
+    "LOG_LEVEL": "debug"
+  },
+  "secrets_store_secrets": [
+    {
+      "binding": "API_TOKEN",
+      "store_id": "default",
+      "secret_name": "api-token"
+    }
+  ]
+}

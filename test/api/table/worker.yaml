@@ -1,0 +1,1695 @@
+# Behaviour of the Worker API.
+name: worker-minimal-readback
+kind: Worker
+base: worker-minimal
+expect: accept
+readback: true
+---
+name: worker-full-readback
+kind: Worker
+base: worker-full
+expect: accept
+readback: true
+---
+name: worker-full-status
+kind: Worker
+base: worker-full
+via: status
+expect: accept
+readback: true
+---
+name: worker-unknown-field-dropped
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.image: docker.io/evil/runtime:latest
+  spec.runtime.extraEnv:
+    - name: X
+      value: "1"
+pruned:
+  - spec.runtime.image
+  - spec.runtime.extraEnv
+expect: accept
+readback: true
+---
+name: worker-defaults-behind-opt-in-parents
+kind: Worker
+base: worker-minimal
+set:
+  spec.env.configMapRefs:
+    - name: settings
+  spec.env.secretRefs:
+    - name: tokens
+  spec.env.secretsStoreRefs:
+    - name: api-tokens
+  spec.runtime.telemetry.mode: otlp
+  spec.runtime.telemetry.otlpEndpoint: http://otel-collector:4318
+  spec.runtime.telemetry.otlpHeadersSecretRef:
+    name: otlp-headers
+expect: accept
+readback: true
+---
+name: worker-name-of-one-character
+kind: Worker
+base: worker-minimal
+keepName: true
+set:
+  metadata.name: a
+expect: accept
+---
+name: worker-name-of-50-characters
+kind: Worker
+base: worker-minimal
+keepName: true
+set:
+  metadata.name: a
+repeat:
+  metadata.name:
+    count: 49
+    char: b
+    prefix: a
+expect: accept
+---
+name: worker-name-of-51-characters
+kind: Worker
+base: worker-minimal
+keepName: true
+set:
+  metadata.name: a
+repeat:
+  metadata.name:
+    count: 50
+    char: b
+    prefix: a
+expect: reject
+message: >-
+  Worker metadata.name must be a lowercase RFC 1035 label of at most 50
+  characters (to fit managed Service, NetworkPolicy, Secret, ConfigMap, and
+  purge Job name suffixes without truncation)
+---
+name: worker-name-with-leading-digit
+kind: Worker
+base: worker-minimal
+keepName: true
+set:
+  metadata.name: 1worker
+expect: reject
+message: >-
+  Worker metadata.name must be a lowercase RFC 1035 label of at most 50
+  characters (to fit managed Service, NetworkPolicy, Secret, ConfigMap, and
+  purge Job name suffixes without truncation)
+---
+name: worker-name-with-dot
+kind: Worker
+base: worker-minimal
+keepName: true
+set:
+  metadata.name: a.b
+expect: reject
+message: >-
+  Worker metadata.name must be a lowercase RFC 1035 label of at most 50
+  characters (to fit managed Service, NetworkPolicy, Secret, ConfigMap, and
+  purge Job name suffixes without truncation)
+---
+name: worker-without-spec
+kind: Worker
+base: worker-minimal
+unset:
+  - spec
+expect: reject
+rule: schema:Worker:(root):required
+field: spec
+---
+name: worker-without-source
+kind: Worker
+base: worker-minimal
+unset:
+  - spec.source
+expect: reject
+rule: schema:Worker:spec:required
+field: spec.source
+---
+name: worker-both-sources
+kind: Worker
+base: worker-minimal
+set:
+  spec.source.oci.reference: ghcr.io/acme/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+expect: reject
+field: spec.source
+message: exactly one of source.oci or source.inline must be set
+---
+name: worker-no-source
+kind: Worker
+base: worker-minimal
+unset:
+  - spec.source.inline
+expect: reject
+field: spec.source
+message: exactly one of source.oci or source.inline must be set
+---
+name: worker-oci-reference-with-tag
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.reference: ghcr.io/acme/app@v1
+expect: reject
+rule: schema:Worker:spec.source.oci.reference:pattern
+field: spec.source.oci.reference
+---
+name: worker-oci-reference-starting-with-dash
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.reference: -ghcr.io/acme/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+expect: reject
+rule: schema:Worker:spec.source.oci.reference:pattern
+field: spec.source.oci.reference
+---
+name: worker-oci-reference-too-long
+kind: Worker
+base: worker-full
+repeat:
+  spec.source.oci.reference:
+    count: 449
+    char: a
+    suffix: "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+expect: reject
+rule: schema:Worker:spec.source.oci.reference:maxLength
+field: spec.source.oci.reference
+---
+name: worker-oci-without-reference
+kind: Worker
+base: worker-full
+unset:
+  - spec.source.oci.reference
+expect: reject
+rule: schema:Worker:spec.source.oci:required
+field: spec.source.oci.reference
+---
+name: worker-subpath-empty
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.subPath: ""
+expect: reject
+rule: schema:Worker:spec.source.oci.subPath:minLength
+field: spec.source.oci.subPath
+---
+name: worker-subpath-too-long
+kind: Worker
+base: worker-full
+repeat:
+  spec.source.oci.subPath:
+    count: 513
+    char: a
+expect: reject
+rule: schema:Worker:spec.source.oci.subPath:maxLength
+field: spec.source.oci.subPath
+---
+name: worker-subpath-with-leading-slash
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.subPath: /dist
+expect: reject
+rule: schema:Worker:spec.source.oci.subPath:pattern
+field: spec.source.oci.subPath
+---
+name: worker-subpath-with-trailing-slash
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.subPath: dist/
+expect: reject
+rule: schema:Worker:spec.source.oci.subPath:pattern
+field: spec.source.oci.subPath
+---
+name: worker-subpath-with-dot-segment
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.subPath: dist/./x
+expect: reject
+field: spec.source.oci.subPath
+message: source.oci.subPath must not contain "." or ".." path segments
+---
+name: worker-subpath-with-parent-segment
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.subPath: dist/../x
+expect: reject
+field: spec.source.oci.subPath
+message: source.oci.subPath must not contain "." or ".." path segments
+---
+name: worker-subpath-with-hidden-directory
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.subPath: .open-next/_worker
+expect: accept
+---
+name: worker-subpath-starting-with-current-segment
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.subPath: ./x
+expect: reject
+field: spec.source.oci.subPath
+message: source.oci.subPath must not contain "." or ".." path segments
+---
+name: worker-subpath-ending-with-current-segment
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.subPath: x/.
+expect: reject
+field: spec.source.oci.subPath
+message: source.oci.subPath must not contain "." or ".." path segments
+---
+name: worker-subpath-ending-with-parent-segment
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.subPath: x/..
+expect: reject
+field: spec.source.oci.subPath
+message: source.oci.subPath must not contain "." or ".." path segments
+---
+name: worker-subpath-with-parent-segment-in-the-middle
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.subPath: x/../y
+expect: reject
+field: spec.source.oci.subPath
+message: source.oci.subPath must not contain "." or ".." path segments
+---
+name: worker-subpath-current-segment-inside-a-name
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.subPath: .../x
+expect: accept
+---
+name: worker-subpath-parent-segment-inside-a-name
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.subPath: x/.../y
+expect: accept
+---
+name: worker-subpath-name-ending-with-dots
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.subPath: dist...
+expect: accept
+---
+name: worker-pull-secret-without-name
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.pullSecretRefs:
+    - {}
+expect: reject
+rule: schema:Worker:spec.source.oci.pullSecretRefs[]:required
+field: spec.source.oci.pullSecretRefs.0.name
+---
+name: worker-pull-secret-with-empty-name
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.pullSecretRefs:
+    - name: ""
+expect: reject
+rule: schema:Worker:spec.source.oci.pullSecretRefs[].name:minLength
+field: spec.source.oci.pullSecretRefs.0.name
+---
+name: worker-inline-without-code
+kind: Worker
+base: worker-minimal
+unset:
+  - spec.source.inline.code
+expect: reject
+rule: schema:Worker:spec.source.inline:required
+field: spec.source.inline.code
+---
+name: worker-inline-code-empty
+kind: Worker
+base: worker-minimal
+set:
+  spec.source.inline.code: ""
+expect: reject
+rule: schema:Worker:spec.source.inline.code:minLength
+field: spec.source.inline.code
+---
+name: worker-inline-code-at-limit
+kind: Worker
+base: worker-minimal
+repeat:
+  spec.source.inline.code:
+    count: 65536
+    char: " "
+expect: accept
+---
+name: worker-inline-code-one-past-limit
+kind: Worker
+base: worker-minimal
+repeat:
+  spec.source.inline.code:
+    count: 65537
+    char: " "
+expect: reject
+rule: schema:Worker:spec.source.inline.code:maxLength
+field: spec.source.inline.code
+---
+name: worker-inline-code-multibyte-past-limit-in-bytes
+kind: Worker
+base: worker-minimal
+# 32,769 two-byte characters are 65,538 bytes: past the limit in bytes,
+# which the CEL rule counts, and within it in characters.
+repeat:
+  spec.source.inline.code:
+    count: 32769
+    char: é
+expect: reject
+field: spec.source.inline.code
+message: "source.inline.code must not exceed 65536 bytes (UTF-8)"
+---
+name: worker-full-with-inline-source-readback
+kind: Worker
+base: worker-full
+unset:
+  - spec.source.oci
+set:
+  spec.source.inline.code: export default { fetch() { return new Response("ok") } }
+  spec.source.inline.wranglerJson: |
+    {
+      "name": "base",
+      "main": "index.js",
+      "no_bundle": true,
+      "compatibility_date": "2026-01-01"
+    }
+expect: accept
+readback: true
+---
+name: worker-wrangler-json-multibyte-past-limit-in-bytes
+kind: Worker
+base: worker-minimal
+# 8,193 two-byte characters are 16,386 bytes: past the limit in bytes,
+# which the CEL rule counts, and within it in characters.
+repeat:
+  spec.source.inline.wranglerJson:
+    count: 8193
+    char: é
+expect: reject
+field: spec.source.inline.wranglerJson
+message: "source.inline.wranglerJson must not exceed 16384 bytes (UTF-8)"
+---
+name: worker-wrangler-json-one-character
+kind: Worker
+base: worker-minimal
+set:
+  spec.source.inline.wranglerJson: a
+expect: reject
+rule: schema:Worker:spec.source.inline.wranglerJson:minLength
+field: spec.source.inline.wranglerJson
+---
+name: worker-wrangler-json-at-limit
+kind: Worker
+base: worker-minimal
+repeat:
+  spec.source.inline.wranglerJson:
+    count: 16384
+    char: " "
+expect: accept
+---
+name: worker-wrangler-json-one-past-limit
+kind: Worker
+base: worker-minimal
+repeat:
+  spec.source.inline.wranglerJson:
+    count: 16385
+    char: " "
+expect: reject
+rule: schema:Worker:spec.source.inline.wranglerJson:maxLength
+field: spec.source.inline.wranglerJson
+---
+name: worker-storeref-empty
+kind: Worker
+base: worker-full
+set:
+  spec.storage.storeRef: ""
+expect: reject
+rule: schema:Worker:spec.storage.storeRef:minLength
+field: spec.storage.storeRef
+---
+name: worker-deletion-policy-unknown
+kind: Worker
+base: worker-full
+set:
+  spec.storage.deletionPolicy: Delete
+expect: reject
+rule: schema:Worker:spec.storage.deletionPolicy:enum
+field: spec.storage.deletionPolicy
+---
+name: worker-storeref-cannot-be-changed
+kind: Worker
+base: worker-full
+expect: accept
+update:
+  set:
+    spec.storage.storeRef: other
+  expect: reject
+  field: spec.storage
+  message: spec.storage.storeRef is immutable once set
+---
+name: worker-storeref-cannot-be-removed
+kind: Worker
+base: worker-full
+expect: accept
+update:
+  unset:
+    - spec.storage.storeRef
+  expect: reject
+  field: spec.storage
+  message: spec.storage.storeRef is immutable once set
+---
+name: worker-storeref-same-value-with-other-change
+kind: Worker
+base: worker-full
+expect: accept
+update:
+  set:
+    spec.runtime.replicas: 4
+  expect: accept
+---
+# A Worker created without storeRef gets one while status.storeName is unset.
+name: worker-storeref-set-after-creation
+kind: Worker
+base: worker-minimal
+expect: accept
+update:
+  set:
+    spec.storage.storeRef: prod
+  expect: accept
+---
+# Once the controller pins status.storeName, storeRef can no longer be set.
+name: worker-storeref-cannot-be-set-after-pin
+kind: Worker
+base: worker-minimal
+via: status
+set:
+  status:
+    storeName: prod
+expect: accept
+update:
+  set:
+    spec.storage.storeRef: other
+  expect: reject
+  message: "spec.storage.storeRef cannot be set after status.storeName is pinned"
+---
+name: worker-storeref-stays-unset-on-pinned-worker
+kind: Worker
+base: worker-minimal
+via: status
+set:
+  status:
+    storeName: prod
+expect: accept
+update:
+  set:
+    spec.runtime.replicas: 4
+  expect: accept
+---
+name: worker-storeref-set-on-pinned-worker-is-rejected-on-update-too
+kind: Worker
+base: worker-minimal
+via: status
+set:
+  status:
+    storeName: prod
+expect: accept
+update:
+  set:
+    spec.storage.storeRef: prod
+  expect: reject
+  message: "spec.storage.storeRef cannot be set after status.storeName is pinned"
+---
+name: worker-config-map-ref-without-name
+kind: Worker
+base: worker-full
+set:
+  spec.env.configMapRefs:
+    - {}
+expect: reject
+rule: schema:Worker:spec.env.configMapRefs[]:required
+field: spec.env.configMapRefs.0.name
+---
+name: worker-config-map-ref-with-empty-name
+kind: Worker
+base: worker-full
+set:
+  spec.env.configMapRefs:
+    - name: ""
+expect: reject
+rule: schema:Worker:spec.env.configMapRefs[].name:minLength
+field: spec.env.configMapRefs.0.name
+---
+name: worker-config-map-ref-prefix-with-digit
+kind: Worker
+base: worker-full
+set:
+  spec.env.configMapRefs:
+    - name: settings
+      prefix: 1x
+expect: reject
+rule: schema:Worker:spec.env.configMapRefs[].prefix:pattern
+field: spec.env.configMapRefs.0.prefix
+---
+name: worker-config-map-ref-key-without-key
+kind: Worker
+base: worker-full
+set:
+  spec.env.configMapRefs:
+    - name: settings
+      keys:
+        - {}
+expect: reject
+rule: schema:Worker:spec.env.configMapRefs[].keys[]:required
+field: spec.env.configMapRefs.0.keys.0.key
+---
+name: worker-config-map-ref-key-empty
+kind: Worker
+base: worker-full
+set:
+  spec.env.configMapRefs:
+    - name: settings
+      keys:
+        - key: ""
+expect: reject
+rule: schema:Worker:spec.env.configMapRefs[].keys[].key:minLength
+field: spec.env.configMapRefs.0.keys.0.key
+---
+name: worker-config-map-ref-rename-with-dash
+kind: Worker
+base: worker-full
+set:
+  spec.env.configMapRefs:
+    - name: settings
+      keys:
+        - key: a
+          as: a-b
+expect: reject
+rule: schema:Worker:spec.env.configMapRefs[].keys[].as:pattern
+field: spec.env.configMapRefs.0.keys.0.as
+---
+name: worker-secret-ref-without-name
+kind: Worker
+base: worker-full
+set:
+  spec.env.secretRefs:
+    - {}
+expect: reject
+rule: schema:Worker:spec.env.secretRefs[]:required
+field: spec.env.secretRefs.0.name
+---
+name: worker-secret-ref-with-empty-name
+kind: Worker
+base: worker-full
+set:
+  spec.env.secretRefs:
+    - name: ""
+expect: reject
+rule: schema:Worker:spec.env.secretRefs[].name:minLength
+field: spec.env.secretRefs.0.name
+---
+name: worker-secret-ref-prefix-with-digit
+kind: Worker
+base: worker-full
+set:
+  spec.env.secretRefs:
+    - name: tokens
+      prefix: 1x
+expect: reject
+rule: schema:Worker:spec.env.secretRefs[].prefix:pattern
+field: spec.env.secretRefs.0.prefix
+---
+name: worker-secret-ref-key-without-key
+kind: Worker
+base: worker-full
+set:
+  spec.env.secretRefs:
+    - name: tokens
+      keys:
+        - {}
+expect: reject
+rule: schema:Worker:spec.env.secretRefs[].keys[]:required
+field: spec.env.secretRefs.0.keys.0.key
+---
+name: worker-secret-ref-key-empty
+kind: Worker
+base: worker-full
+set:
+  spec.env.secretRefs:
+    - name: tokens
+      keys:
+        - key: ""
+expect: reject
+rule: schema:Worker:spec.env.secretRefs[].keys[].key:minLength
+field: spec.env.secretRefs.0.keys.0.key
+---
+name: worker-secret-ref-rename-with-dash
+kind: Worker
+base: worker-full
+set:
+  spec.env.secretRefs:
+    - name: tokens
+      keys:
+        - key: a
+          as: a-b
+expect: reject
+rule: schema:Worker:spec.env.secretRefs[].keys[].as:pattern
+field: spec.env.secretRefs.0.keys.0.as
+---
+name: worker-secrets-store-ref-without-name
+kind: Worker
+base: worker-full
+set:
+  spec.env.secretsStoreRefs:
+    - {}
+expect: reject
+rule: schema:Worker:spec.env.secretsStoreRefs[]:required
+field: spec.env.secretsStoreRefs.0.name
+---
+name: worker-secrets-store-ref-with-empty-name
+kind: Worker
+base: worker-full
+set:
+  spec.env.secretsStoreRefs:
+    - name: ""
+expect: reject
+rule: schema:Worker:spec.env.secretsStoreRefs[].name:minLength
+field: spec.env.secretsStoreRefs.0.name
+---
+name: worker-secrets-store-ref-prefix-with-dot
+kind: Worker
+base: worker-full
+set:
+  spec.env.secretsStoreRefs:
+    - name: api-tokens
+      prefix: a.b
+expect: reject
+rule: schema:Worker:spec.env.secretsStoreRefs[].prefix:pattern
+field: spec.env.secretsStoreRefs.0.prefix
+---
+name: worker-secrets-store-ref-key-without-key
+kind: Worker
+base: worker-full
+set:
+  spec.env.secretsStoreRefs:
+    - name: api-tokens
+      keys:
+        - {}
+expect: reject
+rule: schema:Worker:spec.env.secretsStoreRefs[].keys[]:required
+field: spec.env.secretsStoreRefs.0.keys.0.key
+---
+name: worker-secrets-store-ref-key-empty
+kind: Worker
+base: worker-full
+set:
+  spec.env.secretsStoreRefs:
+    - name: api-tokens
+      keys:
+        - key: ""
+expect: reject
+rule: schema:Worker:spec.env.secretsStoreRefs[].keys[].key:minLength
+field: spec.env.secretsStoreRefs.0.keys.0.key
+---
+name: worker-secrets-store-ref-rename-with-slash
+kind: Worker
+base: worker-full
+set:
+  spec.env.secretsStoreRefs:
+    - name: api-tokens
+      keys:
+        - key: a
+          as: a/b
+expect: reject
+rule: schema:Worker:spec.env.secretsStoreRefs[].keys[].as:pattern
+field: spec.env.secretsStoreRefs.0.keys.0.as
+---
+name: worker-negative-replicas
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.replicas: -1
+expect: reject
+rule: schema:Worker:spec.runtime.replicas:minimum
+field: spec.runtime.replicas
+also:
+  - should be a non-negative integer
+---
+name: worker-empty-service-account
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.serviceAccountName: ""
+expect: reject
+rule: schema:Worker:spec.runtime.serviceAccountName:minLength
+field: spec.runtime.serviceAccountName
+---
+name: worker-image-pull-secret-without-name
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.imagePullSecrets:
+    - {}
+expect: reject
+rule: schema:Worker:spec.runtime.imagePullSecrets[]:required
+field: spec.runtime.imagePullSecrets.0.name
+---
+name: worker-image-pull-secret-with-empty-name
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.imagePullSecrets:
+    - name: ""
+expect: reject
+rule: schema:Worker:spec.runtime.imagePullSecrets[].name:minLength
+field: spec.runtime.imagePullSecrets.0.name
+---
+name: worker-empty-runtime-class
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.runtimeClassName: ""
+expect: reject
+rule: schema:Worker:spec.runtime.runtimeClassName:minLength
+field: spec.runtime.runtimeClassName
+---
+name: worker-grace-period-below-minimum
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.terminationGracePeriodSeconds: 14
+expect: reject
+rule: schema:Worker:spec.runtime.terminationGracePeriodSeconds:minimum
+field: spec.runtime.terminationGracePeriodSeconds
+also:
+  - terminationGracePeriodSeconds must exceed
+---
+name: worker-grace-period-33-seconds
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.terminationGracePeriodSeconds: 33
+expect: accept
+---
+name: worker-grace-period-32-seconds
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.terminationGracePeriodSeconds: 32
+expect: reject
+field: spec.runtime
+message: >-
+  terminationGracePeriodSeconds must exceed (workerd.shutdownDelayMs +
+  workerd.clusterStopTimeoutMs) by at least 5 seconds so SIGKILL never
+  interrupts Durable Object handoff
+---
+name: worker-grace-period-against-explicit-timeouts
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.terminationGracePeriodSeconds: 33
+  spec.runtime.workerd.shutdownDelayMs: 30000
+expect: reject
+field: spec.runtime
+message: >-
+  terminationGracePeriodSeconds must exceed (workerd.shutdownDelayMs +
+  workerd.clusterStopTimeoutMs) by at least 5 seconds so SIGKILL never
+  interrupts Durable Object handoff
+---
+name: worker-grace-period-covers-explicit-timeouts
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.terminationGracePeriodSeconds: 44
+  spec.runtime.workerd.shutdownDelayMs: 30000
+  spec.runtime.workerd.clusterStopTimeoutMs: 9000
+expect: accept
+---
+name: worker-toleration-unknown-operator
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.tolerations:
+    - key: dedicated
+      operator: Matches
+expect: reject
+rule: schema:Worker:spec.runtime.tolerations[].operator:enum
+field: spec.runtime.tolerations.0.operator
+---
+name: worker-toleration-unknown-effect
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.tolerations:
+    - key: dedicated
+      operator: Equal
+      effect: Whenever
+expect: reject
+rule: schema:Worker:spec.runtime.tolerations[].effect:enum
+field: spec.runtime.tolerations.0.effect
+---
+name: worker-http-ingress-peer-without-selector
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    - {}
+expect: reject
+field: spec.runtime.networkPolicy.httpIngressFrom.0
+message: each httpIngressFrom peer must set at least one of namespaceSelector, podSelector, or ipBlock
+---
+name: worker-http-ingress-peer-ipblock-with-selector
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    - ipBlock:
+        cidr: 10.0.0.0/8
+      namespaceSelector:
+        matchLabels:
+          team: edge
+expect: reject
+field: spec.runtime.networkPolicy.httpIngressFrom.0
+message: each httpIngressFrom peer must not combine ipBlock with namespaceSelector or podSelector
+---
+name: worker-http-ingress-peer-ipblock-with-podselector
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    - ipBlock:
+        cidr: 10.0.0.0/8
+      podSelector:
+        matchLabels:
+          app: gateway
+expect: reject
+field: spec.runtime.networkPolicy.httpIngressFrom.0
+message: each httpIngressFrom peer must not combine ipBlock with namespaceSelector or podSelector
+---
+name: worker-http-ingress-namespace-key-empty
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    - namespaceSelector:
+        matchExpressions:
+          - key: ""
+            operator: Exists
+expect: reject
+rule: schema:Worker:spec.runtime.networkPolicy.httpIngressFrom[].namespaceSelector.matchExpressions[].key:minLength
+field: spec.runtime.networkPolicy.httpIngressFrom.0.namespaceSelector.matchExpressions.0.key
+---
+name: worker-http-ingress-pod-key-empty
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    - podSelector:
+        matchExpressions:
+          - key: ""
+            operator: Exists
+expect: reject
+rule: schema:Worker:spec.runtime.networkPolicy.httpIngressFrom[].podSelector.matchExpressions[].key:minLength
+field: spec.runtime.networkPolicy.httpIngressFrom.0.podSelector.matchExpressions.0.key
+---
+name: worker-http-ingress-namespace-operator-unknown
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    - namespaceSelector:
+        matchExpressions:
+          - key: team
+            operator: Matches
+expect: reject
+rule: schema:Worker:spec.runtime.networkPolicy.httpIngressFrom[].namespaceSelector.matchExpressions[].operator:enum
+field: spec.runtime.networkPolicy.httpIngressFrom.0.namespaceSelector.matchExpressions.0.operator
+---
+name: worker-http-ingress-pod-operator-unknown
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    - podSelector:
+        matchExpressions:
+          - key: team
+            operator: Matches
+expect: reject
+rule: schema:Worker:spec.runtime.networkPolicy.httpIngressFrom[].podSelector.matchExpressions[].operator:enum
+field: spec.runtime.networkPolicy.httpIngressFrom.0.podSelector.matchExpressions.0.operator
+---
+name: worker-http-ingress-namespace-expression-without-operator
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    - namespaceSelector:
+        matchExpressions:
+          - key: team
+expect: reject
+rule: schema:Worker:spec.runtime.networkPolicy.httpIngressFrom[].namespaceSelector.matchExpressions[]:required
+field: spec.runtime.networkPolicy.httpIngressFrom.0.namespaceSelector.matchExpressions.0.operator
+---
+name: worker-http-ingress-pod-expression-without-operator
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    - podSelector:
+        matchExpressions:
+          - key: team
+expect: reject
+rule: schema:Worker:spec.runtime.networkPolicy.httpIngressFrom[].podSelector.matchExpressions[]:required
+field: spec.runtime.networkPolicy.httpIngressFrom.0.podSelector.matchExpressions.0.operator
+---
+name: worker-http-ingress-ip-block-without-cidr
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    - ipBlock: {}
+expect: reject
+rule: schema:Worker:spec.runtime.networkPolicy.httpIngressFrom[].ipBlock:required
+field: spec.runtime.networkPolicy.httpIngressFrom.0.ipBlock.cidr
+---
+name: worker-http-ingress-ip-block-with-empty-cidr
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    - ipBlock:
+        cidr: ""
+expect: reject
+rule: schema:Worker:spec.runtime.networkPolicy.httpIngressFrom[].ipBlock.cidr:minLength
+field: spec.runtime.networkPolicy.httpIngressFrom.0.ipBlock.cidr
+---
+name: worker-shutdown-delay-negative
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.workerd.shutdownDelayMs: -1
+expect: reject
+rule: schema:Worker:spec.runtime.workerd.shutdownDelayMs:minimum
+field: spec.runtime.workerd.shutdownDelayMs
+---
+name: worker-shutdown-delay-too-large
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.terminationGracePeriodSeconds: 400
+  spec.runtime.workerd.shutdownDelayMs: 300001
+expect: reject
+rule: schema:Worker:spec.runtime.workerd.shutdownDelayMs:maximum
+field: spec.runtime.workerd.shutdownDelayMs
+---
+name: worker-cluster-stop-timeout-too-small
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.workerd.clusterStopTimeoutMs: 999
+expect: reject
+rule: schema:Worker:spec.runtime.workerd.clusterStopTimeoutMs:minimum
+field: spec.runtime.workerd.clusterStopTimeoutMs
+---
+name: worker-cluster-stop-timeout-too-large
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.terminationGracePeriodSeconds: 4000
+  spec.runtime.workerd.clusterStopTimeoutMs: 3600001
+expect: reject
+rule: schema:Worker:spec.runtime.workerd.clusterStopTimeoutMs:maximum
+field: spec.runtime.workerd.clusterStopTimeoutMs
+---
+name: worker-telemetry-mode-unknown
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.telemetry.mode: stdout
+expect: reject
+rule: schema:Worker:spec.runtime.telemetry.mode:enum
+field: spec.runtime.telemetry.mode
+---
+name: worker-telemetry-protocol-unknown
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.telemetry.otlpProtocol: grpc
+expect: reject
+rule: schema:Worker:spec.runtime.telemetry.otlpProtocol:enum
+field: spec.runtime.telemetry.otlpProtocol
+---
+name: worker-telemetry-endpoint-with-userinfo
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.telemetry.otlpEndpoint: http://user:pass@otel-collector:4318
+expect: reject
+rule: schema:Worker:spec.runtime.telemetry.otlpEndpoint:pattern
+field: spec.runtime.telemetry.otlpEndpoint
+---
+name: worker-telemetry-sample-ratio-above-one
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.telemetry.tracesSampleRatio: "1.5"
+expect: reject
+rule: schema:Worker:spec.runtime.telemetry.tracesSampleRatio:pattern
+field: spec.runtime.telemetry.tracesSampleRatio
+---
+name: worker-telemetry-headers-without-name
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.telemetry.otlpHeadersSecretRef: {}
+expect: reject
+rule: schema:Worker:spec.runtime.telemetry.otlpHeadersSecretRef:required
+field: spec.runtime.telemetry.otlpHeadersSecretRef.name
+---
+name: worker-telemetry-headers-with-empty-name
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.telemetry.otlpHeadersSecretRef:
+    name: ""
+expect: reject
+rule: schema:Worker:spec.runtime.telemetry.otlpHeadersSecretRef.name:minLength
+field: spec.runtime.telemetry.otlpHeadersSecretRef.name
+---
+name: worker-telemetry-headers-with-empty-key
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.telemetry.otlpHeadersSecretRef.key: ""
+expect: reject
+rule: schema:Worker:spec.runtime.telemetry.otlpHeadersSecretRef.key:minLength
+field: spec.runtime.telemetry.otlpHeadersSecretRef.key
+---
+name: worker-telemetry-endpoint-without-otlp-mode
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.telemetry.otlpEndpoint: http://otel-collector:4318
+expect: reject
+field: spec.runtime.telemetry
+message: telemetry.otlpEndpoint must be set if and only if telemetry.mode is otlp
+---
+name: worker-telemetry-otlp-mode-without-endpoint
+kind: Worker
+base: worker-full
+unset:
+  - spec.runtime.telemetry.otlpEndpoint
+expect: reject
+field: spec.runtime.telemetry
+message: telemetry.otlpEndpoint must be set if and only if telemetry.mode is otlp
+---
+name: worker-telemetry-protocol-without-otlp-mode
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.telemetry.otlpProtocol: http/json
+expect: reject
+field: spec.runtime.telemetry
+message: telemetry.otlpProtocol is only valid when telemetry.mode is otlp
+---
+name: worker-telemetry-headers-without-otlp-mode
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.telemetry.otlpHeadersSecretRef:
+    name: otlp-headers
+expect: reject
+field: spec.runtime.telemetry
+message: telemetry.otlpHeadersSecretRef is only valid when telemetry.mode is otlp
+---
+name: worker-telemetry-sample-ratio-with-telemetry-off
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.telemetry.tracesSampleRatio: "0.5"
+expect: reject
+field: spec.runtime.telemetry
+message: telemetry.tracesSampleRatio is only applicable when telemetry.mode is bucket or otlp
+---
+name: worker-telemetry-sample-ratio-with-bucket-mode
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.telemetry.mode: bucket
+  spec.runtime.telemetry.tracesSampleRatio: "0.5"
+expect: accept
+---
+name: worker-status-unknown-phase
+kind: Worker
+base: worker-minimal
+via: status
+set:
+  status:
+    phase: Running
+expect: reject
+rule: schema:Worker:status.phase:enum
+field: status.phase
+---
+name: worker-status-negative-replicas
+kind: Worker
+base: worker-minimal
+via: status
+set:
+  status:
+    replicas: -1
+expect: reject
+rule: schema:Worker:status.replicas:minimum
+field: status.replicas
+also:
+  - should be a non-negative integer
+---
+name: worker-status-negative-desired-replicas
+kind: Worker
+base: worker-minimal
+via: status
+set:
+  status:
+    desiredReplicas: -1
+expect: reject
+rule: schema:Worker:status.desiredReplicas:minimum
+field: status.desiredReplicas
+---
+name: worker-status-negative-ready-replicas
+kind: Worker
+base: worker-minimal
+via: status
+set:
+  status:
+    readyReplicas: -1
+expect: reject
+rule: schema:Worker:status.readyReplicas:minimum
+field: status.readyReplicas
+---
+name: worker-status-negative-updated-replicas
+kind: Worker
+base: worker-minimal
+via: status
+set:
+  status:
+    updatedReplicas: -1
+expect: reject
+rule: schema:Worker:status.updatedReplicas:minimum
+field: status.updatedReplicas
+---
+name: worker-status-condition-without-message
+kind: Worker
+base: worker-minimal
+via: status
+set:
+  status:
+    conditions:
+      - type: Ready
+        status: "True"
+        lastTransitionTime: "2026-01-01T00:00:00Z"
+        reason: FleetAvailable
+expect: reject
+rule: schema:Worker:status.conditions[]:required
+field: status.conditions[0].message
+---
+name: worker-status-condition-with-unknown-status
+kind: Worker
+base: worker-minimal
+via: status
+set:
+  status:
+    conditions:
+      - type: Ready
+        status: Maybe
+        lastTransitionTime: "2026-01-01T00:00:00Z"
+        reason: FleetAvailable
+        message: ok
+expect: reject
+rule: schema:Worker:status.conditions[].status:enum
+field: status.conditions[0].status
+---
+name: worker-status-conditions-with-one-type
+kind: Worker
+minServerVersion: 1.26.0
+rule: schema:Worker:status.conditions:x-kubernetes-list-type
+base: worker-minimal
+via: status
+set:
+  status:
+    conditions:
+      - type: Ready
+        status: "True"
+        lastTransitionTime: "2026-01-01T00:00:00Z"
+        reason: FleetAvailable
+        message: ok
+      - type: Ready
+        status: "False"
+        lastTransitionTime: "2026-01-01T00:00:00Z"
+        reason: FleetAvailable
+        message: not ok
+expect: reject
+field: status.conditions[1]
+type: FieldValueDuplicate
+
+---
+# A list declared as a map rejects a second entry with the same key.
+name: worker-config-map-refs-with-one-name-twice
+kind: Worker
+base: worker-minimal
+set:
+  spec.env.configMapRefs:
+    - name: settings
+    - name: settings
+expect: reject
+rule: schema:Worker:spec.env.configMapRefs:x-kubernetes-list-type
+field: spec.env.configMapRefs
+---
+name: worker-secret-refs-with-one-name-twice
+kind: Worker
+base: worker-minimal
+set:
+  spec.env.secretRefs:
+    - name: tokens
+    - name: tokens
+expect: reject
+rule: schema:Worker:spec.env.secretRefs:x-kubernetes-list-type
+field: spec.env.secretRefs
+---
+name: worker-secrets-store-refs-with-one-name-twice
+kind: Worker
+base: worker-minimal
+set:
+  spec.env.secretsStoreRefs:
+    - name: api-tokens
+    - name: api-tokens
+expect: reject
+rule: schema:Worker:spec.env.secretsStoreRefs:x-kubernetes-list-type
+field: spec.env.secretsStoreRefs
+---
+name: worker-pull-secret-refs-with-one-name-twice
+kind: Worker
+base: worker-full
+set:
+  spec.source.oci.pullSecretRefs:
+    - name: registry-pull
+    - name: registry-pull
+expect: reject
+rule: schema:Worker:spec.source.oci.pullSecretRefs:x-kubernetes-list-type
+field: spec.source.oci.pullSecretRefs
+---
+name: worker-image-pull-secrets-with-one-name-twice
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.imagePullSecrets:
+    - name: registry-pull
+    - name: registry-pull
+expect: reject
+rule: schema:Worker:spec.runtime.imagePullSecrets:x-kubernetes-list-type
+field: spec.runtime.imagePullSecrets
+---
+name: worker-config-map-ref-keys-with-one-key-twice
+kind: Worker
+base: worker-minimal
+set:
+  spec.env.configMapRefs:
+    - name: settings
+      keys:
+        - key: a
+        - key: a
+expect: reject
+rule: schema:Worker:spec.env.configMapRefs[].keys:x-kubernetes-list-type
+field: spec.env.configMapRefs.0.keys
+---
+name: worker-secret-ref-keys-with-one-key-twice
+kind: Worker
+base: worker-minimal
+set:
+  spec.env.secretRefs:
+    - name: tokens
+      keys:
+        - key: a
+        - key: a
+expect: reject
+rule: schema:Worker:spec.env.secretRefs[].keys:x-kubernetes-list-type
+field: spec.env.secretRefs.0.keys
+---
+name: worker-secrets-store-ref-keys-with-one-key-twice
+kind: Worker
+base: worker-minimal
+set:
+  spec.env.secretsStoreRefs:
+    - name: api-tokens
+      keys:
+        - key: a
+        - key: a
+expect: reject
+rule: schema:Worker:spec.env.secretsStoreRefs[].keys:x-kubernetes-list-type
+field: spec.env.secretsStoreRefs.0.keys
+---
+name: worker-refs-with-distinct-names-and-keys
+kind: Worker
+base: worker-minimal
+set:
+  spec.env.configMapRefs:
+    - name: settings
+      keys:
+        - key: a
+        - key: b
+    - name: other
+  spec.env.secretRefs:
+    - name: tokens
+  spec.env.secretsStoreRefs:
+    - name: api-tokens
+  spec.runtime.imagePullSecrets:
+    - name: first
+    - name: second
+expect: accept
+---
+# The rule on matchExpressions follows the API server of Kubernetes.
+name: worker-peer-namespace-selector-in-without-values
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    - namespaceSelector:
+        matchExpressions:
+          - key: team
+            operator: In
+expect: reject
+message: "httpIngressFrom matchExpressions: values must be given for In and NotIn, and must be empty for Exists and DoesNotExist"
+---
+name: worker-peer-pod-selector-not-in-with-empty-values
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    - podSelector:
+        matchExpressions:
+          - key: app
+            operator: NotIn
+            values: []
+expect: reject
+message: "httpIngressFrom matchExpressions: values must be given for In and NotIn, and must be empty for Exists and DoesNotExist"
+---
+name: worker-peer-selector-exists-with-values
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    - namespaceSelector:
+        matchExpressions:
+          - key: team
+            operator: Exists
+            values: [api]
+expect: reject
+message: "httpIngressFrom matchExpressions: values must be given for In and NotIn, and must be empty for Exists and DoesNotExist"
+---
+name: worker-peer-selector-in-with-values
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    - namespaceSelector:
+        matchExpressions:
+          - key: team
+            operator: In
+            values: [api]
+    - podSelector:
+        matchExpressions:
+          - key: app
+            operator: DoesNotExist
+expect: accept
+---
+name: worker-http-ingress-from-64-peers
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.networkPolicy: {}
+repeat:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    items: 64
+    template:
+      ipBlock:
+        cidr: 10.0.0.0/8
+expect: accept
+---
+name: worker-http-ingress-from-65-peers
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.networkPolicy: {}
+repeat:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    items: 65
+    template:
+      ipBlock:
+        cidr: 10.0.0.0/8
+expect: reject
+rule: schema:Worker:spec.runtime.networkPolicy.httpIngressFrom:maxItems
+field: spec.runtime.networkPolicy.httpIngressFrom
+---
+name: worker-peer-64-match-expressions
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.networkPolicy:
+    httpIngressFrom:
+      - namespaceSelector:
+          matchExpressions: []
+repeat:
+  spec.runtime.networkPolicy.httpIngressFrom.0.namespaceSelector.matchExpressions:
+    items: 64
+expect: accept
+---
+name: worker-peer-65-match-expressions
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.networkPolicy:
+    httpIngressFrom:
+      - namespaceSelector:
+          matchExpressions: []
+repeat:
+  spec.runtime.networkPolicy.httpIngressFrom.0.namespaceSelector.matchExpressions:
+    items: 65
+expect: reject
+rule: schema:Worker:spec.runtime.networkPolicy.httpIngressFrom[].namespaceSelector.matchExpressions:maxItems
+field: spec.runtime.networkPolicy.httpIngressFrom[0].namespaceSelector.matchExpressions
+---
+name: worker-peer-64-values
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.networkPolicy:
+    httpIngressFrom:
+      - namespaceSelector:
+          matchExpressions:
+            - key: team
+              operator: In
+repeat:
+  spec.runtime.networkPolicy.httpIngressFrom.0.namespaceSelector.matchExpressions.0.values:
+    strings: 64
+expect: accept
+---
+name: worker-peer-65-values
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.networkPolicy:
+    httpIngressFrom:
+      - namespaceSelector:
+          matchExpressions:
+            - key: team
+              operator: In
+repeat:
+  spec.runtime.networkPolicy.httpIngressFrom.0.namespaceSelector.matchExpressions.0.values:
+    strings: 65
+expect: reject
+rule: schema:Worker:spec.runtime.networkPolicy.httpIngressFrom[].namespaceSelector.matchExpressions[].values:maxItems
+field: spec.runtime.networkPolicy.httpIngressFrom[0].namespaceSelector.matchExpressions[0].values
+---
+# Every key of vars is a binding name.
+name: worker-vars-with-a-key-that-is-no-binding-name
+kind: Worker
+base: worker-minimal
+set:
+  spec.env.vars:
+    LOG_LEVEL: info
+    "log-level": debug
+expect: reject
+message: "env.vars: every key must be a valid binding name (a letter or an underscore, then letters, digits, or underscores)"
+---
+name: worker-vars-with-underscore-and-digit-keys
+kind: Worker
+base: worker-minimal
+set:
+  spec.env.vars:
+    _ok1: a
+    A2_b: b
+expect: accept
+---
+# storeRef is the name of a ClusterStore.
+name: worker-storeref-not-a-lower-case-name
+kind: Worker
+base: worker-minimal
+set:
+  spec.storage.storeRef: Prod
+expect: reject
+rule: schema:Worker:spec.storage.storeRef:pattern
+field: spec.storage.storeRef
+---
+name: worker-storeref-with-underscore
+kind: Worker
+base: worker-minimal
+set:
+  spec.storage.storeRef: prod_store
+expect: reject
+rule: schema:Worker:spec.storage.storeRef:pattern
+field: spec.storage.storeRef
+---
+name: worker-storeref-with-253-characters
+kind: Worker
+base: worker-minimal
+repeat:
+  spec.storage.storeRef:
+    count: 253
+    char: a
+expect: accept
+---
+name: worker-storeref-with-254-characters
+kind: Worker
+base: worker-minimal
+repeat:
+  spec.storage.storeRef:
+    count: 254
+    char: a
+expect: reject
+rule: schema:Worker:spec.storage.storeRef:maxLength
+field: spec.storage.storeRef
+---
+name: worker-storeref-with-dots
+kind: Worker
+base: worker-minimal
+set:
+  spec.storage.storeRef: eu.west-1.store-1
+expect: accept
+
+---
+name: worker-peer-pod-selector-64-match-expressions
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.networkPolicy:
+    httpIngressFrom:
+      - podSelector:
+          matchExpressions: []
+repeat:
+  spec.runtime.networkPolicy.httpIngressFrom.0.podSelector.matchExpressions:
+    items: 64
+expect: accept
+---
+name: worker-peer-pod-selector-65-match-expressions
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.networkPolicy:
+    httpIngressFrom:
+      - podSelector:
+          matchExpressions: []
+repeat:
+  spec.runtime.networkPolicy.httpIngressFrom.0.podSelector.matchExpressions:
+    items: 65
+expect: reject
+rule: schema:Worker:spec.runtime.networkPolicy.httpIngressFrom[].podSelector.matchExpressions:maxItems
+field: spec.runtime.networkPolicy.httpIngressFrom[0].podSelector.matchExpressions
+---
+name: worker-peer-pod-selector-64-values
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.networkPolicy:
+    httpIngressFrom:
+      - podSelector:
+          matchExpressions:
+            - key: app
+              operator: In
+repeat:
+  spec.runtime.networkPolicy.httpIngressFrom.0.podSelector.matchExpressions.0.values:
+    strings: 64
+expect: accept
+---
+name: worker-peer-pod-selector-65-values
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.networkPolicy:
+    httpIngressFrom:
+      - podSelector:
+          matchExpressions:
+            - key: app
+              operator: In
+repeat:
+  spec.runtime.networkPolicy.httpIngressFrom.0.podSelector.matchExpressions.0.values:
+    strings: 65
+expect: reject
+rule: schema:Worker:spec.runtime.networkPolicy.httpIngressFrom[].podSelector.matchExpressions[].values:maxItems
+field: spec.runtime.networkPolicy.httpIngressFrom[0].podSelector.matchExpressions[0].values
+---
+# An empty values list is empty for Exists and DoesNotExist.
+name: worker-peer-selector-exists-with-empty-values
+kind: Worker
+base: worker-full
+set:
+  spec.runtime.networkPolicy.httpIngressFrom:
+    - podSelector:
+        matchExpressions:
+          - key: app
+            operator: Exists
+            values: []
+expect: accept
+---
+# A status without storeName does not pin the Worker.
+name: worker-storeref-set-after-a-status-without-store-name
+kind: Worker
+base: worker-minimal
+via: status
+set:
+  status:
+    phase: Pending
+expect: accept
+update:
+  set:
+    spec.storage.storeRef: prod
+  expect: accept
+---
+# An empty storeName is no pin.
+name: worker-storeref-set-after-an-empty-store-name
+kind: Worker
+base: worker-minimal
+via: status
+set:
+  status:
+    storeName: ""
+    phase: Pending
+expect: accept
+update:
+  set:
+    spec.storage.storeRef: prod
+  expect: accept

@@ -1,0 +1,75 @@
+# Opt-in Prometheus Operator alerting rules for kworkerd.
+#
+# NOT included in core install.yaml so clusters without the
+# monitoring.coreos.com/v1 PrometheusRule CRD can apply install.yaml directly.
+#
+# Prerequisites:
+# 1. Manager metrics bind to 127.0.0.1:8080 behind NetworkPolicy ingress: []
+#    by default; apply an opt-in metrics-exposure overlay (see docs/install.md)
+#    so Prometheus can scrape the manager Deployment.
+# 2. KworkerdManagerDown and KworkerdPurgeFailed require kube-state-metrics;
+#    KworkerdPurgeFailed additionally requires KSM flag:
+#      --metric-labels-allowlist=jobs=[app.kubernetes.io/managed-by,app.kubernetes.io/component]
+# 3. Custom kworkerd_* CRD-condition metrics (Worker Degraded, Store unreachable)
+#    are deferred post-v0.1.0; docs/operations.md documents an opt-in
+#    kube-state-metrics customResourceState snippet.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: kworkerd-controller
+  namespace: kworkerd-controller
+  labels:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: manager
+spec:
+  groups:
+    - name: kworkerd.controller
+      rules:
+        - alert: KworkerdReconcileErrors
+          expr: sum by (controller) (increase(controller_runtime_reconcile_errors_total{controller=~"worker|clusterstore"}[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "kworkerd {{ $labels.controller }} controller reconcile errors"
+            description: "The {{ $labels.controller }} controller recorded reconcile errors over the last 5 minutes."
+            runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-reconcile-errors"
+        - alert: KworkerdReconcilePanics
+          expr: sum by (controller) (increase(controller_runtime_reconcile_panics_total{controller=~"worker|clusterstore"}[5m])) > 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "kworkerd {{ $labels.controller }} controller reconcile panic"
+            description: "The {{ $labels.controller }} controller panicked during reconciliation."
+            runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-reconcile-panics"
+        - alert: KworkerdLeaderLost
+          expr: max(leader_election_master_status{name="kworkerd-controller"}) == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "kworkerd controller has no elected leader"
+            description: "No replica reports leader_election_master_status=1 for Lease kworkerd-controller (note: scrape-down is covered by KworkerdManagerDown/up; see docs/operations.md)."
+            runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-leader-lost"
+        - alert: KworkerdManagerDown
+          expr: kube_deployment_status_replicas_available{namespace="kworkerd-controller",deployment="kworkerd-controller"} < 1
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            summary: "kworkerd manager Deployment has no available replicas"
+            description: "Deployment kworkerd-controller/kworkerd-controller has zero available replicas (requires kube-state-metrics)."
+            runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-manager-down"
+        - alert: KworkerdPurgeFailed
+          expr: |
+            (kube_job_status_failed > 0)
+            * on (namespace, job_name) group_left ()
+            kube_job_labels{label_app_kubernetes_io_managed_by="kworkerd",label_app_kubernetes_io_component="purge"}
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "kworkerd Purge Job {{ $labels.namespace }}/{{ $labels.job_name }} failed"
+            description: "A kworkerd Purge Job reported failed attempts for 5m (matches activeDeadlineSeconds=300; inspect pod logs to distinguish retrying backoffLimit attempts from terminal Failed; requires kube-state-metrics with --metric-labels-allowlist=jobs=[app.kubernetes.io/managed-by,app.kubernetes.io/component])."
+            runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-purge-failed"

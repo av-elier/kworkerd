@@ -1,0 +1,218 @@
+/* SPEC-KMD Design Tokens — Single source of truth for kworkerd docs/site and all 6 diagrams.
+   Zero CDN, Light default, Dark via [data-theme="dark"] or prefers-color-scheme, Print A4. */
+
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces & Paper */
+  --bg: #F4F1E8;
+  --bg-alt: #EAE5D8;
+  --surface: #FCFBF7;
+  --surface-raised: #FFFFFF;
+  --code-bg: #EFECE2;
+
+  /* Ink & Rules */
+  --ink: #16181A;
+  --ink-secondary: #3A3F45;
+  --ink-muted: #575C61;
+  --rule: #C9C3B4;
+  --rule-ui: #8A8476;
+  --rule-strong: #6E6A5F;
+
+  /* 4 Semantic Domains */
+  --dom-app: #B53810;
+  --dom-app-strong: #992D0B;
+  --dom-app-stroke: #C84317;
+  --dom-app-tint: #FBECE6;
+  --dom-app-on: #FFFFFF;
+
+  --dom-k8s: #1A4B73;
+  --dom-k8s-tint: #E8F0F6;
+
+  --dom-store: #135D4B;
+  --dom-store-tint: #E6F2EE;
+
+  --dom-sec: #881C44;
+  --dom-sec-tint: #F7E9EE;
+
+  /* Status & Telemetry */
+  --st-ok: #176037;
+  --st-ok-tint: #E7F4EC;
+  --st-warn: #825200;
+  --st-warn-tint: #FAF1DF;
+  --st-err: #A61E22;
+  --st-err-tint: #FCEAEA;
+
+  --focus-ring: #1A4B73;
+
+  /* Typography (Zero CDN) */
+  --font-display: "Bahnschrift", "DIN Alternate", "Helvetica Neue", ui-sans-serif, "Segoe UI", Arial, sans-serif;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Liberation Sans", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* Geometry & Layout */
+  --radius-none: 0px;
+  --radius-sharp: 2px;
+  --chamfer-sm: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 0 100%);
+  --chamfer-md: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
+  --container-max: 1180px;
+  --measure-prose: 66ch;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #121312;
+  --bg-alt: #181A18;
+  --surface: #1C1E1C;
+  --surface-raised: #242724;
+  --code-bg: #0D0E0D;
+
+  --ink: #ECEAE2;
+  --ink-secondary: #C5C2B8;
+  --ink-muted: #99978E;
+  --rule: #2E312E;
+  --rule-ui: #6D726C;
+  --rule-strong: #8C918A;
+
+  --dom-app: #F2774B;
+  --dom-app-strong: #F6916B;
+  --dom-app-stroke: #E05A2B;
+  --dom-app-tint: #2E1C16;
+  --dom-app-on: #121312;
+
+  --dom-k8s: #6FB0E3;
+  --dom-k8s-tint: #172531;
+
+  --dom-store: #49BE9E;
+  --dom-store-tint: #152924;
+
+  --dom-sec: #E67AA1;
+  --dom-sec-tint: #2E1821;
+
+  --st-ok: #55C482;
+  --st-ok-tint: #15291E;
+  --st-warn: #E6AE3C;
+  --st-warn-tint: #2B2212;
+  --st-err: #F06A6D;
+  --st-err-tint: #2E1718;
+
+  --focus-ring: #F2774B;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #121312;
+    --bg-alt: #181A18;
+    --surface: #1C1E1C;
+    --surface-raised: #242724;
+    --code-bg: #0D0E0D;
+    --ink: #ECEAE2;
+    --ink-secondary: #C5C2B8;
+    --ink-muted: #99978E;
+    --rule: #2E312E;
+    --rule-ui: #6D726C;
+    --rule-strong: #8C918A;
+    --dom-app: #F2774B;
+    --dom-app-strong: #F6916B;
+    --dom-app-stroke: #E05A2B;
+    --dom-app-tint: #2E1C16;
+    --dom-app-on: #121312;
+    --dom-k8s: #6FB0E3;
+    --dom-k8s-tint: #172531;
+    --dom-store: #49BE9E;
+    --dom-store-tint: #152924;
+    --dom-sec: #E67AA1;
+    --dom-sec-tint: #2E1821;
+    --st-ok: #55C482;
+    --st-ok-tint: #15291E;
+    --st-warn: #E6AE3C;
+    --st-warn-tint: #2B2212;
+    --st-err: #F06A6D;
+    --st-err-tint: #2E1718;
+    --focus-ring: #F2774B;
+  }
+}
+
+@media print {
+  :root,
+  :root[data-theme="dark"] {
+    color-scheme: light;
+    --bg: #FFFFFF;
+    --bg-alt: #F8F8F6;
+    --surface: #FFFFFF;
+    --surface-raised: #FFFFFF;
+    --code-bg: #F5F5F2;
+    --ink: #111111;
+    --ink-secondary: #2A2A2A;
+    --ink-muted: #4A4A4A;
+    --rule: #BDBDBD;
+    --rule-ui: #666666;
+    --rule-strong: #222222;
+    --dom-app: #9E2E0C;
+    --dom-app-strong: #7E2408;
+    --dom-app-stroke: #9E2E0C;
+    --dom-app-tint: #FBF1ED;
+    --dom-app-on: #FFFFFF;
+    --dom-k8s: #153E60;
+    --dom-k8s-tint: #EEF3F7;
+    --dom-store: #0E4B3C;
+    --dom-store-tint: #EDF5F2;
+    --dom-sec: #701537;
+    --dom-sec-tint: #F7ECF0;
+    --st-ok: #13502D;
+    --st-ok-tint: #E7F4EC;
+    --st-warn: #6E4500;
+    --st-warn-tint: #FAF1DF;
+    --st-err: #8F181C;
+    --st-err-tint: #FCEAEA;
+    --focus-ring: #153E60;
+  }
+}
+
+/* Base Resets & Accessibility Utilities */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: absolute;
+  left: 0.75rem;
+  top: -3.5rem;
+  z-index: 100;
+  padding: 0.5rem 0.85rem;
+  background: var(--dom-app);
+  color: var(--dom-app-on);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-decoration: none;
+  border: 1px solid var(--dom-app-strong);
+}
+
+.skip-link:focus {
+  top: 0.6rem;
+}

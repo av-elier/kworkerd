@@ -1,0 +1,39 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kworkerd-controller
+  labels:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kworkerd-controller
+subjects:
+  - kind: ServiceAccount
+    name: kworkerd-controller
+    namespace: kworkerd-controller
+---
+# The Role of the namespace of the controller: leader election (its Lease,
+# read and updated by name and created here; its events). It is bound
+# apart from the ClusterRole so that nothing of leader election reaches
+# another namespace. Step 9.1 (#13) removed the redundant kworkerd-system
+# RoleBinding because the ClusterRole already grants Secret/ConfigMap
+# access cluster-wide, so overriding --credentials-secret-namespace
+# requires no Role or RoleBinding patch.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kworkerd-controller
+  namespace: kworkerd-controller
+  labels:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kworkerd-controller
+subjects:
+  - kind: ServiceAccount
+    name: kworkerd-controller
+    namespace: kworkerd-controller

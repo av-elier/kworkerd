@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>FIG. 06 · Security Perimeters, CAS Prefix Jailing &amp; Retain vs Purge — kworkerd</title>
+  <link rel="icon" type="image/svg+xml" href="../icon.svg">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../diagram.css">
+  <script src="../diagram.js" defer></script>
+</head>
+<body class="plate-page">
+  <a class="skip-link" href="#plate-06">Skip to diagram</a>
+
+  <header class="plate-topbar">
+    <div class="plate-topbar-inner">
+      <a class="plate-brand" href="../index.html#diagrams">
+        <img class="plate-brand-icon" src="../icon.svg" width="26" height="26" alt="">
+        <span>kworkerd</span>
+        <span class="plate-brand-back">&larr; Atlas</span>
+      </a>
+      <nav class="plate-nav" aria-label="Diagram plates">
+        <span class="plate-nav-label">Plates</span>
+        <a class="plate-nav-link" href="./01-business-value-flow.html">01</a>
+        <a class="plate-nav-link" href="./02-architecture-c4.html">02</a>
+        <a class="plate-nav-link" href="./03-pod-staging-anatomy.html">03</a>
+        <a class="plate-nav-link" href="./04-secrets-refcache.html">04</a>
+        <a class="plate-nav-link" href="./05-do-handoff-rollout.html">05</a>
+        <a class="plate-nav-link" href="./06-security-cas-purge.html" aria-current="page">06</a>
+      </nav>
+      <div class="plate-actions">
+        <button type="button" id="theme-toggle" class="plate-theme-btn" aria-pressed="false">[DARK]</button>
+      </div>
+    </div>
+    <div class="plate-spectral-rule" aria-hidden="true"></div>
+  </header>
+
+  <main class="plate-main">
+    <div class="plate-lead">
+      <p class="plate-lead-text">
+        Defense in depth from pod network to bucket deletion: <code>NetworkPolicy/&lt;name&gt;-cluster</code> Faraday cage on <code>:7000</code>, optional <code>runtimeClassName</code>, <code>ClusterStore</code> trust boundaries, 6-request <code>_kworkerd-probe/</code> CAS checks, prefix jailing, and <code>Retain</code> vs <code>Purge</code>.
+      </p>
+      <p class="plate-kbd-hint">Keys: <kbd>&larr;</kbd> <kbd>&rarr;</kbd> step &middot; <kbd>Space</kbd> play &middot; <kbd>0</kbd>&ndash;<kbd>5</kbd> jump</p>
+    </div>
+
+    <section class="diag-plate" id="plate-06" data-diagram="06-security-cas-purge" data-step="0" data-steps="5" tabindex="0" aria-labelledby="plate-06-title">
+      <header class="diag-head">
+        <div class="diag-meta">
+          <span class="diag-fig">FIG. 06</span>
+          <span class="diag-cat">[CORE 4/4]</span>
+          <h1 class="diag-title" id="plate-06-title">Security Perimeters, CAS Prefix Jailing &amp; Retain vs Purge</h1>
+        </div>
+        <div class="diag-domains" aria-label="Semantic domains">
+          <span class="dom-chip dom-chip--app">APP/JS</span>
+          <span class="dom-chip dom-chip--k8s">K8S CTRL</span>
+          <span class="dom-chip dom-chip--store">CAS STORE</span>
+          <span class="dom-chip dom-chip--sec">SEC/ISO</span>
+        </div>
+      </header>
+
+      <div class="diag-viewport">
+        <svg class="diag-svg" viewBox="0 0 1040 580" role="img" aria-describedby="plate-06-desc">
+          <title>Security Perimeters, CAS Prefix Jailing, and Retain vs Purge Lifecycle</title>
+          <desc id="plate-06-desc">Two-tier plate. Upper tier: NetworkPolicy/&lt;name&gt;-cluster Faraday cage isolating unencrypted HMAC :7000 strictly to same-Worker pods, httpIngressFrom on :8787, optional runtimeClassName gVisor/Kata hatch, ClusterStore trust boundary comparing shared credentialsSecretRef against per-namespace EKS Pod Identity / GKE WIF (&lt;bucket&gt;/&lt;ns&gt;/*), and the 6-request _kworkerd-probe/ CAS probe. Lower tier: prefix jailing &lt;bucket&gt;/&lt;ns&gt;/&lt;name&gt;/ sparing sibling prefixes w10/ and w2/, kworkerd.io/in-use finalizer, deletionPolicy Retain preserving v1/ for re-attach, and deletionPolicy Purge refusing foregroundDeletion, scaling to 0 without mutating spec.replicas, running PSS-restricted &lt;name&gt;-purge Job, and supporting skip-purge-on-delete.</desc>
+
+          <defs>
+            <pattern id="p6-pat-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+              <path class="d-grid-line" d="M 24 0 H 0 V 24"/>
+            </pattern>
+            <pattern id="p6-pat-tmpfs" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line class="d-pat-tmpfs" x1="0" y1="0" x2="0" y2="7"/>
+            </pattern>
+            <pattern id="p6-pat-sec" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+              <line class="d-pat-sec" x1="0" y1="0" x2="0" y2="10"/>
+            </pattern>
+            <pattern id="p6-pat-store" width="10" height="10" patternUnits="userSpaceOnUse">
+              <path class="d-pat-store" d="M 0 0 L 10 10 M 10 0 L 0 10"/>
+            </pattern>
+            <pattern id="p6-pat-sandbox" width="12" height="12" patternUnits="userSpaceOnUse">
+              <path class="d-pat-sandbox" d="M 4 6 H 8 M 6 4 V 8"/>
+            </pattern>
+            <marker id="p6-arrow-app" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-app" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p6-arrow-k8s" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-k8s" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p6-arrow-store" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-store" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p6-arrow-sec" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-sec" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p6-arrow-err" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-err" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p6-pin" viewBox="0 0 6 6" refX="3" refY="3" markerWidth="5" markerHeight="5">
+              <rect class="d-m-ink" x="1" y="1" width="4" height="4"/>
+            </marker>
+            <marker id="p6-tick" viewBox="0 0 8 8" refX="4" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <line class="d-m-tick" x1="1" y1="7" x2="7" y2="1"/>
+            </marker>
+          </defs>
+
+          <!-- Canvas & Grid -->
+          <rect class="d-canvas" x="0" y="0" width="1040" height="580"/>
+          <rect x="0" y="0" width="1040" height="580" fill="url(#p6-pat-grid)"/>
+
+          <!-- Corner Registration Marks -->
+          <g class="d-regmarks" aria-hidden="true">
+            <path class="d-regmark" d="M 8 14 H 20 M 14 8 V 20"/>
+            <path class="d-regmark" d="M 1020 14 H 1032 M 1026 8 V 20"/>
+            <path class="d-regmark" d="M 8 566 H 20 M 14 560 V 572"/>
+            <path class="d-regmark" d="M 1020 566 H 1032 M 1026 560 V 572"/>
+          </g>
+
+          <!-- ============================================================
+               UPPER LEFT: FARADAY CAGE NetPol :7000 + runtimeClassName (Step 1)
+               ============================================================ -->
+          <g class="d-zone d-zone--sec" data-steps="1">
+            <rect x="24" y="22" width="510" height="256" fill="url(#p6-pat-sec)"/>
+            <rect class="d-zone--sec-outer" x="24" y="22" width="510" height="256"/>
+            <rect class="d-zone--sec-inner" x="28" y="26" width="502" height="248"/>
+            <rect class="d-zone-tab" x="24" y="22" width="334" height="20"/>
+            <text class="d-zone-label d-zone-label--sec" x="32" y="35">FARADAY CAGE · NetworkPolicy/&lt;name&gt;-cluster</text>
+
+            <!-- Optional runtimeClassName Sandbox Hatch -->
+            <g class="d-zone d-zone--sandbox">
+              <rect x="38" y="52" width="328" height="212" fill="url(#p6-pat-sandbox)"/>
+              <rect class="d-zone-rect" x="38" y="52" width="328" height="212"/>
+              <rect class="d-zone-tab" x="38" y="52" width="298" height="18"/>
+              <text class="d-zone-label d-zone-label--k8s" x="46" y="64">OPTIONAL runtimeClassName: gvisor / kata</text>
+
+              <!-- Pod 1 & Pod 2 -->
+              <g class="d-node d-node--app">
+                <rect class="d-box" x="48" y="82" width="132" height="86"/>
+                <rect class="d-accent-bar" x="48" y="82" width="132" height="3"/>
+                <text class="d-title d-title--sm d-title--app" x="56" y="102">Pod 1 (w1)</text>
+                <text class="d-mono d-mono--sm" x="56" y="120">HTTP :8787</text>
+                <text class="d-mono d-mono--sm d-mono--sec" x="56" y="137">RPC :7000 HMAC</text>
+                <text class="d-mono d-mono--sm" x="56" y="154">PSS UID 65532</text>
+              </g>
+              <g class="d-node d-node--app">
+                <rect class="d-box" x="224" y="82" width="132" height="86"/>
+                <rect class="d-accent-bar" x="224" y="82" width="132" height="3"/>
+                <text class="d-title d-title--sm d-title--app" x="232" y="102">Pod 2 (w1)</text>
+                <text class="d-mono d-mono--sm" x="232" y="120">HTTP :8787</text>
+                <text class="d-mono d-mono--sm d-mono--sec" x="232" y="137">RPC :7000 HMAC</text>
+                <text class="d-mono d-mono--sm" x="232" y="154">PSS UID 65532</text>
+              </g>
+
+              <!-- Internal :7000 RPC edge -->
+              <g class="d-edge-group" data-steps="1">
+                <path class="d-edge d-edge--data d-edge--sec" d="M 180 126 H 224" marker-start="url(#p6-arrow-sec)" marker-end="url(#p6-arrow-sec)"/>
+                <path class="d-pulse" d="M 180 126 H 224"/>
+                <rect class="d-edge-label-bg d-edge-label-bg--sec" x="182" y="105" width="40" height="15"/>
+                <text class="d-edge-label" x="202" y="116" text-anchor="middle">:7000</text>
+              </g>
+
+              <!-- Wire confidentiality & egress note -->
+              <g class="d-node d-node--sec">
+                <rect class="d-box" x="48" y="182" width="308" height="72"/>
+                <rect class="d-accent-bar" x="48" y="182" width="4" height="72"/>
+                <text class="d-mono--strong d-mono--sec" x="60" y="201">:7000 = HMAC auth, unencrypted in transit</text>
+                <text class="d-sub d-sub--sm" x="60" y="219">Wire privacy: WireGuard CNI (Cilium/Calico) / mTLS</text>
+                <text class="d-sub d-sub--sm" x="60" y="237">Egress open for DNS/CAS/OCI &#x00B7; Layer default-deny</text>
+              </g>
+            </g>
+
+            <!-- Blocked :7000 & Scoped :8787 -->
+            <g class="d-node d-node--err">
+              <rect class="d-box" x="378" y="52" width="142" height="98"/>
+              <rect class="d-accent-bar" x="378" y="52" width="142" height="3"/>
+              <text class="d-title d-title--sm d-title--err" x="388" y="72">Blocked :7000</text>
+              <text class="d-deny-text" x="388" y="92">[&#x2715; OTHER PODS]</text>
+              <text class="d-deny-text" x="388" y="110">[&#x2715; OTHER NS]</text>
+              <text class="d-sub d-sub--sm" x="388" y="128">Strictly same Worker</text>
+              <text class="d-sub d-sub--sm" x="388" y="142">selector only</text>
+            </g>
+            <g class="d-node d-node--k8s">
+              <rect class="d-box" x="378" y="162" width="142" height="102"/>
+              <rect class="d-accent-bar" x="378" y="162" width="142" height="3"/>
+              <text class="d-title d-title--sm d-title--k8s" x="388" y="182">HTTP :8787</text>
+              <text class="d-mono d-mono--sm" x="388" y="200">httpIngressFrom:</text>
+              <text class="d-mono d-mono--sm" x="388" y="217">&#x2022; omit -&gt; open</text>
+              <text class="d-mono d-mono--sm" x="388" y="233">&#x2022; peers -&gt; scoped</text>
+              <text class="d-mono d-mono--sm d-mono--err" x="388" y="249">&#x2022; [] -&gt; deny-all</text>
+            </g>
+          </g>
+
+          <!-- ============================================================
+               UPPER RIGHT: CLUSTERSTORE TRUST BOUNDARY & 6-REQ CAS PROBE (Step 2)
+               ============================================================ -->
+          <g class="d-zone d-zone--store" data-steps="2">
+            <rect class="d-zone-rect" x="554" y="22" width="462" height="256"/>
+            <rect class="d-zone-tab" x="554" y="22" width="386" height="20"/>
+            <text class="d-zone-label d-zone-label--store" x="562" y="35">CLUSTERSTORE TRUST BOUNDARY &amp; 6-REQUEST CAS PROBE</text>
+
+            <!-- Shared credentialsSecretRef -->
+            <g class="d-node d-node--err">
+              <rect class="d-box" x="566" y="52" width="214" height="118"/>
+              <rect class="d-accent-bar" x="566" y="52" width="214" height="3"/>
+              <text class="d-title d-title--sm d-title--err" x="576" y="72">Shared credentialsSecretRef</text>
+              <text class="d-deny-text" x="576" y="90">= SINGLE TRUST DOMAIN</text>
+              <text class="d-mono d-mono--sm" x="576" y="108">--credentials-secret-namespace</text>
+              <text class="d-sub d-sub--sm" x="576" y="126">Static key covers bucket scope;</text>
+              <text class="d-sub d-sub--sm" x="576" y="141">use 1 store per trust domain</text>
+              <text class="d-sub d-sub--muted" x="576" y="158">or switch to Workload Identity</text>
+            </g>
+
+            <!-- Workload Identity -->
+            <g class="d-node d-node--ok">
+              <rect class="d-box" x="792" y="52" width="212" height="118"/>
+              <rect class="d-accent-bar" x="792" y="52" width="212" height="3"/>
+              <text class="d-title d-title--sm d-title--ok" x="802" y="72">Workload Identity (Rec.)</text>
+              <text class="d-mono--strong d-mono--ok" x="802" y="90">EKS Pod Identity / GKE WIF</text>
+              <text class="d-mono d-mono--sm" x="802" y="108">Zero-RBAC ServiceAccount</text>
+              <text class="d-mono d-mono--sm d-mono--store" x="802" y="125">IAM: &lt;bucket&gt;/&lt;ns&gt;/*</text>
+              <text class="d-deny-text" x="802" y="144">[&#x2715; NO AWS IRSA / EC2 IMDS]</text>
+              <text class="d-sub d-sub--muted" x="802" y="160">automountSAToken: false</text>
+            </g>
+
+            <!-- 6-Request CAS Probe -->
+            <g class="d-node d-node--store">
+              <rect x="566" y="182" width="438" height="84" fill="url(#p6-pat-store)"/>
+              <rect class="d-box" x="566" y="182" width="438" height="84"/>
+              <rect class="d-accent-bar" x="566" y="182" width="438" height="3"/>
+              <text class="d-title d-title--sm d-title--store" x="576" y="201">6-Request CAS Probe: &lt;bucket&gt;/_kworkerd-probe/ (zero SDK)</text>
+              <text class="d-mono d-mono--sm" x="576" y="219">1.GET  2.PUT(CAS)  3.PUT If-None-Match:* [MUST REFUSE]</text>
+              <text class="d-mono d-mono--sm" x="576" y="236">4.PUT stale ETag/GCS Gen [MUST REFUSE]  5.PUT If-Match  6.DEL</text>
+              <text class="d-mono d-mono--sm d-mono--k8s" x="576" y="254">WI mode: BucketReachable=Unknown (ProbedByWorkloadPods)</text>
+            </g>
+          </g>
+
+          <!-- ============================================================
+               LOWER HALF: RETAIN (LEFT) <-> PREFIX JAIL (CENTER) <-> PURGE (RIGHT)
+               ============================================================ -->
+          <!-- LOWER LEFT: deletionPolicy: Retain (Step 4) -->
+          <g class="d-node d-node--k8s" data-steps="4">
+            <rect class="d-box" x="24" y="304" width="296" height="256"/>
+            <rect class="d-accent-bar" x="24" y="304" width="296" height="3"/>
+            <rect class="d-header-bg" x="25" y="307" width="294" height="26"/>
+            <text class="d-title d-title--sm d-title--k8s" x="36" y="324">deletionPolicy: Retain (Default)</text>
+
+            <text class="d-mono--strong" x="36" y="352">1. kubectl delete worker w1</text>
+            <text class="d-mono d-mono--sm" x="36" y="372">2. kworkerd.io/purge-bucket-prefix</text>
+            <text class="d-sub d-sub--sm" x="48" y="388">removed immediately (0 Jobs run)</text>
+            <text class="d-mono d-mono--sm" x="36" y="408">3. K8s GC deletes Deploy, Service,</text>
+            <text class="d-sub d-sub--sm" x="48" y="424">NetPol, PDB &amp; &lt;name&gt;-cluster-key</text>
+            <text class="d-mono--strong d-mono--ok" x="36" y="446">4. prod/w1/v1/ STATE PRESERVED</text>
+
+            <g class="d-status-ok">
+              <rect class="d-status-box" x="36" y="460" width="272" height="48"/>
+              <rect class="d-status-dot" x="42" y="470" width="5" height="5"/>
+              <text class="d-status-text" x="52" y="476">SAFE RE-ATTACH ON RECREATE</text>
+              <text class="d-mono d-mono--sm" x="42" y="494">Same ns/name mounts v1/ + new Key</text>
+            </g>
+
+            <text class="d-sub d-sub--muted" x="36" y="530">Finalizer attached at bind so Retain -&gt; Purge</text>
+            <text class="d-sub d-sub--muted" x="36" y="544">switches cleanly before Worker deletion.</text>
+          </g>
+
+          <!-- LOWER CENTER: Prefix Jailing & kworkerd.io/in-use (Step 3) -->
+          <g class="d-node d-node--store" data-steps="3">
+            <rect x="344" y="304" width="342" height="256" fill="url(#p6-pat-store)"/>
+            <rect class="d-box" x="344" y="304" width="342" height="256"/>
+            <rect class="d-accent-bar" x="344" y="556" width="342" height="4"/>
+            <rect class="d-header-bg" x="345" y="305" width="340" height="28"/>
+            <text class="d-title d-title--sm d-title--store" x="356" y="324">Prefix Jail: &lt;bucket&gt;/&lt;ns&gt;/&lt;name&gt;/</text>
+
+            <!-- Target Prefix w1/ -->
+            <g class="d-node d-node--app">
+              <rect class="d-box" x="358" y="346" width="314" height="40"/>
+              <rect class="d-accent-bar" x="358" y="346" width="4" height="40"/>
+              <text class="d-mono--strong d-mono--app" x="370" y="363">s3://b/prod/w1/v1/</text>
+              <text class="d-mono d-mono--sm" x="370" y="378">TARGET · status.bucketPrefix (trailing /)</text>
+            </g>
+
+            <!-- Neighbor w10/ UNTOUCHED -->
+            <g class="d-status-ok">
+              <rect class="d-status-box" x="358" y="396" width="314" height="38"/>
+              <rect class="d-status-dot" x="366" y="407" width="5" height="5"/>
+              <text class="d-status-text" x="376" y="413">s3://b/prod/w10/v1/ · [UNTOUCHED]</text>
+              <text class="d-mono d-mono--sm" x="376" y="427">Trailing / guard prevents w1 -&gt; w10 match</text>
+            </g>
+
+            <!-- Neighbor w2/ UNTOUCHED -->
+            <g class="d-status-ok">
+              <rect class="d-status-box" x="358" y="444" width="314" height="38"/>
+              <rect class="d-status-dot" x="366" y="455" width="5" height="5"/>
+              <text class="d-status-text" x="376" y="461">s3://b/prod/w2/v1/ · [UNTOUCHED]</text>
+              <text class="d-mono d-mono--sm" x="376" y="475">Sibling Worker isolated by RFC 1035 name</text>
+            </g>
+
+            <!-- ClusterStore Finalizer -->
+            <g class="d-node d-node--k8s">
+              <rect class="d-box" x="358" y="494" width="314" height="52"/>
+              <rect class="d-accent-bar" x="358" y="494" width="4" height="52"/>
+              <text class="d-mono--strong d-mono--k8s" x="370" y="512">ClusterStore Finalizer: kworkerd.io/in-use</text>
+              <text class="d-sub d-sub--sm" x="370" y="528">Blocks store deletion while workerCount &gt; 0</text>
+              <text class="d-sub d-sub--muted" x="370" y="541">Protects active leases &amp; pending Purge Jobs</text>
+            </g>
+          </g>
+
+          <!-- LOWER RIGHT: deletionPolicy: Purge (Step 5) -->
+          <g class="d-node d-node--sec" data-steps="5">
+            <rect class="d-box" x="710" y="304" width="306" height="256"/>
+            <rect class="d-accent-bar" x="710" y="304" width="306" height="3"/>
+            <rect class="d-header-bg" x="711" y="307" width="304" height="26"/>
+            <text class="d-title d-title--sm d-title--sec" x="722" y="324">deletionPolicy: Purge (Opt-In)</text>
+
+            <!-- Refusal on foregroundDeletion -->
+            <g class="d-deny">
+              <rect class="d-deny-box" x="720" y="341" width="286" height="24"/>
+              <text class="d-deny-text" x="863" y="356" text-anchor="middle">[&#x2715; REFUSES foregroundDeletion -&gt; PurgeFailed]</text>
+            </g>
+
+            <text class="d-mono d-mono--sm" x="722" y="383">1. phase: Purging -&gt; scale Deploy to 0</text>
+            <text class="d-sub d-sub--muted" x="734" y="398">(never mutates spec.runtime.replicas)</text>
+            <text class="d-mono d-mono--sm" x="722" y="416">2. Wait: observedGen &amp; 0 workerd pods</text>
+            <text class="d-mono d-mono--sm" x="722" y="434">3. Ephemeral Job &lt;name&gt;-purge:</text>
+            <text class="d-mono d-mono--sm" x="734" y="449">PSS restricted · ContractVersion=4</text>
+            <text class="d-mono d-mono--sm" x="734" y="464">backoff: 3 · deadline: 300s · no TTL</text>
+            <text class="d-mono--strong d-mono--sec" x="734" y="481">Deletes strictly under prod/w1/</text>
+
+            <!-- Escape Hatch -->
+            <g class="d-status-warn">
+              <rect class="d-status-box" x="722" y="494" width="282" height="52"/>
+              <rect class="d-status-dot" x="728" y="505" width="5" height="5"/>
+              <text class="d-status-text" x="738" y="511">ESCAPE HATCH (STUCK NS DELETE)</text>
+              <text class="d-mono d-mono--sm" x="728" y="527">kworkerd.io/skip-purge-on-delete="true"</text>
+              <text class="d-sub d-sub--muted" x="728" y="540">No runtimeClassName on Purge Job</text>
+            </g>
+          </g>
+
+          <!-- ============================================================
+               ORTHOGONAL CONNECTORS (Zero Crossings)
+               ============================================================ -->
+          <!-- CAS Probe -> Prefix Jail -->
+          <g class="d-edge-group" data-steps="2 3">
+            <path class="d-edge d-edge--data d-edge--store" d="M 620 266 V 304" marker-end="url(#p6-arrow-store)"/>
+            <path class="d-pulse" d="M 620 266 V 304"/>
+          </g>
+
+          <!-- Retain -> Target Prefix (preserves) -->
+          <g class="d-edge-group" data-steps="4">
+            <path class="d-edge d-edge--ctrl d-edge--k8s" d="M 320 366 H 344" marker-end="url(#p6-arrow-k8s)"/>
+            <path class="d-pulse" d="M 320 366 H 344"/>
+          </g>
+
+          <!-- Purge -> Target Prefix (deletes strictly w1/) -->
+          <g class="d-edge-group" data-steps="5">
+            <path class="d-edge d-edge--data d-edge--sec" d="M 710 366 H 686" marker-end="url(#p6-arrow-sec)"/>
+            <path class="d-pulse" d="M 710 366 H 686"/>
+          </g>
+        </svg>
+      </div>
+
+      <div class="diag-inspector" role="status" aria-live="polite">
+        <span class="diag-inspector-step" data-role="step-badge">STEP 00/05 · OVERVIEW</span>
+        <span class="diag-inspector-text" data-role="step-text">Complete security and storage lifecycle plate: NetworkPolicy :7000 Faraday cage, ClusterStore trust boundaries, 6-request CAS probe, prefix jailing, and Retain vs Purge deletion paths.</span>
+      </div>
+
+      <div class="diag-controls" role="toolbar" aria-label="Diagram step controls">
+        <div class="diag-transport">
+          <button type="button" class="d-btn d-btn--play" data-action="play" aria-pressed="false">Play</button>
+          <button type="button" class="d-btn" data-action="prev" aria-label="Previous step">&larr; Prev</button>
+          <button type="button" class="d-btn" data-action="next" aria-label="Next step">Next &rarr;</button>
+          <button type="button" class="d-btn" data-action="reset" aria-label="Show full overview">Reset (0)</button>
+        </div>
+        <div class="diag-scrubber-wrap">
+          <label class="sr-only" for="scrub-06">Diagram timeline step</label>
+          <input id="scrub-06" class="diag-scrubber" type="range" min="0" max="5" step="1" value="0" data-role="scrubber">
+        </div>
+        <div class="diag-pills" role="tablist" aria-label="Jump to step">
+          <button type="button" class="d-pill is-current" role="tab" aria-selected="true" data-goto="0">00 All</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="1">01 Faraday :7000</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="2">02 Trust &amp; CAS Probe</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="3">03 Prefix Jail</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="4">04 Retain</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="5">05 Purge Job</button>
+        </div>
+      </div>
+
+      <ol class="diag-captions">
+        <li data-caption-step="0" data-label="OVERVIEW">Complete security and storage lifecycle plate: NetworkPolicy :7000 Faraday cage, ClusterStore trust boundaries, 6-request CAS probe, prefix jailing, and Retain vs Purge deletion paths.</li>
+        <li data-caption-step="1" data-label="FARADAY :7000">NetworkPolicy/&lt;name&gt;-cluster isolates unencrypted HMAC RPC :7000 strictly to same-Worker pods, scopes HTTP :8787 via httpIngressFrom (omit=open, peers=scoped, []=deny-all), and pairs with optional runtimeClassName (gVisor/Kata).</li>
+        <li data-caption-step="2" data-label="TRUST &amp; CAS PROBE">Shared credentialsSecretRef forms a single trust domain; Workload Identity (EKS Pod Identity / GKE WIF, never AWS IRSA) scopes IAM to &lt;bucket&gt;/&lt;ns&gt;/*; static stores run a 6-request zero-SDK CAS probe under _kworkerd-probe/.</li>
+        <li data-caption-step="3" data-label="PREFIX JAIL">Every Worker is jailed to &lt;bucket&gt;/&lt;ns&gt;/&lt;name&gt;/ with a trailing-slash boundary so sibling prefixes w10/ and w2/ are never touched; ClusterStore finalizer kworkerd.io/in-use protects referenced stores while workerCount &gt; 0.</li>
+        <li data-caption-step="4" data-label="RETAIN">Under default deletionPolicy: Retain, deleting a Worker removes kworkerd.io/purge-bucket-prefix immediately with zero Jobs, GC removes managed K8s objects, and v1/ state remains intact for re-attaching under a fresh ClusterKey.</li>
+        <li data-caption-step="5" data-label="PURGE JOB">deletionPolicy: Purge refuses --cascade=foreground (PurgeFailed), scales Deployment to 0 without mutating spec.replicas, waits for 0 pods, and runs PSS-restricted &lt;name&gt;-purge Job (ContractVersion=4, no TTL) with escape annotation skip-purge-on-delete.</li>
+      </ol>
+    </section>
+
+    <footer class="plate-footer">
+      <span>SPEC-KMD &middot; FIG. 06 &middot; Ground truth: docs/security.md, docs/operations.md &amp; docs/api-reference.md</span>
+      <div class="plate-footer-links">
+        <a href="./05-do-handoff-rollout.html">&larr; Prev: FIG. 05 DO Handoff &amp; Rollout</a>
+        <a href="../index.html#diagrams">Back to Atlas &rarr;</a>
+      </div>
+    </footer>
+  </main>
+</body>
+</html>

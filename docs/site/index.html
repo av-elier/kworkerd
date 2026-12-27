@@ -1,0 +1,1141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>kworkerd — Kubernetes-native operator for cloudflare/workerd</title>
+  <meta name="description" content="SPEC-KMD engineering datasheet for kworkerd: run cloudflare/workerd clusters on Kubernetes with two slim CRDs, zero bucket credentials in CI, digest-pinned FROM scratch OCI bundles, and hardened defaults.">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="stylesheet" href="./tokens.css">
+  <link rel="stylesheet" href="./diagram.css">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./diagram.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body id="top">
+  <a class="skip-link" href="#main-content">Skip to content</a>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top">
+        <img class="brand-icon" src="./icon.svg" width="30" height="30" alt="">
+        <span>kworkerd</span>
+        <span class="spec-badge">V1ALPHA1</span>
+      </a>
+      <nav class="topbar-nav" aria-label="Primary">
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#diagrams">Diagrams (6)</a>
+        <a href="#quickstart">Quickstart</a>
+        <a href="#comparison">Comparison</a>
+        <a href="#docs">Docs</a>
+        <button id="theme-toggle" class="theme-btn" type="button" aria-pressed="false">[DARK]</button>
+      </nav>
+    </div>
+    <div class="spectral-rule" aria-hidden="true"></div>
+  </header>
+
+  <main id="main-content">
+    <!-- §00 HERO SPEC SHEET -->
+    <section class="hero" aria-label="Project overview and responsibility split">
+      <div class="container">
+        <div class="spec-strip" role="region" aria-label="Specification stamp">
+          <div class="spec-item"><span class="spec-key">SPEC:</span><span class="spec-val">KWORKERD</span></div>
+          <div class="spec-item"><span class="spec-key">API:</span><span class="spec-val">kworkerd.io/v1alpha1</span></div>
+          <div class="spec-item"><span class="spec-key">PIN:</span><span class="spec-val">workerd 2026-12-23</span></div>
+          <div class="spec-item"><span class="spec-key">GO:</span><span class="spec-val">1.26.12</span></div>
+          <div class="spec-item"><span class="spec-key">BENCH:</span><span class="spec-val">05f7b89</span></div>
+          <div class="spec-item"><span class="spec-key">STATUS:</span><span class="spec-val spec-val--warn">PRE-V0.1.0</span></div>
+        </div>
+
+        <aside class="agent-disclaimer" aria-label="Project goal and authorship disclaimer">
+          <span class="agent-disclaimer-tag">[100% AI-AGENT-BUILT]</span>
+          <strong>Goal:</strong> Run <code>cloudflare/workerd</code> clusters naturally on Kubernetes via slim CRDs. A human set the goal, direction, and quality bar, kept steering the threads, and learned along the way; <strong>all design decisions, code, tests, reviews, and docs were written by AI agents.</strong> Completeness audit: <strong>~75&ndash;80% of the ideal</strong> (<a href="https://github.com/av-elier/kworkerd/blob/main/docs/audit-completeness.md">audit-completeness.md</a>).
+        </aside>
+
+        <div class="hero-grid">
+          <div>
+            <p class="hero-kicker">§00 // SPEC-KMD &middot; Kubernetes Operator for cloudflare/workerd</p>
+            <h1>Ship <code>cloudflare/workerd</code> to Kubernetes &mdash; zero bucket secrets in CI.</h1>
+            <p class="hero-lead">
+              <strong>kworkerd</strong> pairs two focused CRDs (<code>ClusterStore</code> and <code>Worker</code>) with S3, R2, Tigris, or GCS to run hardened, GitOps-native <code>workerd</code> clusters &mdash; Durable Objects, KV, D1, R2, Queues, Workflows, Cron Triggers, Assets, Rate Limits, and Secrets Store &mdash; while keeping every binding in native <code>wrangler.json</code>.
+            </p>
+            <div class="cta-row">
+              <a class="btn btn-primary" href="#quickstart">Get Started &rarr;</a>
+              <a class="btn btn-secondary" href="#diagrams">6 Interactive Diagrams</a>
+              <a class="btn btn-secondary" href="https://github.com/av-elier/kworkerd/blob/main/docs/business-value.md">Business Value</a>
+            </div>
+            <p class="hero-status">
+              <span class="status-tag">[PASS]</span> Local envtest (<code>1.28.3</code> &amp; <code>1.35.0</code>, <code>80.8%</code> coverage), clean <code>govulncheck</code> (<code>go1.26.12</code>, <code>x/net@v0.65.0</code>), and live <code>kind</code> + <code>Calico v3.33.1</code> verification complete.
+              <span class="status-tag status-tag--pending">[PENDING]</span> Remote GitHub Actions CI, signed GHCR <code>v0.1.0</code> release, real <code>gs://</code> GCS, and EKS/GKE Workload Identity (<code>R7</code>).
+            </p>
+          </div>
+
+          <aside class="ownership-plate" aria-labelledby="ownership-plate-title">
+            <header class="ownership-head">
+              <h2 class="ownership-title" id="ownership-plate-title">4-Domain Ownership Split-Plate</h2>
+              <span class="ownership-sub">Zero schema duplication</span>
+            </header>
+            <ul class="ownership-list">
+              <li class="ownership-row ownership-row--app">
+                <div class="ownership-row-top">
+                  <span class="ownership-owner">Your Repository</span>
+                  <span class="dom-chip dom-chip--app">APP/JS</span>
+                </div>
+                <p>Native <code>wrangler.json</code> (DO, KV, D1, R2, Queues, Workflows, Crons, Assets, Rate Limits) plus <span class="oci-badge">FROM scratch @sha256:</span> OCI bundle or 12-line <code>inline</code> ESM source.</p>
+              </li>
+              <li class="ownership-row ownership-row--k8s">
+                <div class="ownership-row-top">
+                  <span class="ownership-owner">Operator Control Plane</span>
+                  <span class="dom-chip dom-chip--k8s">K8S CTRL</span>
+                </div>
+                <p><code>Deployment</code> (<code>maxSurge: 1</code>), ClusterIP <code>Service :80&rarr;:8787</code>, <code>PDB</code>, soft <code>topologySpread</code>, and one central <code>--workerd-image</code> flag.</p>
+              </li>
+              <li class="ownership-row ownership-row--store">
+                <div class="ownership-row-top">
+                  <span class="ownership-owner">Object Storage Foundation</span>
+                  <span class="dom-chip dom-chip--store">CAS STORE</span>
+                </div>
+                <p><code>ClusterStore</code> (<code>s3://</code> or <code>gs://</code>), jailed prefix <code>&lt;bucket&gt;/&lt;ns&gt;/&lt;name&gt;/</code>, 6-request conditional-write CAS probe, and opt-in <code>Purge</code> <code>Job</code>.</p>
+              </li>
+              <li class="ownership-row ownership-row--sec">
+                <div class="ownership-row-top">
+                  <span class="ownership-owner">Isolation Perimeter</span>
+                  <span class="dom-chip dom-chip--sec">SEC/ISO</span>
+                </div>
+                <p>Managed <code>NetworkPolicy :7000</code>, 32-byte <code>WORKERD_CLUSTER_KEY</code>, RAM <code>tmpfs /app</code>, bare-<code>&lt;NAME&gt;</code> Secrets Store, and value-stripping <code>RefCache</code>.</p>
+              </li>
+            </ul>
+            <div class="ownership-foot">
+              <span class="ownership-foot-label">SINGLE SOURCE OF TIMINGS</span>
+              <a href="#benchmarks">Calibrated kind + Calico ledger &rarr; &sect;01</a>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <div class="expansion-joint" aria-hidden="true"></div>
+
+    <!-- §01 BENCHMARKS — LOAD-TEST LEDGER -->
+    <section id="benchmarks" class="section section-alt" aria-labelledby="bench-heading">
+      <div class="container">
+        <header class="section-head">
+          <p class="section-index">&sect;01 // MEASURED LATENCY</p>
+          <h2 id="bench-heading">Load-Test Ledger: Setup &amp; Rollout Speed</h2>
+          <p class="section-lead">
+            Unmodified <code>install.yaml</code> through live HTTP <code>200</code> responses across 2 HA replicas on <code>kindest/node:v1.32.2</code> with <code>Calico v3.33.1</code>. Every rollout bar sits against the deliberate <code>minReadySeconds = 10s</code> window.
+          </p>
+        </header>
+
+        <div class="bench-layout">
+          <div class="bench-ledger">
+            <div class="ledger-head">
+              <span class="ledger-title">Step 9.3 Run 2 &middot; commit 05f7b89 &middot; 0s&ndash;16s linear axis</span>
+              <span class="ledger-ref-badge">&#x250A; minReadySeconds = 10s (62.5%)</span>
+            </div>
+            <div class="ledger-mobile-axis" aria-hidden="true">Scale: 0s &mdash; 4s &mdash; [10s minReady] &mdash; 16s</div>
+            <table class="ledger-table">
+              <thead>
+                <tr>
+                  <th scope="col" class="ledger-col-metric">Metric &amp; Action</th>
+                  <th scope="col" class="ledger-col-value">Measured</th>
+                  <th scope="col" class="ledger-col-scale">
+                    <div class="ledger-ruler" aria-hidden="true">
+                      <span class="ruler-tick ruler-tick--0">0s</span>
+                      <span class="ruler-tick ruler-tick--4">4s</span>
+                      <span class="ruler-tick ruler-tick--10">10s</span>
+                      <span class="ruler-tick ruler-tick--16">16s</span>
+                    </div>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">
+                    <span class="metric-code metric-code--k8s">T_INSTALL</span>
+                    <span class="metric-desc"><code>--server-side</code> apply <code>install.yaml</code> &rarr; CRDs Established, manager Ready, <code>kworkerd-hmac-key</code> created.</span>
+                  </th>
+                  <td class="ledger-cell-value">
+                    <span class="ledger-val-s">3.05s</span>
+                    <span class="ledger-val-ms">3047.7 ms</span>
+                  </td>
+                  <td class="ledger-cell-bar">
+                    <div class="bar-track" aria-hidden="true">
+                      <div class="bar-fill bar-t-install"></div>
+                      <span class="bar-ref-10s"></span>
+                    </div>
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">
+                    <span class="metric-code metric-code--store">T_STORE</span>
+                    <span class="metric-desc">Apply <code>ClusterStore</code> (<code>s3://</code> RustFS) &rarr; conditional-write probe <code>BucketReachable=True</code> &amp; <code>Ready=True</code>.</span>
+                  </th>
+                  <td class="ledger-cell-value">
+                    <span class="ledger-val-s">1.40s</span>
+                    <span class="ledger-val-ms">1398.6 ms</span>
+                  </td>
+                  <td class="ledger-cell-bar">
+                    <div class="bar-track" aria-hidden="true">
+                      <div class="bar-fill bar-t-store"></div>
+                      <span class="bar-ref-10s"></span>
+                    </div>
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">
+                    <span class="metric-code metric-code--app">T_INLINE_V1</span>
+                    <span class="metric-desc">First 2-replica inline <code>Worker</code> &rarr; RAM <code>/app</code>, <code>NetworkPolicy</code> &amp; <code>PDB</code> applied, HTTP <code>200</code> <code>bench-v1</code>.</span>
+                  </th>
+                  <td class="ledger-cell-value">
+                    <span class="ledger-val-s">14.92s</span>
+                    <span class="ledger-val-ms">14916.0 ms</span>
+                  </td>
+                  <td class="ledger-cell-bar">
+                    <div class="bar-track" aria-hidden="true">
+                      <div class="bar-fill bar-t-inline-v1"></div>
+                      <span class="bar-ref-10s"></span>
+                    </div>
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">
+                    <span class="metric-code metric-code--app">T_INLINE_V2</span>
+                    <span class="metric-desc">Inline code rollout <code>v1 &rarr; v2</code> (<code>maxSurge: 1, maxUnavailable: 0</code>) across 2 replicas &rarr; HTTP <code>200</code> <code>bench-v2</code>.</span>
+                  </th>
+                  <td class="ledger-cell-value">
+                    <span class="ledger-val-s">14.10s</span>
+                    <span class="ledger-val-ms">14100.7 ms</span>
+                  </td>
+                  <td class="ledger-cell-bar">
+                    <div class="bar-track" aria-hidden="true">
+                      <div class="bar-fill bar-t-inline-v2"></div>
+                      <span class="bar-ref-10s"></span>
+                    </div>
+                  </td>
+                </tr>
+                <tr>
+                  <th scope="row">
+                    <span class="metric-code metric-code--app">T_OCI_V2</span>
+                    <span class="metric-desc">Pre-warmed 2-replica <code>FROM scratch</code> OCI digest bump <code>v1 &rarr; v2</code> (<code>no_bundle: true</code>) &rarr; HTTP <code>200</code> <code>oci-v2</code>.</span>
+                  </th>
+                  <td class="ledger-cell-value">
+                    <span class="ledger-val-s">15.23s</span>
+                    <span class="ledger-val-ms">15232.9 ms</span>
+                  </td>
+                  <td class="ledger-cell-bar">
+                    <div class="bar-track" aria-hidden="true">
+                      <div class="bar-fill bar-t-oci-v2"></div>
+                      <span class="bar-ref-10s"></span>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="ledger-foot">
+              Rollout floor: <code>10s</code> <code>minReadySeconds</code> (<code>ceil(8s) + 2s</code>) leaves ~<code>4.1&ndash;5.2s</code> for staging, lease acquisition, 2 replicas, and <code>0.5s</code> polling.
+            </div>
+          </div>
+
+          <aside class="marginalia" aria-label="Benchmark methodology disclosure">
+            <p class="marginalia-label">NOTE &dagger;1 &middot; METHODOLOGY</p>
+            <p>Captured on a single local <code>kindest/node:v1.32.2</code> node with <code>Calico v3.33.1</code>, <code>containerd v2.0.2</code>, pre-loaded images, and in-cluster RustFS &amp; <code>registry:2</code>.</p>
+            <ul>
+              <li>Pinned runtime: <code>workerd 2026-12-23</code> (<code>v8 16.1.169.4</code>), index <code>sha256:157a3e0a...</code> (<code>linux/amd64</code> <code>sha256:bcb59271...</code>).</li>
+              <li>HTTP checks ran from a pre-started <code>busybox</code> pod (<code>kubectl exec</code>, <code>0.5s</code> poll loop) to isolate deploy latency from Job scheduling.</li>
+              <li>Run 1 sanity check: <code>T_INSTALL = 3.54s</code>, <code>T_STORE = 0.68s</code>.</li>
+              <li><strong>Excludes</strong> external CI build time and remote registry pulls; cloud clusters add network and pull latency.</li>
+            </ul>
+            <a class="marginalia-link" href="https://github.com/av-elier/kworkerd/blob/main/docs/business-value.md#measured-time-to-deploy-local-kind--calico-v3331">Full methodology &rarr;</a>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <div class="expansion-joint" aria-hidden="true"></div>
+
+    <!-- §02 ARCHITECTURE & INTERACTIVE ENGINEERING PLATES -->
+    <section id="diagrams" class="section" aria-labelledby="diagrams-heading">
+      <div class="container">
+        <header class="section-head">
+          <p class="section-index">&sect;02 // ARCHITECTURE &amp; INTERACTIVE ATLAS</p>
+          <h2 id="diagrams-heading">Decoupled Topology &amp; 6 Engineering Plates</h2>
+          <p class="section-lead">
+            Static C4 drawings without JavaScript, step-by-step signal analyzers with it. Below is flagship <code>FIG. 02</code> live inline, followed by the 4 architectural pillars and the complete 6-plate standalone atlas.
+          </p>
+        </header>
+
+        <div class="plate-embed-wrap">
+          <div class="plate-embed-bar">
+            <span class="plate-embed-label">FIG. 02 &middot; Embedded live plate (keys: &larr; / &rarr; / Space / 0&ndash;6 when focused)</span>
+            <a class="plate-embed-link" href="./diagrams/02-architecture-c4.html">Open standalone full-screen plate &rarr;</a>
+          </div>
+
+          <section class="diag-plate" id="plate-02" data-diagram="02-architecture-c4" data-step="0" data-steps="6" tabindex="0" aria-labelledby="plate-02-title">
+      <header class="diag-head">
+        <div class="diag-meta">
+          <span class="diag-fig">FIG. 02</span>
+          <span class="diag-cat">[ARCHITECTURE]</span>
+          <h2 class="diag-title" id="plate-02-title">C4 System Architecture &amp; Control/Data Plane Separation</h2>
+        </div>
+        <div class="diag-domains" aria-label="Semantic domains">
+          <span class="dom-chip dom-chip--app">APP/JS</span>
+          <span class="dom-chip dom-chip--k8s">K8S CTRL</span>
+          <span class="dom-chip dom-chip--store">CAS STORE</span>
+          <span class="dom-chip dom-chip--sec">SEC/ISO</span>
+        </div>
+      </header>
+
+      <div class="diag-viewport">
+        <svg class="diag-svg" viewBox="0 0 1040 540" role="img" aria-describedby="plate-02-desc">
+          <title>kworkerd C4 System Architecture and Control/Data Plane Separation</title>
+          <desc id="plate-02-desc">Orthogonal C4 architecture diagram showing four semantic domains: App CI pushing FROM scratch OCI bundles and pinning digests in GitOps; kworkerd-controller reconciling ClusterStore and Worker CRs with four red refusal stamps (no OCI pull, no esbuild, no tenant code, no secret values in cache); Worker pods staging bundles into RAM tmpfs /app for cloudflare/workerd (:8787 HTTP, :7000 HMAC RPC behind NetworkPolicy and PDB); Gateway API routing through Service :80 to :8787; Object Storage CAS at {bucket}/{ns}/{name}/v1/; and central --workerd-image patching.</desc>
+
+          <defs>
+            <pattern id="p2-pat-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+              <path class="d-grid-line" d="M 24 0 H 0 V 24"/>
+            </pattern>
+            <pattern id="p2-pat-tmpfs" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line class="d-pat-tmpfs" x1="0" y1="0" x2="0" y2="7"/>
+            </pattern>
+            <pattern id="p2-pat-sec" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+              <line class="d-pat-sec" x1="0" y1="0" x2="0" y2="10"/>
+            </pattern>
+            <pattern id="p2-pat-store" width="10" height="10" patternUnits="userSpaceOnUse">
+              <path class="d-pat-store" d="M 0 0 L 10 10 M 10 0 L 0 10"/>
+            </pattern>
+            <pattern id="p2-pat-sandbox" width="12" height="12" patternUnits="userSpaceOnUse">
+              <path class="d-pat-sandbox" d="M 4 6 H 8 M 6 4 V 8"/>
+            </pattern>
+            <marker id="p2-arrow-app" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-app" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p2-arrow-k8s" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-k8s" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p2-arrow-store" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <polygon class="d-m-store" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p2-arrow-sec" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-sec" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p2-arrow-ink" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-ink" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p2-pin" viewBox="0 0 6 6" refX="3" refY="3" markerWidth="5" markerHeight="5">
+              <rect class="d-m-ink" x="1" y="1" width="4" height="4"/>
+            </marker>
+            <marker id="p2-tick" viewBox="0 0 8 8" refX="4" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <line class="d-m-tick" x1="1" y1="7" x2="7" y2="1"/>
+            </marker>
+          </defs>
+
+          <!-- Canvas & Grid -->
+          <rect class="d-canvas" x="0" y="0" width="1040" height="540"/>
+          <rect x="0" y="0" width="1040" height="540" fill="url(#p2-pat-grid)"/>
+
+          <!-- Corner Registration Marks -->
+          <g class="d-regmarks" aria-hidden="true">
+            <path class="d-regmark" d="M 8 14 H 20 M 14 8 V 20"/>
+            <path class="d-regmark" d="M 1020 14 H 1032 M 1026 8 V 20"/>
+            <path class="d-regmark" d="M 8 526 H 20 M 14 520 V 532"/>
+            <path class="d-regmark" d="M 1020 526 H 1032 M 1026 520 V 532"/>
+          </g>
+
+          <!-- ============================================================
+               TOP EXTERNAL ROW: App CI, Platform Operator, OCI Registry
+               ============================================================ -->
+          <!-- App CI -->
+          <g class="d-node d-node--app d-node--artifact" data-steps="1">
+            <polygon class="d-box" points="24,36 216,36 228,48 228,132 24,132"/>
+            <rect class="d-accent-bar" x="24" y="36" width="192" height="3"/>
+            <text class="d-title d-title--app" x="36" y="57">App CI Pipeline</text>
+            <text class="d-mono d-mono--sm" x="36" y="75">esbuild -&gt; FROM scratch</text>
+            <text class="d-mono d-mono--sm" x="36" y="92">"no_bundle": true · @sha256:</text>
+            <g class="d-status-ok">
+              <rect class="d-status-box" x="36" y="103" width="178" height="19"/>
+              <rect class="d-status-dot" x="42" y="110" width="5" height="5"/>
+              <text class="d-status-text" x="52" y="116">ZERO BUCKET CREDS IN CI</text>
+            </g>
+          </g>
+
+          <!-- Central Runtime Patch (Step 6) -->
+          <g class="d-node d-node--k8s" data-steps="6">
+            <rect class="d-box" x="280" y="36" width="302" height="76"/>
+            <rect class="d-accent-bar" x="280" y="36" width="302" height="3"/>
+            <text class="d-title d-title--sm d-title--k8s" x="292" y="57">Platform Operator · Central Patch</text>
+            <text class="d-mono d-mono--sm" x="292" y="75">--workerd-image cloudflare/workerd@sha256:</text>
+            <text class="d-sub d-sub--sm" x="292" y="96">1 digest bump rolls all healthy fleets (0 app PRs)</text>
+          </g>
+
+          <!-- OCI Registry -->
+          <g class="d-node d-node--app d-node--artifact" data-steps="1 4">
+            <polygon class="d-box" points="636,36 1004,36 1016,48 1016,112 636,112"/>
+            <rect class="d-accent-bar" x="636" y="36" width="368" height="3"/>
+            <text class="d-title d-title--app" x="648" y="57">OCI Registry (GHCR / ECR / GAR)</text>
+            <text class="d-mono d-mono--sm" x="648" y="76">Immutable FROM scratch OCI or ORAS @sha256:&lt;64-hex&gt;</text>
+            <text class="d-mono d-mono--sm" x="648" y="96">wrangler.json + pre-bundled main.js + Wasm + assets/</text>
+          </g>
+
+          <!-- ============================================================
+               LEFT EXTERNAL COLUMN: GitOps & Gateway API
+               ============================================================ -->
+          <!-- GitOps Repo -->
+          <g class="d-node d-node--k8s" data-steps="2">
+            <rect class="d-box" x="24" y="176" width="204" height="92"/>
+            <rect class="d-accent-bar" x="24" y="176" width="204" height="3"/>
+            <text class="d-title d-title--k8s" x="36" y="198">GitOps Repo</text>
+            <text class="d-sub d-sub--sm" x="36" y="216">Flux / Argo CD</text>
+            <text class="d-mono d-mono--sm" x="36" y="235">ClusterStore + Worker CRs</text>
+            <text class="d-mono d-mono--sm" x="36" y="253">oci.reference: @sha256:...</text>
+          </g>
+
+          <!-- Gateway API / Ingress -->
+          <g class="d-node d-node--app" data-steps="5">
+            <rect class="d-box" x="24" y="418" width="204" height="96"/>
+            <rect class="d-accent-bar" x="24" y="418" width="204" height="3"/>
+            <text class="d-title d-title--app" x="36" y="440">Gateway API / Ingress</text>
+            <text class="d-sub d-sub--sm" x="36" y="458">TLS Termination &amp; Host</text>
+            <text class="d-mono d-mono--sm" x="36" y="476">HTTPRoute -&gt; Service :80</text>
+            <g class="d-port d-port--app">
+              <rect class="d-port-box" x="36" y="486" width="156" height="18"/>
+              <text class="d-port-text" x="114" y="498" text-anchor="middle">TLS :443 -&gt; HTTP :80</text>
+            </g>
+          </g>
+
+          <!-- ============================================================
+               KUBERNETES CLUSTER BOUNDARY (Control Plane vs Data Plane)
+               ============================================================ -->
+          <g class="d-zone d-zone--k8s" data-persist="always">
+            <rect class="d-zone-rect" x="264" y="144" width="752" height="242"/>
+            <rect class="d-zone-tab" x="264" y="144" width="336" height="20"/>
+            <text class="d-zone-label d-zone-label--k8s" x="272" y="157">KUBERNETES CLUSTER · CONTROL / DATA PLANE</text>
+          </g>
+
+          <!-- kworkerd-controller (Control Plane) -->
+          <g class="d-node d-node--k8s" data-steps="2 3 6">
+            <rect class="d-box" x="280" y="176" width="302" height="196"/>
+            <rect class="d-accent-bar" x="280" y="176" width="302" height="3"/>
+            <rect class="d-header-bg" x="281" y="179" width="300" height="25"/>
+            <text class="d-title d-title--sm d-title--k8s" x="292" y="196">kworkerd-controller</text>
+            <text class="d-mono d-mono--sm" x="572" y="196" text-anchor="end">replicas: 1 · Recreate</text>
+            <text class="d-sub d-sub--sm" x="292" y="218">Reconciles ClusterStore + Worker CRDs</text>
+            <text class="d-mono d-mono--sm" x="292" y="234">Value-stripping RefCache + kworkerd-hmac-key</text>
+
+            <!-- 4 Explicit Red Refusal Stamps -->
+            <g class="d-deny">
+              <rect class="d-deny-box" x="292" y="245" width="136" height="22"/>
+              <text class="d-deny-text" x="360" y="259" text-anchor="middle">[&#x2715; NO OCI PULL]</text>
+            </g>
+            <g class="d-deny">
+              <rect class="d-deny-box" x="434" y="245" width="136" height="22"/>
+              <text class="d-deny-text" x="502" y="259" text-anchor="middle">[&#x2715; NO ESBUILD]</text>
+            </g>
+            <g class="d-deny">
+              <rect class="d-deny-box" x="292" y="273" width="114" height="22"/>
+              <text class="d-deny-text" x="349" y="287" text-anchor="middle">[&#x2715; NO TENANT CODE]</text>
+            </g>
+            <g class="d-deny">
+              <rect class="d-deny-box" x="412" y="273" width="162" height="22"/>
+              <text class="d-deny-text" x="493" y="287" text-anchor="middle">[&#x2715; NO SECRET VALUES IN CACHE]</text>
+            </g>
+
+            <line class="d-divider" x1="292" y1="305" x2="570" y2="305"/>
+            <text class="d-zone-label d-zone-label--k8s" x="292" y="321">MANAGED OUTPUTS (OWNERREF + PSS):</text>
+            <text class="d-mono d-mono--sm" x="292" y="339">Deployment · Service :80 · NetPol :7000</text>
+            <text class="d-mono d-mono--sm" x="292" y="356">PDB (maxUnavail: 1) · 32B ClusterKey</text>
+          </g>
+
+          <!-- Worker Pod Fleet (Data Plane) -->
+          <g class="d-zone d-zone--pod" data-steps="3 4 5 6">
+            <rect class="d-zone--sec-inner" x="631" y="171" width="374" height="206"/>
+            <rect class="d-zone-rect" x="636" y="176" width="364" height="196"/>
+            <rect class="d-zone-tab" x="636" y="176" width="364" height="22"/>
+            <text class="d-zone-label d-zone-label--inv" x="646" y="191">WORKER POD FLEET (HA=2) · NetPol :7000 · PDB</text>
+
+            <!-- initContainer: stage -->
+            <g class="d-node d-node--sec" data-steps="4">
+              <rect class="d-box" x="648" y="208" width="156" height="76"/>
+              <rect class="d-accent-bar" x="648" y="208" width="156" height="3"/>
+              <text class="d-title d-title--sm d-title--sec" x="658" y="227">initContainer: stage</text>
+              <text class="d-mono d-mono--sm" x="658" y="244">Pulls @sha256: OCI</text>
+              <text class="d-mono d-mono--sm" x="658" y="260">Verify -&gt; /app tmpfs</text>
+              <text class="d-mono d-mono--sm" x="658" y="275">UID 65532 · 0 K8s API</text>
+            </g>
+
+            <!-- RAM tmpfs /app -->
+            <g class="d-node d-node--sec" data-steps="4 5">
+              <rect x="822" y="208" width="166" height="76" fill="url(#p2-pat-tmpfs)"/>
+              <rect class="d-box" x="822" y="208" width="166" height="76"/>
+              <rect class="d-accent-bar" x="822" y="208" width="166" height="3"/>
+              <text class="d-title d-title--sm d-title--sec" x="832" y="227">emptyDir: Memory</text>
+              <text class="d-mono d-mono--sm" x="832" y="244">/app (mounted RO)</text>
+              <text class="d-mono d-mono--sm" x="832" y="260">wrangler.json + JS</text>
+              <text class="d-mono d-mono--sm" x="832" y="275">0 B Secrets on Disk</text>
+            </g>
+
+            <!-- cloudflare/workerd -->
+            <g class="d-node d-node--app" data-steps="5 6">
+              <rect class="d-box" x="648" y="298" width="340" height="64"/>
+              <rect class="d-accent-bar" x="648" y="298" width="340" height="3"/>
+              <text class="d-title d-title--sm d-title--app" x="658" y="317">cloudflare/workerd (distroless, RO rootfs)</text>
+              <text class="d-mono d-mono--sm" x="658" y="333">--experimental --cluster-addr=$(POD_IP):7000</text>
+              <g class="d-port d-port--app">
+                <rect class="d-port-box" x="658" y="341" width="114" height="16"/>
+                <text class="d-port-text" x="715" y="352" text-anchor="middle">HTTP :8787</text>
+              </g>
+              <g class="d-port d-port--sec">
+                <rect class="d-port-box" x="784" y="341" width="192" height="16"/>
+                <text class="d-port-text" x="880" y="352" text-anchor="middle">RPC :7000 (HMAC ClusterKey)</text>
+              </g>
+            </g>
+          </g>
+
+          <!-- ============================================================
+               BOTTOM ROW: ClusterIP Service & Object Storage CAS Foundation
+               ============================================================ -->
+          <!-- Service: <name> -->
+          <g class="d-node d-node--k8s" data-steps="3 5">
+            <rect class="d-box" x="280" y="418" width="234" height="96"/>
+            <rect class="d-accent-bar" x="280" y="418" width="234" height="3"/>
+            <text class="d-title d-title--sm d-title--k8s" x="292" y="439">Service: &lt;name&gt; (ClusterIP)</text>
+            <text class="d-mono d-mono--sm" x="292" y="458">Port :80 -&gt; targetPort :8787</text>
+            <text class="d-mono d-mono--sm" x="292" y="476">Readiness: GET :7000/ready</text>
+            <text class="d-mono d-mono--sm" x="292" y="494">Liveness: TCP :8787</text>
+          </g>
+
+          <!-- Object Storage CAS Foundation -->
+          <g class="d-node d-node--store" data-steps="5">
+            <rect x="554" y="418" width="462" height="100" fill="url(#p2-pat-store)"/>
+            <rect class="d-box" x="554" y="418" width="462" height="100"/>
+            <rect class="d-accent-bar" x="554" y="514" width="462" height="4"/>
+            <text class="d-title d-title--store" x="566" y="439">Object Storage CAS (S3 / R2 / Tigris / native gs://)</text>
+            <text class="d-mono d-mono--sm d-mono--store" x="566" y="459">Prefix Jail: {bucket}/{namespace}/{name}/ &#x00B7; data under v1/</text>
+            <text class="d-sub d-sub--sm" x="566" y="478">Cluster Leases &#x00B7; DO Logs &amp; Snapshots &#x00B7; KV (&gt;64 KiB) &#x00B7; D1 &#x00B7; R2</text>
+            <text class="d-mono d-mono--sm" x="566" y="497">Conditional Writes: If-None-Match / If-Match / GCS Generations</text>
+          </g>
+
+          <!-- ============================================================
+               ORTHOGONAL MANHATTAN EDGES (Zero Crossings, Flow Direction)
+               ============================================================ -->
+          <!-- 1. App CI -> OCI Registry (Top channel y=16) -->
+          <g class="d-edge-group" data-steps="1">
+            <path class="d-edge d-edge--data d-edge--app" d="M 126 36 V 16 H 826 V 36" marker-end="url(#p2-arrow-app)"/>
+            <path class="d-pulse" d="M 126 36 V 16 H 826 V 36"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--app" x="358" y="8" width="194" height="16"/>
+            <text class="d-edge-label" x="455" y="19" text-anchor="middle">push FROM scratch @sha256:</text>
+          </g>
+
+          <!-- 2. App CI -> GitOps Repo -->
+          <g class="d-edge-group" data-steps="1 2">
+            <path class="d-edge d-edge--ctrl d-edge--k8s" d="M 126 132 V 176" marker-end="url(#p2-arrow-k8s)"/>
+            <path class="d-pulse" d="M 126 132 V 176"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--k8s" x="80" y="146" width="92" height="15"/>
+            <text class="d-edge-label" x="126" y="157" text-anchor="middle">pin digest</text>
+          </g>
+
+          <!-- 3. GitOps Repo -> kworkerd-controller -->
+          <g class="d-edge-group" data-steps="2">
+            <path class="d-edge d-edge--ctrl d-edge--k8s" d="M 228 222 H 280" marker-end="url(#p2-arrow-k8s)"/>
+            <path class="d-pulse" d="M 228 222 H 280"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--k8s" x="234" y="201" width="38" height="15"/>
+            <text class="d-edge-label" x="253" y="212" text-anchor="middle">CRs</text>
+          </g>
+
+          <!-- 4. Platform Operator -> kworkerd-controller (Step 6) -->
+          <g class="d-edge-group" data-steps="6">
+            <path class="d-edge d-edge--data d-edge--k8s" d="M 431 112 V 176" marker-end="url(#p2-arrow-k8s)"/>
+            <path class="d-pulse" d="M 431 112 V 176"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--k8s" x="366" y="121" width="130" height="16"/>
+            <text class="d-edge-label" x="431" y="132" text-anchor="middle">bump --workerd-image</text>
+          </g>
+
+          <!-- 5. Controller -> Worker Pod Fleet (Step 3 & 6) -->
+          <g class="d-edge-group" data-steps="3 6">
+            <path class="d-edge d-edge--data d-edge--k8s" d="M 582 268 H 636" marker-end="url(#p2-arrow-k8s)"/>
+            <path class="d-pulse" d="M 582 268 H 636"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--k8s" x="585" y="246" width="46" height="15"/>
+            <text class="d-edge-label" x="608" y="257" text-anchor="middle">sync</text>
+          </g>
+
+          <!-- 6. OCI Registry -> initContainer: stage (Step 4, bypasses controller!) -->
+          <g class="d-edge-group" data-steps="4">
+            <path class="d-edge d-edge--data d-edge--app" d="M 726 112 V 208" marker-end="url(#p2-arrow-app)"/>
+            <path class="d-pulse" d="M 726 112 V 208"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--app" x="646" y="121" width="160" height="16"/>
+            <text class="d-edge-label" x="726" y="132" text-anchor="middle">pull @sha256: inside pod</text>
+          </g>
+
+          <!-- 7. stage -> tmpfs /app -> workerd (Step 4) -->
+          <g class="d-edge-group" data-steps="4">
+            <path class="d-edge d-edge--data d-edge--sec" d="M 804 246 H 822" marker-end="url(#p2-arrow-sec)"/>
+            <path class="d-pulse" d="M 804 246 H 822"/>
+            <path class="d-edge d-edge--data d-edge--sec" d="M 905 284 V 298" marker-end="url(#p2-arrow-sec)"/>
+            <path class="d-pulse" d="M 905 284 V 298"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--sec" x="914" y="284" width="26" height="13"/>
+            <text class="d-edge-label" x="927" y="294" text-anchor="middle">RO</text>
+          </g>
+
+          <!-- 8. Gateway -> Service -> workerd :8787 (Step 5) -->
+          <g class="d-edge-group" data-steps="5">
+            <path class="d-edge d-edge--data d-edge--app" d="M 228 464 H 280" marker-end="url(#p2-arrow-app)"/>
+            <path class="d-pulse" d="M 228 464 H 280"/>
+            <path class="d-edge d-edge--data d-edge--app" d="M 446 418 V 398 H 715 V 362" marker-end="url(#p2-arrow-app)"/>
+            <path class="d-pulse" d="M 446 418 V 398 H 715 V 362"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--app" x="514" y="390" width="126" height="16"/>
+            <text class="d-edge-label" x="577" y="401" text-anchor="middle">HTTP :80 -&gt; :8787</text>
+          </g>
+
+          <!-- 9. workerd <-> Object Storage CAS (Step 5) -->
+          <g class="d-edge-group" data-steps="5">
+            <path class="d-edge d-edge--data d-edge--store" d="M 880 364 V 416" marker-start="url(#p2-arrow-store)" marker-end="url(#p2-arrow-store)"/>
+            <path class="d-pulse" d="M 880 364 V 416"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--store" x="808" y="388" width="144" height="16"/>
+            <text class="d-edge-label" x="880" y="399" text-anchor="middle">CAS leases &amp; DO v1/</text>
+          </g>
+        </svg>
+      </div>
+
+      <div class="diag-inspector" role="status" aria-live="polite">
+        <span class="diag-inspector-step" data-role="step-badge">STEP 00/06 · OVERVIEW</span>
+        <span class="diag-inspector-text" data-role="step-text">Complete C4 topology of kworkerd: four separated domains (App/JS, K8s Control Plane, CAS Object Storage, Security Perimeter) with zero tenant execution in the controller.</span>
+      </div>
+
+      <div class="diag-controls" role="toolbar" aria-label="Diagram step controls">
+        <div class="diag-transport">
+          <button type="button" class="d-btn d-btn--play" data-action="play" aria-pressed="false">Play</button>
+          <button type="button" class="d-btn" data-action="prev" aria-label="Previous step">&larr; Prev</button>
+          <button type="button" class="d-btn" data-action="next" aria-label="Next step">Next &rarr;</button>
+          <button type="button" class="d-btn" data-action="reset" aria-label="Show full overview">Reset (0)</button>
+        </div>
+        <div class="diag-scrubber-wrap">
+          <label class="sr-only" for="scrub-02">Diagram timeline step</label>
+          <input id="scrub-02" class="diag-scrubber" type="range" min="0" max="6" step="1" value="0" data-role="scrubber">
+        </div>
+        <div class="diag-pills" role="tablist" aria-label="Jump to step">
+          <button type="button" class="d-pill is-current" role="tab" aria-selected="true" data-goto="0">00 All</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="1">01 CI&rarr;OCI</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="2">02 GitOps CR</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="3">03 Reconcile</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="4">04 Pod Stage</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="5">05 HTTP &amp; CAS</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="6">06 Central Patch</button>
+        </div>
+      </div>
+
+      <ol class="diag-captions">
+        <li data-caption-step="0" data-label="OVERVIEW">Complete C4 topology of kworkerd: four separated domains (App/JS, K8s Control Plane, CAS Object Storage, Security Perimeter) with zero tenant execution in the controller.</li>
+        <li data-caption-step="1" data-label="CI -&gt; OCI">App CI runs esbuild once ("no_bundle": true), pushes an immutable FROM scratch OCI bundle pinned by @sha256: to GHCR/ECR/GAR, and never holds object-storage credentials.</li>
+        <li data-caption-step="2" data-label="GITOPS CR">Flux or Argo CD applies ClusterStore and Worker CRs containing the pinned @sha256: reference to the Kubernetes API server watched by kworkerd-controller.</li>
+        <li data-caption-step="3" data-label="RECONCILE">kworkerd-controller enforces four hard refusals (no OCI pull, no esbuild, no tenant code, no Secret values in RefCache) while reconciling Deployment, ClusterIP Service :80, NetworkPolicy :7000, PDB, and 32-byte ClusterKey.</li>
+        <li data-caption-step="4" data-label="POD STAGE">Inside each Worker pod, the unprivileged stage initContainer pulls the @sha256: bundle directly from the OCI registry, verifies digests, and writes canonical wrangler.json plus JS into RAM-backed emptyDir: Memory (/app), mounted RO in workerd.</li>
+        <li data-caption-step="5" data-label="HTTP &amp; CAS">Gateway API / Ingress terminates TLS and routes HTTPRoute -&gt; Service :80 -&gt; workerd :8787 while fleet pods coordinate over HMAC-authenticated :7000 and persist CAS leases and Durable Object state under {bucket}/{ns}/{name}/v1/.</li>
+        <li data-caption-step="6" data-label="CENTRAL PATCH">Updating one digest-pinned --workerd-image flag on kworkerd-controller recomputes sourceDigest and rolls all eligible Worker fleets centrally with maxSurge: 1, maxUnavailable: 0 and zero application repo changes.</li>
+      </ol>
+    </section>
+        </div>
+
+        <div class="pillars-grid" aria-label="Architectural pillars">
+          <article class="pillar pillar--app">
+            <span class="pillar-tag">[APP/JS]</span>
+            <h3>Native <code>wrangler.json</code></h3>
+            <p>Zero duplicated CRD schemas for Durable Objects, KV, D1, R2, Queues, Workflows, Cron Triggers, Assets, or Rate Limits.</p>
+          </article>
+          <article class="pillar pillar--k8s">
+            <span class="pillar-tag">[K8S CTRL]</span>
+            <h3>Central Patch &amp; Pure K8s Fit</h3>
+            <p>Upgrade V8 / <code>workerd</code> via one <code>--workerd-image</code> flag; compose with ClusterIP <code>Service</code>, <code>/scale</code>, Flux/Argo CD, and Prometheus rules.</p>
+          </article>
+          <article class="pillar pillar--store">
+            <span class="pillar-tag">[CAS STORE]</span>
+            <h3>CAS Object Storage Only</h3>
+            <p>S3, R2, Tigris, or native <code>gs://</code> verified by a 6-request conditional-write probe; jailed to <code>&lt;bucket&gt;/&lt;ns&gt;/&lt;name&gt;/</code> with opt-in <code>Purge</code>.</p>
+          </article>
+          <article class="pillar pillar--sec">
+            <span class="pillar-tag">[SEC/ISO]</span>
+            <h3>Hardened by Default</h3>
+            <p>Managed <code>NetworkPolicy</code> isolates unencrypted <code>:7000</code>, <code>PDB</code> guards rollouts, <code>PSS restricted</code> (<code>UID 65532</code>), and optional <code>runtimeClassName</code>.</p>
+          </article>
+        </div>
+
+        <div class="subsection-head">
+          <h3 class="subsection-title">Complete Interactive Diagram Atlas</h3>
+          <p class="subsection-note">6 standalone strict-CSP plates &middot; Static Step 0 + keyboard playback + A4 print</p>
+        </div>
+
+        <div class="atlas-grid">
+          <a class="atlas-card atlas-card--business" href="./diagrams/01-business-value-flow.html">
+            <div class="atlas-card-top">
+              <span class="atlas-fig">FIG. 01</span>
+              <span class="atlas-cat">[BUSINESS]</span>
+            </div>
+            <h4 class="atlas-title">Business Value, Decoupled CI &amp; Measured Speed</h4>
+            <p class="atlas-question">Why adopt <code>kworkerd</code> over raw manifests: how CI decouples from runtime, where bucket keys go, and what drives real deployment timings?</p>
+            <div class="atlas-domains">
+              <span class="dom-chip dom-chip--app">APP/JS</span>
+              <span class="dom-chip dom-chip--k8s">K8S CTRL</span>
+              <span class="dom-chip dom-chip--store">CAS STORE</span>
+              <span class="dom-chip dom-chip--sec">SEC/ISO</span>
+            </div>
+            <div class="atlas-foot">
+              <span class="atlas-steps">STATIC + 5 STEPS</span>
+              <span class="atlas-cta">Open Interactive Plate &rarr;</span>
+            </div>
+          </a>
+
+          <a class="atlas-card atlas-card--arch" href="./diagrams/02-architecture-c4.html">
+            <div class="atlas-card-top">
+              <span class="atlas-fig">FIG. 02</span>
+              <span class="atlas-cat">[ARCHITECTURE]</span>
+            </div>
+            <h4 class="atlas-title">C4 System Architecture &amp; Control/Data Plane Separation</h4>
+            <p class="atlas-question">How are CI, GitOps, controller, pods, and Object Storage separated so the controller never executes tenant code or caches secret values?</p>
+            <div class="atlas-domains">
+              <span class="dom-chip dom-chip--app">APP/JS</span>
+              <span class="dom-chip dom-chip--k8s">K8S CTRL</span>
+              <span class="dom-chip dom-chip--store">CAS STORE</span>
+              <span class="dom-chip dom-chip--sec">SEC/ISO</span>
+            </div>
+            <div class="atlas-foot">
+              <span class="atlas-steps">STATIC + 6 STEPS</span>
+              <span class="atlas-cta">Open Interactive Plate &rarr;</span>
+            </div>
+          </a>
+
+          <a class="atlas-card atlas-card--core-pod" href="./diagrams/03-pod-staging-anatomy.html">
+            <div class="atlas-card-top">
+              <span class="atlas-fig">FIG. 03</span>
+              <span class="atlas-cat">[CORE 1/4]</span>
+            </div>
+            <h4 class="atlas-title">Worker Pod Anatomy, OCI Staging &amp; RAM-only /app</h4>
+            <p class="atlas-question">What happens inside a <code>PSS restricted</code> (<code>UID 65532</code>) pod from pulling <code>@sha256:</code> to mounting read-only <code>tmpfs /app</code>?</p>
+            <div class="atlas-domains">
+              <span class="dom-chip dom-chip--app">APP/JS</span>
+              <span class="dom-chip dom-chip--k8s">K8S CTRL</span>
+              <span class="dom-chip dom-chip--store">CAS STORE</span>
+              <span class="dom-chip dom-chip--sec">SEC/ISO</span>
+            </div>
+            <div class="atlas-foot">
+              <span class="atlas-steps">STATIC + 5 STEPS</span>
+              <span class="atlas-cta">Open Interactive Plate &rarr;</span>
+            </div>
+          </a>
+
+          <a class="atlas-card atlas-card--core-sec" href="./diagrams/04-secrets-refcache.html">
+            <div class="atlas-card-top">
+              <span class="atlas-fig">FIG. 04</span>
+              <span class="atlas-cat">[CORE 2/4]</span>
+            </div>
+            <h4 class="atlas-title">Zero-Disk Secrets Pipeline &amp; Value-Stripping RefCache</h4>
+            <p class="atlas-question">How do secrets reach <code>workerd</code> memory with <code>0 B</code> on disk or in the bucket, and how does <code>s3://</code> hot-reload differ from <code>gs://</code> rotation?</p>
+            <div class="atlas-domains">
+              <span class="dom-chip dom-chip--app">APP/JS</span>
+              <span class="dom-chip dom-chip--k8s">K8S CTRL</span>
+              <span class="dom-chip dom-chip--store">CAS STORE</span>
+              <span class="dom-chip dom-chip--sec">SEC/ISO</span>
+            </div>
+            <div class="atlas-foot">
+              <span class="atlas-steps">STATIC + 5 STEPS</span>
+              <span class="atlas-cta">Open Interactive Plate &rarr;</span>
+            </div>
+          </a>
+
+          <a class="atlas-card atlas-card--core-rollout" href="./diagrams/05-do-handoff-rollout.html">
+            <div class="atlas-card-top">
+              <span class="atlas-fig">FIG. 05</span>
+              <span class="atlas-cat">[CORE 3/4]</span>
+            </div>
+            <h4 class="atlas-title">Zero-Downtime Rollout, DO Handoff &amp; Shutdown Budget</h4>
+            <p class="atlas-question">Why do HA rollouts take <code>~14&ndash;15s</code> and why must <code>livenessProbe</code> check <code>TCP :8787</code> instead of <code>GET :7000/ready</code>?</p>
+            <div class="atlas-domains">
+              <span class="dom-chip dom-chip--app">APP/JS</span>
+              <span class="dom-chip dom-chip--k8s">K8S CTRL</span>
+              <span class="dom-chip dom-chip--store">CAS STORE</span>
+              <span class="dom-chip dom-chip--sec">SEC/ISO</span>
+            </div>
+            <div class="atlas-foot">
+              <span class="atlas-steps">STATIC + 5 STEPS</span>
+              <span class="atlas-cta">Open Interactive Plate &rarr;</span>
+            </div>
+          </a>
+
+          <a class="atlas-card atlas-card--core-cas" href="./diagrams/06-security-cas-purge.html">
+            <div class="atlas-card-top">
+              <span class="atlas-fig">FIG. 06</span>
+              <span class="atlas-cat">[CORE 4/4]</span>
+            </div>
+            <h4 class="atlas-title">Security Perimeters, CAS Prefix Jailing &amp; Retain vs Purge</h4>
+            <p class="atlas-question">How are <code>:7000</code> and bucket prefixes jailed, and why does <code>Purge</code> refuse <code>--cascade=foreground</code> deletion?</p>
+            <div class="atlas-domains">
+              <span class="dom-chip dom-chip--app">APP/JS</span>
+              <span class="dom-chip dom-chip--k8s">K8S CTRL</span>
+              <span class="dom-chip dom-chip--store">CAS STORE</span>
+              <span class="dom-chip dom-chip--sec">SEC/ISO</span>
+            </div>
+            <div class="atlas-foot">
+              <span class="atlas-steps">STATIC + 5 STEPS</span>
+              <span class="atlas-cta">Open Interactive Plate &rarr;</span>
+            </div>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <div class="expansion-joint" aria-hidden="true"></div>
+
+    <!-- §03 QUICKSTART -->
+    <section id="quickstart" class="section section-alt" aria-labelledby="quickstart-heading">
+      <div class="container">
+        <header class="section-head">
+          <p class="section-index">&sect;03 // QUICKSTART &amp; SUPPLY CHAIN</p>
+          <h2 id="quickstart-heading">Install, Deploy &amp; Verify</h2>
+          <p class="section-lead">
+            Render digest-pinned manifests with server-side apply, start from a 12-line inline Worker, or promote <code>FROM scratch</code> OCI bundles from CI with zero bucket credentials.
+          </p>
+        </header>
+
+        <div class="tabs" role="tablist" aria-label="Quickstart examples" data-quickstart-tabs>
+          <button id="tab-install" class="tab is-active" type="button" role="tab" aria-selected="true" aria-controls="panel-install" tabindex="0" data-tab="install">01 Install</button>
+          <button id="tab-inline" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-inline" tabindex="-1" data-tab="inline">02 Inline Worker</button>
+          <button id="tab-oci" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-oci" tabindex="-1" data-tab="oci">03 OCI CI Workflow</button>
+          <button id="tab-verify" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-verify" tabindex="-1" data-tab="verify">04 Verify Release</button>
+        </div>
+
+        <div id="panel-install" class="code-layout" role="tabpanel" aria-labelledby="tab-install" data-panel="install">
+          <div class="code-listing code-listing--k8s">
+            <div class="code-header">
+              <div class="code-meta">
+                <span class="code-filename">LISTING 03.1 &middot; dist/install.yaml</span>
+                <span class="code-mode">SH</span>
+              </div>
+              <button class="copy-btn" type="button" data-copy-target="code-install">[copy]</button>
+            </div>
+            <div class="code-body">
+              <pre id="code-install"><code># Render install.yaml with your cluster API-server IPv4 CIDR (no :dev leaks):
+make install-yaml \
+  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:&lt;MANAGER_DIGEST&gt;" \
+  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:&lt;STAGER_DIGEST&gt;" \
+  API_CIDR="10.96.0.1/32" \
+  OUTPUT_DIR=./dist
+
+# CRDs-first server-side apply:
+kubectl apply --server-side -f dist/install.yaml
+kubectl -n kworkerd-controller rollout status deployment/kworkerd-controller --timeout=120s</code></pre>
+            </div>
+          </div>
+          <aside class="marginalia">
+            <p class="marginalia-label">NOTES &middot; INSTALL FLAGS</p>
+            <p><code>--server-side</code> is required so CRDs do not exceed the <code>256 KiB</code> client-side annotation limit.</p>
+            <p><code>API_CIDR</code> replaces the RFC 5737 placeholder <code>192.0.2.0/24</code> in the manager <code>NetworkPolicy</code>; <code>hack/render-install.sh</code> rejects <code>:dev</code> tags and <code>0.0.0.0/0</code>.</p>
+            <a class="marginalia-link" href="https://github.com/av-elier/kworkerd/blob/main/docs/install.md">Full install guide &rarr;</a>
+          </aside>
+        </div>
+
+        <div id="panel-inline" class="code-layout is-hidden" role="tabpanel" aria-labelledby="tab-inline" data-panel="inline" hidden>
+          <div class="code-listing code-listing--app">
+            <div class="code-header">
+              <div class="code-meta">
+                <span class="code-filename">LISTING 03.2 &middot; worker-hello.yaml</span>
+                <span class="code-mode">YAML</span>
+              </div>
+              <button class="copy-btn" type="button" data-copy-target="code-inline">[copy]</button>
+            </div>
+            <div class="code-body">
+              <pre id="code-inline"><code>apiVersion: kworkerd.io/v1alpha1
+kind: Worker
+metadata:
+  name: hello
+spec:
+  source:
+    inline:
+      code: |
+        export default {
+          fetch(req) {
+            return new Response(`hello from kworkerd: ${new URL(req.url).pathname}\n`);
+          },
+        };</code></pre>
+            </div>
+          </div>
+          <aside class="marginalia">
+            <p class="marginalia-label">NOTES &middot; INLINE MODE</p>
+            <p>Once a default <code>ClusterStore</code> exists, small glue Workers need zero CI pipeline or hand-authored <code>wrangler.json</code>.</p>
+            <p>Defaults to <code>2</code> replicas, RAM-backed <code>/app</code>, auto <code>WORKERD_CLUSTER_KEY</code>, managed <code>NetworkPolicy :7000</code>, <code>PDB</code>, and ClusterIP <code>Service :80 &rarr; :8787</code>.</p>
+            <a class="marginalia-link" href="https://github.com/av-elier/kworkerd/blob/main/docs/api-reference.md">API reference &rarr;</a>
+          </aside>
+        </div>
+
+        <div id="panel-oci" class="code-layout is-hidden" role="tabpanel" aria-labelledby="tab-oci" data-panel="oci" hidden>
+          <div class="code-listing code-listing--app">
+            <div class="code-header">
+              <div class="code-meta">
+                <span class="code-filename">LISTING 03.3 &middot; .github/workflows/release.yml</span>
+                <span class="code-mode">YAML</span>
+              </div>
+              <button class="copy-btn" type="button" data-copy-target="code-oci">[copy]</button>
+            </div>
+            <div class="code-body">
+              <pre id="code-oci"><code># .github/workflows/release.yml in your app repo (zero bucket creds):
+on:
+  push: { branches: [main] }
+jobs:
+  release:
+    if: "!contains(github.event.head_commit.message, '[pin]')"
+    permissions: { contents: write, packages: write }
+    # Pin @main to the published v0.1.0 commit SHA once released.
+    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@main
+    with:
+      image: ghcr.io/acme/agents-app
+      build: npm ci &amp;&amp; npx esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js &amp;&amp; cp wrangler.json dist/
+      manifest: deploy/worker.yaml
+    secrets: inherit</code></pre>
+            </div>
+          </div>
+          <aside class="marginalia">
+            <p class="marginalia-label">NOTES &middot; OCI BUNDLE</p>
+            <p>Keep <code>"no_bundle": true</code> and <code>compatibility_date</code> in the copied <code>wrangler.json</code>; package <code>dist/</code> using a 2-line <code>FROM scratch</code> <code>Containerfile</code>.</p>
+            <p><code>spec.source.oci.reference</code> rejects mutable tags &mdash; CI commits the immutable <code>@sha256:</code> digest back into GitOps.</p>
+            <a class="marginalia-link" href="https://github.com/av-elier/kworkerd/blob/main/.github/workflows/release-oci-bundle.yml">Reusable workflow &rarr;</a>
+          </aside>
+        </div>
+
+        <div id="panel-verify" class="code-layout is-hidden" role="tabpanel" aria-labelledby="tab-verify" data-panel="verify" hidden>
+          <div class="code-listing code-listing--sec">
+            <div class="code-header">
+              <div class="code-meta">
+                <span class="code-filename">LISTING 03.4 &middot; cosign verify-blob</span>
+                <span class="code-mode">SH</span>
+              </div>
+              <button class="copy-btn" type="button" data-copy-target="code-verify">[copy]</button>
+            </div>
+            <div class="code-body">
+              <pre id="code-verify"><code># Once v0.1.0 is published on GitHub Releases:
+cosign verify-blob \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "https://github.com/av-elier/kworkerd/.github/workflows/release.yml@refs/tags/v0.1.0" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  SHA256SUMS.txt
+
+sha256sum -c SHA256SUMS.txt</code></pre>
+            </div>
+          </div>
+          <aside class="marginalia">
+            <p class="marginalia-label">NOTES &middot; SUPPLY CHAIN</p>
+            <p>Keyless Sigstore verification binds <code>SHA256SUMS.txt</code> to the exact tag workflow identity on GitHub Actions OIDC.</p>
+            <p>Releases also ship per-arch SPDX JSON SBOMs, <code>crds.yaml</code>, <code>install.yaml</code>, and opt-in <code>prometheusrule.yaml</code>.</p>
+            <a class="marginalia-link" href="https://github.com/av-elier/kworkerd/blob/main/docs/security.md">Security model &rarr;</a>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <div class="expansion-joint" aria-hidden="true"></div>
+
+    <!-- §04 COMPARISON & HONESTY PLAQUE -->
+    <section id="comparison" class="section" aria-labelledby="comparison-heading">
+      <div class="container">
+        <header class="section-head">
+          <p class="section-index">&sect;04 // COMPARISON &amp; SCOPE BOUNDARIES</p>
+          <h2 id="comparison-heading">Raw <code>workerd</code> Manifests vs. <code>kworkerd</code></h2>
+          <p class="section-lead">
+            When plain manifests are enough, and when an operator earns its keep &mdash; plus explicit <code>v1alpha1</code> boundaries upfront.
+          </p>
+        </header>
+
+        <div class="table-wrap">
+          <table class="cmp-table">
+            <thead>
+              <tr>
+                <th scope="col">Capability</th>
+                <th scope="col">Raw <code>workerd</code> Manifests</th>
+                <th scope="col"><code>kworkerd</code> (<code>v1alpha1</code>)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">App CI artifact</th>
+                <td><span class="glyph glyph--minus">[&mdash;]</span> Full <code>FROM cloudflare/workerd</code> image rebuilt per app</td>
+                <td><span class="glyph glyph--plus">[+]</span> Slim <code>FROM scratch</code> OCI / ORAS bundle pinned by <code>@sha256:</code></td>
+              </tr>
+              <tr>
+                <th scope="row">V8 / <code>workerd</code> CVE patching</th>
+                <td><span class="glyph glyph--minus">[&mdash;]</span> Rebuild and open PRs across every app repository</td>
+                <td><span class="glyph glyph--plus">[+]</span> One controller flag (<code>--workerd-image</code>); rolling fleets</td>
+              </tr>
+              <tr>
+                <th scope="row">CI bucket secret exposure</th>
+                <td><span class="glyph glyph--minus">[&mdash;]</span> Teams risk copying bucket credentials into CI/CD</td>
+                <td><span class="glyph glyph--plus">[+]</span> Zero bucket credentials in CI; registry push + Git pin only</td>
+              </tr>
+              <tr>
+                <th scope="row">Secrets handling</th>
+                <td><span class="glyph glyph--minus">[&mdash;]</span> Manual Secret wiring &amp; env naming discipline</td>
+                <td><span class="glyph glyph--plus">[+]</span> Bare-<code>&lt;NAME&gt;</code> Secrets Store + RAM-only <code>/app</code> overlay</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>:7000</code> isolation &amp; PSS</th>
+                <td><span class="glyph glyph--minus">[&mdash;]</span> Hand-authored <code>NetworkPolicy</code>, <code>PDB</code>, and key per app</td>
+                <td><span class="glyph glyph--plus">[+]</span> Auto-managed <code>NetworkPolicy</code>, <code>ClusterKey</code>, <code>PDB</code>, <code>PSS restricted</code></td>
+              </tr>
+              <tr>
+                <th scope="row">Bucket cleanup</th>
+                <td><span class="glyph glyph--minus">[&mdash;]</span> Manual prefix tracking &amp; object deletion</td>
+                <td><span class="glyph glyph--plus">[+]</span> Namespace-jailed prefix + opt-in <code>Purge</code> <code>Job</code></td>
+              </tr>
+              <tr>
+                <th scope="row">Best fit</th>
+                <td><span class="glyph glyph--warn">[!]</span> 1&ndash;10 Workers in a single team (zero operator overhead)</td>
+                <td><span class="glyph glyph--plus">[+]</span> Multi-team GitOps platforms needing central governance</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <aside class="honesty-plaque" aria-labelledby="honesty-plaque-title">
+          <div class="plaque-head">
+            <h3 class="plaque-title" id="honesty-plaque-title">HONEST SCOPE PLAQUE &middot; V1ALPHA1</h3>
+            <span class="plaque-stamp">PRE-V0.1.0 DISCLOSURE</span>
+          </div>
+          <ul class="plaque-list">
+            <li class="plaque-item">
+              <span class="plaque-marker">[ALWAYS-ON: HA=2]</span>
+              <p>Default <code>2</code> replicas for high availability and zero-downtime Durable Object handoff &mdash; not scale-to-zero serverless cold-start proxying.</p>
+            </li>
+            <li class="plaque-item">
+              <span class="plaque-marker plaque-marker--sec">[SINGLE TRUST DOMAIN]</span>
+              <p>Upstream <code>workerd</code> is a single trust domain per cluster. Pair untrusted multi-tenant code with <code>spec.runtime.runtimeClassName</code> (gVisor / Kata) and separate <code>ClusterStore</code>s or Workload Identity.</p>
+            </li>
+            <li class="plaque-item">
+              <span class="plaque-marker plaque-marker--sec">[PUBLIC-IP EGRESS ONLY]</span>
+              <p>In <code>wrangler.json</code> mode, upstream <code>workerd</code> blocks outbound <code>fetch()</code> / <code>connect()</code> to loopback and RFC 1918 addresses (e.g., in-cluster <code>ClusterIP</code> services or private databases). Tracked as <code>D18</code> / <code>R9</code> in <code>docs/roadmap.md</code>.</p>
+            </li>
+            <li class="plaque-item">
+              <span class="plaque-marker">[PENDING EXTERNAL GATES]</span>
+              <p>Remote GitHub Actions CI, signed GHCR <code>v0.1.0</code> release publication (replacing <code>@main</code> with the release commit SHA), real <code>gs://</code> GCS e2e, and EKS Pod Identity / GKE Workload Identity verification (<code>R7</code>) await a public remote and cloud accounts.</p>
+            </li>
+          </ul>
+        </aside>
+      </div>
+    </section>
+
+    <div class="expansion-joint" aria-hidden="true"></div>
+
+    <!-- §05 DOCUMENTATION INDEX -->
+    <section id="docs" class="section section-alt" aria-labelledby="docs-heading">
+      <div class="container">
+        <header class="section-head">
+          <p class="section-index">&sect;05 // DOCUMENTATION INDEX</p>
+          <h2 id="docs-heading">Repository Specifications &amp; Runbooks</h2>
+          <p class="section-lead">
+            Every claim, field rule, alert runbook, and open post-<code>v0.1.0</code> engineering gap lives alongside the code in versioned Markdown.
+          </p>
+        </header>
+
+        <div class="docs-grid">
+          <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/business-value.md">
+            <div class="doc-card-head">
+              <span class="doc-index">DOC-01</span>
+              <span class="doc-file">business-value.md</span>
+            </div>
+            <h3>Business Value &amp; Overview</h3>
+            <p>Executive rationale, raw-manifest comparison, full benchmark methodology, and honest fit criteria.</p>
+          </a>
+
+          <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/install.md">
+            <div class="doc-card-head">
+              <span class="doc-index">DOC-02</span>
+              <span class="doc-file">install.md</span>
+            </div>
+            <h3>Installation Guide</h3>
+            <p>CRDs-first server-side apply, Cosign verification, <code>render-install.sh</code> overrides, metrics, and GitOps ownership.</p>
+          </a>
+
+          <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/operations.md">
+            <div class="doc-card-head">
+              <span class="doc-index">DOC-03</span>
+              <span class="doc-file">operations.md</span>
+            </div>
+            <h3>Operations &amp; Runbooks</h3>
+            <p>Credential rotation, HMAC key loss, <code>Purge</code> retries, <code>workerd</code> upgrades, and 5 alert runbooks.</p>
+          </a>
+
+          <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/security.md">
+            <div class="doc-card-head">
+              <span class="doc-index">DOC-04</span>
+              <span class="doc-file">security.md</span>
+            </div>
+            <h3>Security &amp; Trust Model</h3>
+            <p><code>ClusterStore</code> boundaries, RBAC posture, <code>ValidatingAdmissionPolicy</code>, PSS, and supply chain.</p>
+          </a>
+
+          <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/production-readiness.md">
+            <div class="doc-card-head">
+              <span class="doc-index">DOC-05</span>
+              <span class="doc-file">production-readiness.md</span>
+            </div>
+            <h3>Production Readiness</h3>
+            <p>Local sign-off checklist, <code>workerd</code> compatibility matrix, deferred items, and open cloud gates.</p>
+          </a>
+
+          <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/api-reference.md">
+            <div class="doc-card-head">
+              <span class="doc-index">DOC-06</span>
+              <span class="doc-file">api-reference.md</span>
+            </div>
+            <h3>API Reference (<code>v1alpha1</code>)</h3>
+            <p>Complete CRD field contract, CEL validation rules, status conditions, and reason vocabulary.</p>
+          </a>
+
+          <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/architecture.md">
+            <div class="doc-card-head">
+              <span class="doc-index">DOC-07</span>
+              <span class="doc-file">architecture.md</span>
+            </div>
+            <h3>System Architecture</h3>
+            <p>Top-down design over <code>workerd</code> clusters, OCI staging, graceful DO handoff, and trust boundaries.</p>
+          </a>
+
+          <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/roadmap.md">
+            <div class="doc-card-head">
+              <span class="doc-index">DOC-08</span>
+              <span class="doc-file">roadmap.md</span>
+            </div>
+            <h3>Roadmap (<code>v0.2.0 &rarr; v1.0.0</code>)</h3>
+            <p>Post-<code>v0.1.0</code> Blocks 10&ndash;14 covering day-2 reliability, scale, channels, ImageVolume, and <code>v1beta1</code>.</p>
+          </a>
+
+          <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/design-system.md">
+            <div class="doc-card-head">
+              <span class="doc-index">DOC-09</span>
+              <span class="doc-file">design-system.md</span>
+            </div>
+            <h3><code>SPEC-KMD</code> Design System</h3>
+            <p>WCAG 2.1 AA tokens, 4-domain encoding, emblem geometry, and static+step diagram contract.</p>
+          </a>
+
+          <a class="doc-card doc-card--wide" href="https://github.com/av-elier/kworkerd/blob/main/docs/audit-completeness.md">
+            <div class="doc-card-head">
+              <span class="doc-index">DOC-10</span>
+              <span class="doc-file">audit-completeness.md</span>
+            </div>
+            <h3>Post-<code>v0.1.0</code> Completeness &amp; Architecture Audit</h3>
+            <p>Baseline <code>7f1f0a6</code> engineering audit cataloging the P0/P1/P2 gaps driving <code>docs/roadmap.md</code>.</p>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <p class="footer-colophon">kworkerd &middot; SPEC-KMD &middot; Zero CDN &middot; Strict CSP &middot; Printable A4</p>
+      <div class="footer-links">
+        <a href="https://github.com/av-elier/kworkerd">Repository</a>
+        <a href="#diagrams">Diagrams Atlas</a>
+        <a href="https://github.com/av-elier/kworkerd/blob/main/docs/architecture.md">Architecture</a>
+        <a href="https://github.com/av-elier/kworkerd/blob/main/docs/roadmap.md">Roadmap</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

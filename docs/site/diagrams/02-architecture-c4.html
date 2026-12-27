@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>FIG. 02 · C4 System Architecture &amp; Control/Data Plane Separation — kworkerd</title>
+  <link rel="icon" type="image/svg+xml" href="../icon.svg">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../diagram.css">
+  <script src="../diagram.js" defer></script>
+</head>
+<body class="plate-page">
+  <a class="skip-link" href="#plate-02">Skip to diagram</a>
+
+  <header class="plate-topbar">
+    <div class="plate-topbar-inner">
+      <a class="plate-brand" href="../index.html#diagrams">
+        <img class="plate-brand-icon" src="../icon.svg" width="26" height="26" alt="">
+        <span>kworkerd</span>
+        <span class="plate-brand-back">&larr; Atlas</span>
+      </a>
+      <nav class="plate-nav" aria-label="Diagram plates">
+        <span class="plate-nav-label">Plates</span>
+        <a class="plate-nav-link" href="./01-business-value-flow.html">01</a>
+        <a class="plate-nav-link" href="./02-architecture-c4.html" aria-current="page">02</a>
+        <a class="plate-nav-link" href="./03-pod-staging-anatomy.html">03</a>
+        <a class="plate-nav-link" href="./04-secrets-refcache.html">04</a>
+        <a class="plate-nav-link" href="./05-do-handoff-rollout.html">05</a>
+        <a class="plate-nav-link" href="./06-security-cas-purge.html">06</a>
+      </nav>
+      <div class="plate-actions">
+        <button type="button" id="theme-toggle" class="plate-theme-btn" aria-pressed="false">[DARK]</button>
+      </div>
+    </div>
+    <div class="plate-spectral-rule" aria-hidden="true"></div>
+  </header>
+
+  <main class="plate-main">
+    <div class="plate-lead">
+      <p class="plate-lead-text">
+        C4 system context and container boundary: how <code>App CI</code>, <code>OCI Registry</code>, <code>GitOps</code>, <code>kworkerd-controller</code>, <code>workerd</code> cluster pods, <code>Gateway API</code>, and <code>Object Storage CAS</code> stay decoupled without tenant execution in the control plane.
+      </p>
+      <p class="plate-kbd-hint">Keys: <kbd>&larr;</kbd> <kbd>&rarr;</kbd> step &middot; <kbd>Space</kbd> play &middot; <kbd>0</kbd>&ndash;<kbd>6</kbd> jump</p>
+    </div>
+
+    <section class="diag-plate" id="plate-02" data-diagram="02-architecture-c4" data-step="0" data-steps="6" tabindex="0" aria-labelledby="plate-02-title">
+      <header class="diag-head">
+        <div class="diag-meta">
+          <span class="diag-fig">FIG. 02</span>
+          <span class="diag-cat">[ARCHITECTURE]</span>
+          <h2 class="diag-title" id="plate-02-title">C4 System Architecture &amp; Control/Data Plane Separation</h2>
+        </div>
+        <div class="diag-domains" aria-label="Semantic domains">
+          <span class="dom-chip dom-chip--app">APP/JS</span>
+          <span class="dom-chip dom-chip--k8s">K8S CTRL</span>
+          <span class="dom-chip dom-chip--store">CAS STORE</span>
+          <span class="dom-chip dom-chip--sec">SEC/ISO</span>
+        </div>
+      </header>
+
+      <div class="diag-viewport">
+        <svg class="diag-svg" viewBox="0 0 1040 540" role="img" aria-describedby="plate-02-desc">
+          <title>kworkerd C4 System Architecture and Control/Data Plane Separation</title>
+          <desc id="plate-02-desc">Orthogonal C4 architecture diagram showing four semantic domains: App CI pushing FROM scratch OCI bundles and pinning digests in GitOps; kworkerd-controller reconciling ClusterStore and Worker CRs with four red refusal stamps (no OCI pull, no esbuild, no tenant code, no secret values in cache); Worker pods staging bundles into RAM tmpfs /app for cloudflare/workerd (:8787 HTTP, :7000 HMAC RPC behind NetworkPolicy and PDB); Gateway API routing through Service :80 to :8787; Object Storage CAS at {bucket}/{ns}/{name}/v1/; and central --workerd-image patching.</desc>
+
+          <defs>
+            <pattern id="p2-pat-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+              <path class="d-grid-line" d="M 24 0 H 0 V 24"/>
+            </pattern>
+            <pattern id="p2-pat-tmpfs" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line class="d-pat-tmpfs" x1="0" y1="0" x2="0" y2="7"/>
+            </pattern>
+            <pattern id="p2-pat-sec" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+              <line class="d-pat-sec" x1="0" y1="0" x2="0" y2="10"/>
+            </pattern>
+            <pattern id="p2-pat-store" width="10" height="10" patternUnits="userSpaceOnUse">
+              <path class="d-pat-store" d="M 0 0 L 10 10 M 10 0 L 0 10"/>
+            </pattern>
+            <pattern id="p2-pat-sandbox" width="12" height="12" patternUnits="userSpaceOnUse">
+              <path class="d-pat-sandbox" d="M 4 6 H 8 M 6 4 V 8"/>
+            </pattern>
+            <marker id="p2-arrow-app" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-app" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p2-arrow-k8s" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-k8s" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p2-arrow-store" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <polygon class="d-m-store" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p2-arrow-sec" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-sec" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p2-arrow-ink" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-ink" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p2-pin" viewBox="0 0 6 6" refX="3" refY="3" markerWidth="5" markerHeight="5">
+              <rect class="d-m-ink" x="1" y="1" width="4" height="4"/>
+            </marker>
+            <marker id="p2-tick" viewBox="0 0 8 8" refX="4" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <line class="d-m-tick" x1="1" y1="7" x2="7" y2="1"/>
+            </marker>
+          </defs>
+
+          <!-- Canvas & Grid -->
+          <rect class="d-canvas" x="0" y="0" width="1040" height="540"/>
+          <rect x="0" y="0" width="1040" height="540" fill="url(#p2-pat-grid)"/>
+
+          <!-- Corner Registration Marks -->
+          <g class="d-regmarks" aria-hidden="true">
+            <path class="d-regmark" d="M 8 14 H 20 M 14 8 V 20"/>
+            <path class="d-regmark" d="M 1020 14 H 1032 M 1026 8 V 20"/>
+            <path class="d-regmark" d="M 8 526 H 20 M 14 520 V 532"/>
+            <path class="d-regmark" d="M 1020 526 H 1032 M 1026 520 V 532"/>
+          </g>
+
+          <!-- ============================================================
+               TOP EXTERNAL ROW: App CI, Platform Operator, OCI Registry
+               ============================================================ -->
+          <!-- App CI -->
+          <g class="d-node d-node--app d-node--artifact" data-steps="1">
+            <polygon class="d-box" points="24,36 216,36 228,48 228,132 24,132"/>
+            <rect class="d-accent-bar" x="24" y="36" width="192" height="3"/>
+            <text class="d-title d-title--app" x="36" y="57">App CI Pipeline</text>
+            <text class="d-mono d-mono--sm" x="36" y="75">esbuild -&gt; FROM scratch</text>
+            <text class="d-mono d-mono--sm" x="36" y="92">"no_bundle": true · @sha256:</text>
+            <g class="d-status-ok">
+              <rect class="d-status-box" x="36" y="103" width="178" height="19"/>
+              <rect class="d-status-dot" x="42" y="110" width="5" height="5"/>
+              <text class="d-status-text" x="52" y="116">ZERO BUCKET CREDS IN CI</text>
+            </g>
+          </g>
+
+          <!-- Central Runtime Patch (Step 6) -->
+          <g class="d-node d-node--k8s" data-steps="6">
+            <rect class="d-box" x="280" y="36" width="302" height="76"/>
+            <rect class="d-accent-bar" x="280" y="36" width="302" height="3"/>
+            <text class="d-title d-title--sm d-title--k8s" x="292" y="57">Platform Operator · Central Patch</text>
+            <text class="d-mono d-mono--sm" x="292" y="75">--workerd-image cloudflare/workerd@sha256:</text>
+            <text class="d-sub d-sub--sm" x="292" y="96">1 digest bump rolls all healthy fleets (0 app PRs)</text>
+          </g>
+
+          <!-- OCI Registry -->
+          <g class="d-node d-node--app d-node--artifact" data-steps="1 4">
+            <polygon class="d-box" points="636,36 1004,36 1016,48 1016,112 636,112"/>
+            <rect class="d-accent-bar" x="636" y="36" width="368" height="3"/>
+            <text class="d-title d-title--app" x="648" y="57">OCI Registry (GHCR / ECR / GAR)</text>
+            <text class="d-mono d-mono--sm" x="648" y="76">Immutable FROM scratch OCI or ORAS @sha256:&lt;64-hex&gt;</text>
+            <text class="d-mono d-mono--sm" x="648" y="96">wrangler.json + pre-bundled main.js + Wasm + assets/</text>
+          </g>
+
+          <!-- ============================================================
+               LEFT EXTERNAL COLUMN: GitOps & Gateway API
+               ============================================================ -->
+          <!-- GitOps Repo -->
+          <g class="d-node d-node--k8s" data-steps="2">
+            <rect class="d-box" x="24" y="176" width="204" height="92"/>
+            <rect class="d-accent-bar" x="24" y="176" width="204" height="3"/>
+            <text class="d-title d-title--k8s" x="36" y="198">GitOps Repo</text>
+            <text class="d-sub d-sub--sm" x="36" y="216">Flux / Argo CD</text>
+            <text class="d-mono d-mono--sm" x="36" y="235">ClusterStore + Worker CRs</text>
+            <text class="d-mono d-mono--sm" x="36" y="253">oci.reference: @sha256:...</text>
+          </g>
+
+          <!-- Gateway API / Ingress -->
+          <g class="d-node d-node--app" data-steps="5">
+            <rect class="d-box" x="24" y="418" width="204" height="96"/>
+            <rect class="d-accent-bar" x="24" y="418" width="204" height="3"/>
+            <text class="d-title d-title--app" x="36" y="440">Gateway API / Ingress</text>
+            <text class="d-sub d-sub--sm" x="36" y="458">TLS Termination &amp; Host</text>
+            <text class="d-mono d-mono--sm" x="36" y="476">HTTPRoute -&gt; Service :80</text>
+            <g class="d-port d-port--app">
+              <rect class="d-port-box" x="36" y="486" width="156" height="18"/>
+              <text class="d-port-text" x="114" y="498" text-anchor="middle">TLS :443 -&gt; HTTP :80</text>
+            </g>
+          </g>
+
+          <!-- ============================================================
+               KUBERNETES CLUSTER BOUNDARY (Control Plane vs Data Plane)
+               ============================================================ -->
+          <g class="d-zone d-zone--k8s" data-persist="always">
+            <rect class="d-zone-rect" x="264" y="144" width="752" height="242"/>
+            <rect class="d-zone-tab" x="264" y="144" width="336" height="20"/>
+            <text class="d-zone-label d-zone-label--k8s" x="272" y="157">KUBERNETES CLUSTER · CONTROL / DATA PLANE</text>
+          </g>
+
+          <!-- kworkerd-controller (Control Plane) -->
+          <g class="d-node d-node--k8s" data-steps="2 3 6">
+            <rect class="d-box" x="280" y="176" width="302" height="196"/>
+            <rect class="d-accent-bar" x="280" y="176" width="302" height="3"/>
+            <rect class="d-header-bg" x="281" y="179" width="300" height="25"/>
+            <text class="d-title d-title--sm d-title--k8s" x="292" y="196">kworkerd-controller</text>
+            <text class="d-mono d-mono--sm" x="572" y="196" text-anchor="end">replicas: 1 · Recreate</text>
+            <text class="d-sub d-sub--sm" x="292" y="218">Reconciles ClusterStore + Worker CRDs</text>
+            <text class="d-mono d-mono--sm" x="292" y="234">Value-stripping RefCache + kworkerd-hmac-key</text>
+
+            <!-- 4 Explicit Red Refusal Stamps -->
+            <g class="d-deny">
+              <rect class="d-deny-box" x="292" y="245" width="136" height="22"/>
+              <text class="d-deny-text" x="360" y="259" text-anchor="middle">[&#x2715; NO OCI PULL]</text>
+            </g>
+            <g class="d-deny">
+              <rect class="d-deny-box" x="434" y="245" width="136" height="22"/>
+              <text class="d-deny-text" x="502" y="259" text-anchor="middle">[&#x2715; NO ESBUILD]</text>
+            </g>
+            <g class="d-deny">
+              <rect class="d-deny-box" x="292" y="273" width="114" height="22"/>
+              <text class="d-deny-text" x="349" y="287" text-anchor="middle">[&#x2715; NO TENANT CODE]</text>
+            </g>
+            <g class="d-deny">
+              <rect class="d-deny-box" x="412" y="273" width="162" height="22"/>
+              <text class="d-deny-text" x="493" y="287" text-anchor="middle">[&#x2715; NO SECRET VALUES IN CACHE]</text>
+            </g>
+
+            <line class="d-divider" x1="292" y1="305" x2="570" y2="305"/>
+            <text class="d-zone-label d-zone-label--k8s" x="292" y="321">MANAGED OUTPUTS (OWNERREF + PSS):</text>
+            <text class="d-mono d-mono--sm" x="292" y="339">Deployment · Service :80 · NetPol :7000</text>
+            <text class="d-mono d-mono--sm" x="292" y="356">PDB (maxUnavail: 1) · 32B ClusterKey</text>
+          </g>
+
+          <!-- Worker Pod Fleet (Data Plane) -->
+          <g class="d-zone d-zone--pod" data-steps="3 4 5 6">
+            <rect class="d-zone--sec-inner" x="631" y="171" width="374" height="206"/>
+            <rect class="d-zone-rect" x="636" y="176" width="364" height="196"/>
+            <rect class="d-zone-tab" x="636" y="176" width="364" height="22"/>
+            <text class="d-zone-label d-zone-label--inv" x="646" y="191">WORKER POD FLEET (HA=2) · NetPol :7000 · PDB</text>
+
+            <!-- initContainer: stage -->
+            <g class="d-node d-node--sec" data-steps="4">
+              <rect class="d-box" x="648" y="208" width="156" height="76"/>
+              <rect class="d-accent-bar" x="648" y="208" width="156" height="3"/>
+              <text class="d-title d-title--sm d-title--sec" x="658" y="227">initContainer: stage</text>
+              <text class="d-mono d-mono--sm" x="658" y="244">Pulls @sha256: OCI</text>
+              <text class="d-mono d-mono--sm" x="658" y="260">Verify -&gt; /app tmpfs</text>
+              <text class="d-mono d-mono--sm" x="658" y="275">UID 65532 · 0 K8s API</text>
+            </g>
+
+            <!-- RAM tmpfs /app -->
+            <g class="d-node d-node--sec" data-steps="4 5">
+              <rect x="822" y="208" width="166" height="76" fill="url(#p2-pat-tmpfs)"/>
+              <rect class="d-box" x="822" y="208" width="166" height="76"/>
+              <rect class="d-accent-bar" x="822" y="208" width="166" height="3"/>
+              <text class="d-title d-title--sm d-title--sec" x="832" y="227">emptyDir: Memory</text>
+              <text class="d-mono d-mono--sm" x="832" y="244">/app (mounted RO)</text>
+              <text class="d-mono d-mono--sm" x="832" y="260">wrangler.json + JS</text>
+              <text class="d-mono d-mono--sm" x="832" y="275">0 B Secrets on Disk</text>
+            </g>
+
+            <!-- cloudflare/workerd -->
+            <g class="d-node d-node--app" data-steps="5 6">
+              <rect class="d-box" x="648" y="298" width="340" height="64"/>
+              <rect class="d-accent-bar" x="648" y="298" width="340" height="3"/>
+              <text class="d-title d-title--sm d-title--app" x="658" y="317">cloudflare/workerd (distroless, RO rootfs)</text>
+              <text class="d-mono d-mono--sm" x="658" y="333">--experimental --cluster-addr=$(POD_IP):7000</text>
+              <g class="d-port d-port--app">
+                <rect class="d-port-box" x="658" y="341" width="114" height="16"/>
+                <text class="d-port-text" x="715" y="352" text-anchor="middle">HTTP :8787</text>
+              </g>
+              <g class="d-port d-port--sec">
+                <rect class="d-port-box" x="784" y="341" width="192" height="16"/>
+                <text class="d-port-text" x="880" y="352" text-anchor="middle">RPC :7000 (HMAC ClusterKey)</text>
+              </g>
+            </g>
+          </g>
+
+          <!-- ============================================================
+               BOTTOM ROW: ClusterIP Service & Object Storage CAS Foundation
+               ============================================================ -->
+          <!-- Service: <name> -->
+          <g class="d-node d-node--k8s" data-steps="3 5">
+            <rect class="d-box" x="280" y="418" width="234" height="96"/>
+            <rect class="d-accent-bar" x="280" y="418" width="234" height="3"/>
+            <text class="d-title d-title--sm d-title--k8s" x="292" y="439">Service: &lt;name&gt; (ClusterIP)</text>
+            <text class="d-mono d-mono--sm" x="292" y="458">Port :80 -&gt; targetPort :8787</text>
+            <text class="d-mono d-mono--sm" x="292" y="476">Readiness: GET :7000/ready</text>
+            <text class="d-mono d-mono--sm" x="292" y="494">Liveness: TCP :8787</text>
+          </g>
+
+          <!-- Object Storage CAS Foundation -->
+          <g class="d-node d-node--store" data-steps="5">
+            <rect x="554" y="418" width="462" height="100" fill="url(#p2-pat-store)"/>
+            <rect class="d-box" x="554" y="418" width="462" height="100"/>
+            <rect class="d-accent-bar" x="554" y="514" width="462" height="4"/>
+            <text class="d-title d-title--store" x="566" y="439">Object Storage CAS (S3 / R2 / Tigris / native gs://)</text>
+            <text class="d-mono d-mono--sm d-mono--store" x="566" y="459">Prefix Jail: {bucket}/{namespace}/{name}/ &#x00B7; data under v1/</text>
+            <text class="d-sub d-sub--sm" x="566" y="478">Cluster Leases &#x00B7; DO Logs &amp; Snapshots &#x00B7; KV (&gt;64 KiB) &#x00B7; D1 &#x00B7; R2</text>
+            <text class="d-mono d-mono--sm" x="566" y="497">Conditional Writes: If-None-Match / If-Match / GCS Generations</text>
+          </g>
+
+          <!-- ============================================================
+               ORTHOGONAL MANHATTAN EDGES (Zero Crossings, Flow Direction)
+               ============================================================ -->
+          <!-- 1. App CI -> OCI Registry (Top channel y=16) -->
+          <g class="d-edge-group" data-steps="1">
+            <path class="d-edge d-edge--data d-edge--app" d="M 126 36 V 16 H 826 V 36" marker-end="url(#p2-arrow-app)"/>
+            <path class="d-pulse" d="M 126 36 V 16 H 826 V 36"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--app" x="358" y="8" width="194" height="16"/>
+            <text class="d-edge-label" x="455" y="19" text-anchor="middle">push FROM scratch @sha256:</text>
+          </g>
+
+          <!-- 2. App CI -> GitOps Repo -->
+          <g class="d-edge-group" data-steps="1 2">
+            <path class="d-edge d-edge--ctrl d-edge--k8s" d="M 126 132 V 176" marker-end="url(#p2-arrow-k8s)"/>
+            <path class="d-pulse" d="M 126 132 V 176"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--k8s" x="80" y="146" width="92" height="15"/>
+            <text class="d-edge-label" x="126" y="157" text-anchor="middle">pin digest</text>
+          </g>
+
+          <!-- 3. GitOps Repo -> kworkerd-controller -->
+          <g class="d-edge-group" data-steps="2">
+            <path class="d-edge d-edge--ctrl d-edge--k8s" d="M 228 222 H 280" marker-end="url(#p2-arrow-k8s)"/>
+            <path class="d-pulse" d="M 228 222 H 280"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--k8s" x="234" y="201" width="38" height="15"/>
+            <text class="d-edge-label" x="253" y="212" text-anchor="middle">CRs</text>
+          </g>
+
+          <!-- 4. Platform Operator -> kworkerd-controller (Step 6) -->
+          <g class="d-edge-group" data-steps="6">
+            <path class="d-edge d-edge--data d-edge--k8s" d="M 431 112 V 176" marker-end="url(#p2-arrow-k8s)"/>
+            <path class="d-pulse" d="M 431 112 V 176"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--k8s" x="366" y="121" width="130" height="16"/>
+            <text class="d-edge-label" x="431" y="132" text-anchor="middle">bump --workerd-image</text>
+          </g>
+
+          <!-- 5. Controller -> Worker Pod Fleet (Step 3 & 6) -->
+          <g class="d-edge-group" data-steps="3 6">
+            <path class="d-edge d-edge--data d-edge--k8s" d="M 582 268 H 636" marker-end="url(#p2-arrow-k8s)"/>
+            <path class="d-pulse" d="M 582 268 H 636"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--k8s" x="585" y="246" width="46" height="15"/>
+            <text class="d-edge-label" x="608" y="257" text-anchor="middle">sync</text>
+          </g>
+
+          <!-- 6. OCI Registry -> initContainer: stage (Step 4, bypasses controller!) -->
+          <g class="d-edge-group" data-steps="4">
+            <path class="d-edge d-edge--data d-edge--app" d="M 726 112 V 208" marker-end="url(#p2-arrow-app)"/>
+            <path class="d-pulse" d="M 726 112 V 208"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--app" x="646" y="121" width="160" height="16"/>
+            <text class="d-edge-label" x="726" y="132" text-anchor="middle">pull @sha256: inside pod</text>
+          </g>
+
+          <!-- 7. stage -> tmpfs /app -> workerd (Step 4) -->
+          <g class="d-edge-group" data-steps="4">
+            <path class="d-edge d-edge--data d-edge--sec" d="M 804 246 H 822" marker-end="url(#p2-arrow-sec)"/>
+            <path class="d-pulse" d="M 804 246 H 822"/>
+            <path class="d-edge d-edge--data d-edge--sec" d="M 905 284 V 298" marker-end="url(#p2-arrow-sec)"/>
+            <path class="d-pulse" d="M 905 284 V 298"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--sec" x="914" y="284" width="26" height="13"/>
+            <text class="d-edge-label" x="927" y="294" text-anchor="middle">RO</text>
+          </g>
+
+          <!-- 8. Gateway -> Service -> workerd :8787 (Step 5) -->
+          <g class="d-edge-group" data-steps="5">
+            <path class="d-edge d-edge--data d-edge--app" d="M 228 464 H 280" marker-end="url(#p2-arrow-app)"/>
+            <path class="d-pulse" d="M 228 464 H 280"/>
+            <path class="d-edge d-edge--data d-edge--app" d="M 446 418 V 398 H 715 V 362" marker-end="url(#p2-arrow-app)"/>
+            <path class="d-pulse" d="M 446 418 V 398 H 715 V 362"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--app" x="514" y="390" width="126" height="16"/>
+            <text class="d-edge-label" x="577" y="401" text-anchor="middle">HTTP :80 -&gt; :8787</text>
+          </g>
+
+          <!-- 9. workerd <-> Object Storage CAS (Step 5) -->
+          <g class="d-edge-group" data-steps="5">
+            <path class="d-edge d-edge--data d-edge--store" d="M 880 364 V 416" marker-start="url(#p2-arrow-store)" marker-end="url(#p2-arrow-store)"/>
+            <path class="d-pulse" d="M 880 364 V 416"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--store" x="808" y="388" width="144" height="16"/>
+            <text class="d-edge-label" x="880" y="399" text-anchor="middle">CAS leases &amp; DO v1/</text>
+          </g>
+        </svg>
+      </div>
+
+      <div class="diag-inspector" role="status" aria-live="polite">
+        <span class="diag-inspector-step" data-role="step-badge">STEP 00/06 · OVERVIEW</span>
+        <span class="diag-inspector-text" data-role="step-text">Complete C4 topology of kworkerd: four separated domains (App/JS, K8s Control Plane, CAS Object Storage, Security Perimeter) with zero tenant execution in the controller.</span>
+      </div>
+
+      <div class="diag-controls" role="toolbar" aria-label="Diagram step controls">
+        <div class="diag-transport">
+          <button type="button" class="d-btn d-btn--play" data-action="play" aria-pressed="false">Play</button>
+          <button type="button" class="d-btn" data-action="prev" aria-label="Previous step">&larr; Prev</button>
+          <button type="button" class="d-btn" data-action="next" aria-label="Next step">Next &rarr;</button>
+          <button type="button" class="d-btn" data-action="reset" aria-label="Show full overview">Reset (0)</button>
+        </div>
+        <div class="diag-scrubber-wrap">
+          <label class="sr-only" for="scrub-02">Diagram timeline step</label>
+          <input id="scrub-02" class="diag-scrubber" type="range" min="0" max="6" step="1" value="0" data-role="scrubber">
+        </div>
+        <div class="diag-pills" role="tablist" aria-label="Jump to step">
+          <button type="button" class="d-pill is-current" role="tab" aria-selected="true" data-goto="0">00 All</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="1">01 CI&rarr;OCI</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="2">02 GitOps CR</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="3">03 Reconcile</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="4">04 Pod Stage</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="5">05 HTTP &amp; CAS</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="6">06 Central Patch</button>
+        </div>
+      </div>
+
+      <ol class="diag-captions">
+        <li data-caption-step="0" data-label="OVERVIEW">Complete C4 topology of kworkerd: four separated domains (App/JS, K8s Control Plane, CAS Object Storage, Security Perimeter) with zero tenant execution in the controller.</li>
+        <li data-caption-step="1" data-label="CI -&gt; OCI">App CI runs esbuild once ("no_bundle": true), pushes an immutable FROM scratch OCI bundle pinned by @sha256: to GHCR/ECR/GAR, and never holds object-storage credentials.</li>
+        <li data-caption-step="2" data-label="GITOPS CR">Flux or Argo CD applies ClusterStore and Worker CRs containing the pinned @sha256: reference to the Kubernetes API server watched by kworkerd-controller.</li>
+        <li data-caption-step="3" data-label="RECONCILE">kworkerd-controller enforces four hard refusals (no OCI pull, no esbuild, no tenant code, no Secret values in RefCache) while reconciling Deployment, ClusterIP Service :80, NetworkPolicy :7000, PDB, and 32-byte ClusterKey.</li>
+        <li data-caption-step="4" data-label="POD STAGE">Inside each Worker pod, the unprivileged stage initContainer pulls the @sha256: bundle directly from the OCI registry, verifies digests, and writes canonical wrangler.json plus JS into RAM-backed emptyDir: Memory (/app), mounted RO in workerd.</li>
+        <li data-caption-step="5" data-label="HTTP &amp; CAS">Gateway API / Ingress terminates TLS and routes HTTPRoute -&gt; Service :80 -&gt; workerd :8787 while fleet pods coordinate over HMAC-authenticated :7000 and persist CAS leases and Durable Object state under {bucket}/{ns}/{name}/v1/.</li>
+        <li data-caption-step="6" data-label="CENTRAL PATCH">Updating one digest-pinned --workerd-image flag on kworkerd-controller recomputes sourceDigest and rolls all eligible Worker fleets centrally with maxSurge: 1, maxUnavailable: 0 and zero application repo changes.</li>
+      </ol>
+    </section>
+
+    <footer class="plate-footer">
+      <span>SPEC-KMD &middot; FIG. 02 &middot; Ground truth: docs/architecture.md &amp; docs/business-value.md</span>
+      <div class="plate-footer-links">
+        <a href="./01-business-value-flow.html">&larr; Prev: FIG. 01 Business Value</a>
+        <a href="../index.html#diagrams">Atlas</a>
+        <a href="./03-pod-staging-anatomy.html">Next: FIG. 03 Pod Staging Anatomy &rarr;</a>
+      </div>
+    </footer>
+  </main>
+</body>
+</html>

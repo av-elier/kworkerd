@@ -1,0 +1,1416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>kworkerd — Current State (Block 3)</title>
+<style>
+  :root {
+    --background: #f8fafc;
+    --foreground: #0f172a;
+    --card: #ffffff;
+    --card-foreground: #0f172a;
+    --secondary: #f1f5f9;
+    --muted: #e2e8f0;
+    --muted-foreground: #475569;
+    --border: #cbd5e1;
+    --ring: #2563eb;
+    --primary: #1d4ed8;
+    --primary-foreground: #ffffff;
+    --accent: #e2e8f0;
+    --accent-surface: #e2e8f0;
+    --code-background: #f1f5f9;
+    --success: #16a34a;
+    --info: #2563eb;
+    --warning: #d97706;
+    --destructive: #dc2626;
+    --radius: 10px;
+    --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --background: #0b0f17;
+      --foreground: #e5e7eb;
+      --card: #111827;
+      --card-foreground: #e5e7eb;
+      --secondary: #182132;
+      --muted: #1f2937;
+      --muted-foreground: #9ca3af;
+      --border: #2b3648;
+      --ring: #3b82f6;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --accent: #1f2937;
+      --accent-surface: #1f2937;
+      --code-background: #0d131f;
+      --success: #22c55e;
+      --info: #38bdf8;
+      --warning: #f59e0b;
+      --destructive: #ef4444;
+    }
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--background);
+    font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+    color: var(--foreground);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .root {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+    max-width: 820px;
+    margin: 20px auto;
+    padding: 0 16px;
+  }
+
+  .card {
+    background: var(--card);
+    color: var(--card-foreground, var(--foreground));
+    border: 1px solid var(--border);
+    border-radius: var(--radius, 10px);
+    padding: 16px;
+  }
+
+  /* Section 1: KPIs & Roadmap */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  @media (max-width: 560px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .kpi {
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius, 10px) - 2px);
+    padding: 10px 11px;
+  }
+  .kpi-label {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    margin-bottom: 3px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .kpi-val {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    font-family: var(--font-mono, monospace);
+  }
+  .kpi-sub {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    margin-top: 2px;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .dot-ok { background: var(--success); box-shadow: 0 0 6px color-mix(in srgb, var(--success) 70%, transparent); }
+  .dot-info { background: var(--info); box-shadow: 0 0 6px color-mix(in srgb, var(--info) 70%, transparent); }
+  .dot-warn { background: var(--warning); }
+  .dot-err { background: var(--destructive); }
+
+  .roadmap-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 8px;
+    flex-wrap: wrap;
+  }
+  .section-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--foreground);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .section-hint {
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+
+  .blocks-track {
+    display: grid;
+    grid-template-columns: repeat(9, minmax(0, 1fr));
+    gap: 5px;
+  }
+  @media (max-width: 560px) {
+    .blocks-track { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  .blk {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--secondary);
+    color: var(--muted-foreground);
+    border-radius: 7px;
+    padding: 7px 4px 6px;
+    cursor: pointer;
+    text-align: center;
+    transition: transform 0.15s ease, border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+    font-family: inherit;
+    position: relative;
+  }
+  .blk:hover { transform: translateY(-1px); border-color: var(--ring); }
+  .blk.done {
+    background: color-mix(in srgb, var(--success) 13%, var(--secondary));
+    border-color: color-mix(in srgb, var(--success) 45%, var(--border));
+    color: var(--foreground);
+  }
+  .blk.next {
+    background: color-mix(in srgb, var(--info) 12%, var(--secondary));
+    border-color: color-mix(in srgb, var(--info) 55%, var(--border));
+    border-style: dashed;
+    color: var(--foreground);
+    animation: nextPulse 2.4s ease-in-out infinite;
+  }
+  .blk.selected {
+    box-shadow: 0 0 0 2px var(--ring);
+    border-color: var(--ring);
+  }
+  @keyframes nextPulse {
+    0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--info) 35%, transparent); }
+    50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 12%, transparent); }
+  }
+  .blk-num {
+    font-family: var(--font-mono, monospace);
+    font-size: 11px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+  }
+  .blk-name {
+    font-size: 10px;
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .blk-detail {
+    margin-top: 9px;
+    padding: 8px 10px;
+    border-radius: 7px;
+    background: var(--code-background);
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+    flex-wrap: wrap;
+  }
+  .blk-detail-badge {
+    font-family: var(--font-mono, monospace);
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .badge-done {
+    background: color-mix(in srgb, var(--success) 18%, transparent);
+    color: var(--success);
+    border: 1px solid color-mix(in srgb, var(--success) 40%, transparent);
+  }
+  .badge-next {
+    background: color-mix(in srgb, var(--info) 18%, transparent);
+    color: var(--info);
+    border: 1px solid color-mix(in srgb, var(--info) 40%, transparent);
+  }
+  .badge-plan {
+    background: var(--secondary);
+    color: var(--muted-foreground);
+    border: 1px solid var(--border);
+  }
+
+  /* Section 2: Interactive Animated Architecture Simulator */
+  .sim-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+  }
+  .scenario-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-bottom: 10px;
+  }
+  .sc-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--secondary);
+    color: var(--muted-foreground);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 5px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .sc-btn:hover { color: var(--foreground); border-color: var(--ring); }
+  .sc-btn.active {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    border-color: var(--primary);
+    font-weight: 600;
+  }
+
+  .ctrl-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .icon-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--secondary);
+    color: var(--foreground);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .icon-btn:hover { border-color: var(--ring); background: var(--accent-surface, var(--accent)); }
+  .icon-btn.playing {
+    border-color: color-mix(in srgb, var(--success) 55%, var(--border));
+    color: var(--success);
+  }
+
+  .svg-stage {
+    width: 100%;
+    background: var(--code-background);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius, 10px) - 2px);
+    overflow: hidden;
+    position: relative;
+  }
+  .svg-stage svg {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  /* SVG semantic styles using theme CSS variables */
+  .zone-bg { fill: var(--card); stroke: var(--border); stroke-width: 1; }
+  .zone-ghost {
+    fill: color-mix(in srgb, var(--muted) 45%, transparent);
+    stroke: var(--muted-foreground);
+    stroke-opacity: 0.45;
+    stroke-width: 1.2;
+    stroke-dasharray: 5 4;
+  }
+  .zone-title {
+    fill: var(--muted-foreground);
+    font-family: var(--font-mono, monospace);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  .node-box {
+    fill: var(--secondary);
+    stroke: var(--border);
+    stroke-width: 1.3;
+    transition: stroke 0.25s ease, fill 0.25s ease, opacity 0.25s ease;
+  }
+  .node-box.state-ok {
+    stroke: var(--success);
+    fill: color-mix(in srgb, var(--success) 11%, var(--secondary));
+  }
+  .node-box.state-info {
+    stroke: var(--info);
+    fill: color-mix(in srgb, var(--info) 12%, var(--secondary));
+  }
+  .node-box.state-warn {
+    stroke: var(--warning);
+    fill: color-mix(in srgb, var(--warning) 13%, var(--secondary));
+  }
+  .node-box.state-err {
+    stroke: var(--destructive);
+    fill: color-mix(in srgb, var(--destructive) 13%, var(--secondary));
+  }
+  .node-box.state-dim {
+    opacity: 0.35;
+    stroke-dasharray: 4 3;
+  }
+  .node-box.pulse-ring {
+    filter: drop-shadow(0 0 6px color-mix(in srgb, var(--info) 45%, transparent));
+  }
+
+  .n-kind {
+    fill: var(--muted-foreground);
+    font-family: var(--font-mono, monospace);
+    font-size: 9px;
+    font-weight: 600;
+  }
+  .n-name {
+    fill: var(--foreground);
+    font-family: var(--font-mono, monospace);
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .n-sub {
+    fill: var(--muted-foreground);
+    font-family: var(--font-mono, monospace);
+    font-size: 9px;
+  }
+  .n-pill-txt {
+    font-family: var(--font-mono, monospace);
+    font-size: 8.8px;
+    font-weight: 700;
+  }
+  .ghost-item {
+    fill: var(--secondary);
+    fill-opacity: 0.65;
+    stroke: var(--muted-foreground);
+    stroke-opacity: 0.35;
+    stroke-dasharray: 3 3;
+    stroke-width: 1;
+  }
+  .ghost-txt {
+    fill: var(--muted-foreground);
+    font-family: var(--font-mono, monospace);
+    font-size: 9.2px;
+    opacity: 0.95;
+  }
+
+  .edge-base {
+    fill: none;
+    stroke: var(--border);
+    stroke-width: 1.4;
+    transition: stroke 0.25s ease, opacity 0.25s ease;
+  }
+  .edge-active {
+    fill: none;
+    stroke-width: 2.2;
+    stroke-dasharray: 6 5;
+    animation: flowDash 0.85s linear infinite;
+  }
+  @keyframes flowDash {
+    from { stroke-dashoffset: 22; }
+    to { stroke-dashoffset: 0; }
+  }
+  .edge-label-bg {
+    fill: var(--card);
+    stroke: var(--border);
+    stroke-width: 0.9;
+  }
+  .edge-label {
+    fill: var(--foreground);
+    font-family: var(--font-mono, monospace);
+    font-size: 8.8px;
+    font-weight: 600;
+  }
+
+  /* Stepper & narration */
+  .narration {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .narr-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .step-dots {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .step-dot {
+    height: 6px;
+    width: 18px;
+    border-radius: 999px;
+    border: none;
+    background: var(--border);
+    cursor: pointer;
+    padding: 0;
+    transition: width 0.2s ease, background 0.2s ease;
+  }
+  .step-dot.active {
+    width: 30px;
+    background: var(--primary);
+  }
+  .step-dot.passed {
+    background: color-mix(in srgb, var(--success) 75%, var(--border));
+  }
+  .timing-pill {
+    font-family: var(--font-mono, monospace);
+    font-size: 10.5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--info) 14%, transparent);
+    color: var(--info);
+    border: 1px solid color-mix(in srgb, var(--info) 35%, transparent);
+  }
+  .narr-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--foreground);
+  }
+  .narr-body {
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+
+  /* Live kubectl output */
+  .term {
+    margin-top: 10px;
+    background: var(--code-background);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-family: var(--font-mono, monospace);
+    font-size: 10.8px;
+    line-height: 1.5;
+    overflow-x: auto;
+  }
+  .term-cmd {
+    color: var(--muted-foreground);
+    margin-bottom: 5px;
+    user-select: all;
+  }
+  .term-row {
+    white-space: pre;
+    color: var(--foreground);
+  }
+  .term-hdr {
+    color: var(--muted-foreground);
+    white-space: pre;
+  }
+  .c-ok { color: var(--success); font-weight: 700; }
+  .c-warn { color: var(--warning); font-weight: 700; }
+  .c-err { color: var(--destructive); font-weight: 700; }
+  .c-info { color: var(--info); font-weight: 700; }
+  .c-dim { color: var(--muted-foreground); }
+
+  /* Section 3: Now vs Next truth table */
+  .compare-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  @media (max-width: 560px) {
+    .compare-grid { grid-template-columns: 1fr; }
+  }
+  .col-box {
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+  }
+  .col-box.col-now {
+    border-top: 3px solid var(--success);
+  }
+  .col-box.col-next {
+    border-top: 3px solid var(--info);
+  }
+  .col-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    margin-bottom: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .check-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .check-list li {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    font-size: 11.8px;
+    font-weight: 400;
+    color: var(--foreground);
+  }
+  .check-list code {
+    font-family: var(--font-mono, monospace);
+    font-size: 10.6px;
+    padding: 0.5px 4px;
+    border-radius: 4px;
+    background: var(--code-background);
+    border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  }
+  .check-list .tag {
+    font-family: var(--font-mono, monospace);
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--code-background);
+    border: 1px solid var(--border);
+    color: var(--muted-foreground);
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+  .ic-ok { color: var(--success); font-weight: 700; flex-shrink: 0; }
+  .ic-no { color: var(--info); font-weight: 700; flex-shrink: 0; }
+</style>
+</head>
+<body>
+<div class="root">
+
+  <!-- SECTION 1: METRICS + ROADMAP -->
+  <div class="card">
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-label"><span class="dot dot-ok"></span>Roadmap progress</div>
+        <div class="kpi-val">3 / 9 blocks</div>
+        <div class="kpi-sub">15 / 37 steps · M1 done</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label"><span class="dot dot-info"></span>Branch block-3</div>
+        <div class="kpi-val">41 commits</div>
+        <div class="kpi-sub">76 Go files (45 tests)</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label"><span class="dot dot-ok"></span>Controllers live</div>
+        <div class="kpi-val">2 / 2 CRDs</div>
+        <div class="kpi-sub">ClusterStore + Worker</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label"><span class="dot dot-warn"></span>workerd pods</div>
+        <div class="kpi-val">0 (Blocks 4–5)</div>
+        <div class="kpi-sub">Workers stay Pending</div>
+      </div>
+    </div>
+
+    <div class="roadmap-head">
+      <div class="section-title">kworkerd block map (click a block)</div>
+      <div class="section-hint">Verified in envtest &amp; on k3d (k3s v1.35.5)</div>
+    </div>
+
+    <div class="blocks-track" id="blocksTrack"></div>
+    <div class="blk-detail" id="blockDetail"></div>
+  </div>
+
+  <!-- SECTION 2: LIVE ANIMATED RECONCILE SIMULATOR -->
+  <div class="card">
+    <div class="sim-header">
+      <div class="section-title">
+        <span class="dot dot-ok"></span>
+        Live controller flow (what actually runs on branch block-3)
+      </div>
+      <div class="ctrl-group">
+        <button class="icon-btn" id="btnPrev" title="Previous step">◀</button>
+        <button class="icon-btn playing" id="btnPlay" title="Pause / Play">⏸ Auto</button>
+        <button class="icon-btn" id="btnNext" title="Next step">▶</button>
+      </div>
+    </div>
+
+    <div class="scenario-bar" id="scenarioBar"></div>
+
+    <div class="svg-stage">
+      <svg id="archSvg" viewBox="0 0 720 364" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Animated architecture of kworkerd controller at Block 3">
+        <defs>
+          <marker id="arr-muted" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+            <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--border)" />
+          </marker>
+          <marker id="arr-ok" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+            <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--success)" />
+          </marker>
+          <marker id="arr-info" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+            <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--info)" />
+          </marker>
+          <marker id="arr-err" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+            <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--destructive)" />
+          </marker>
+          <marker id="arr-warn" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+            <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--warning)" />
+          </marker>
+        </defs>
+
+        <!-- ZONES (generous 78px horizontal channels between columns) -->
+        <!-- Left Top: kworkerd-system -->
+        <rect x="12" y="14" width="176" height="106" rx="8" class="zone-bg" />
+        <text x="22" y="30" class="zone-title">NS: kworkerd-system</text>
+
+        <!-- Left Bottom: Object Storage -->
+        <rect x="12" y="138" width="176" height="118" rx="8" class="zone-bg" />
+        <text x="22" y="154" class="zone-title">BUCKET (S3 / RustFS / GCS)</text>
+
+        <!-- Center: Control Plane -->
+        <rect x="266" y="14" width="188" height="242" rx="8" class="zone-bg" />
+        <text x="276" y="30" class="zone-title">kworkerd-controller + CLUSTER</text>
+
+        <!-- Right: Tenant Namespace -->
+        <rect x="532" y="14" width="176" height="242" rx="8" class="zone-bg" id="tenantZone" />
+        <text x="542" y="30" class="zone-title" id="tenantNsTitle">NS: tenants (enabled=true)</text>
+
+        <!-- Bottom Ghost Zone: Block 4-5 Not Built Yet -->
+        <rect x="12" y="274" width="696" height="78" rx="8" class="zone-ghost" />
+        <text x="24" y="292" class="zone-title">NOT IMPLEMENTED IN BLOCK 3 — COMING IN BLOCKS 4–5 (DATA PLANE)</text>
+
+        <g transform="translate(24, 302)">
+          <rect x="0" y="0" width="160" height="38" rx="6" class="ghost-item" />
+          <text x="10" y="16" class="ghost-txt">Deployment (workerd)</text>
+          <text x="10" y="30" class="ghost-txt">Block 4.1 · :7000 / :8787</text>
+
+          <rect x="171" y="0" width="160" height="38" rx="6" class="ghost-item" />
+          <text x="181" y="16" class="ghost-txt">Service + NetPol + PDB</text>
+          <text x="181" y="30" class="ghost-txt">Block 4.2 · :80 → :8787</text>
+
+          <rect x="342" y="0" width="160" height="38" rx="6" class="ghost-item" />
+          <text x="352" y="16" class="ghost-txt">Secret/*-cluster-key</text>
+          <text x="352" y="30" class="ghost-txt">Block 4.3 · cluster key</text>
+
+          <rect x="513" y="0" width="159" height="38" rx="6" class="ghost-item" />
+          <text x="523" y="16" class="ghost-txt">initContainer (stager)</text>
+          <text x="523" y="30" class="ghost-txt">Block 5 · inline / OCI</text>
+        </g>
+
+        <!-- EDGES (base paths through wide channels) -->
+        <path id="e-creds" d="M 178 72 L 276 72" class="edge-base" marker-end="url(#arr-muted)" />
+        <path id="e-probe" d="M 276 96 C 234 96, 224 202, 178 202" class="edge-base" marker-end="url(#arr-muted)" />
+        <path id="e-mgr-cs" d="M 360 112 L 360 150" class="edge-base" marker-end="url(#arr-muted)" />
+        <path id="e-cs-wk" d="M 444 198 C 488 198, 496 102, 542 102" class="edge-base" marker-end="url(#arr-muted)" />
+        <path id="e-mgr-wk" d="M 444 72 L 542 72" class="edge-base" marker-end="url(#arr-muted)" />
+        <path id="e-proj" d="M 444 96 C 488 96, 494 202, 542 202" class="edge-base" marker-end="url(#arr-muted)" />
+
+        <!-- Dynamic active edges overlay container -->
+        <g id="activeEdges"></g>
+
+        <!-- NODES -->
+        <!-- Node 1: Source Credentials Secret -->
+        <g id="node-creds">
+          <rect x="22" y="40" width="156" height="68" rx="7" class="node-box" id="box-creds" />
+          <text x="32" y="56" class="n-kind">Secret (source)</text>
+          <text x="32" y="72" class="n-name" id="txt-creds-name">kcelld-rustfs</text>
+          <text x="32" y="87" class="n-sub" id="txt-creds-sub">no-value cache (D3)</text>
+          <text x="32" y="100" class="n-sub" id="txt-creds-rv">rv: 101 · valid keys</text>
+        </g>
+
+        <!-- Node 2: Bucket + 6-step probe bar -->
+        <g id="node-bucket">
+          <rect x="22" y="164" width="156" height="80" rx="7" class="node-box" id="box-bucket" />
+          <text x="32" y="180" class="n-kind">s3://kworkerd-state</text>
+          <text x="32" y="196" class="n-name" id="txt-bucket-name">_kworkerd-probe/</text>
+          <text x="32" y="211" class="n-sub" id="txt-bucket-sub">6-step cond-writes</text>
+          <!-- 6 micro probe LEDs -->
+          <g id="probeLeds" transform="translate(32, 222)">
+            <rect x="0" y="0" width="19" height="10" rx="3" fill="var(--border)" />
+            <rect x="23" y="0" width="19" height="10" rx="3" fill="var(--border)" />
+            <rect x="46" y="0" width="19" height="10" rx="3" fill="var(--border)" />
+            <rect x="69" y="0" width="19" height="10" rx="3" fill="var(--border)" />
+            <rect x="92" y="0" width="19" height="10" rx="3" fill="var(--border)" />
+            <rect x="115" y="0" width="19" height="10" rx="3" fill="var(--border)" />
+          </g>
+        </g>
+
+        <!-- Node 3: kworkerd-manager -->
+        <g id="node-mgr">
+          <rect x="276" y="40" width="168" height="72" rx="7" class="node-box state-info" id="box-mgr" />
+          <text x="286" y="56" class="n-kind">Deployment · Leader Lease</text>
+          <text x="286" y="72" class="n-name">kworkerd-manager</text>
+          <text x="286" y="87" class="n-sub" id="txt-mgr-1">HMAC key (32B) · SSA</text>
+          <text x="286" y="101" class="n-sub" id="txt-mgr-2">RBAC: no wildcards</text>
+        </g>
+
+        <!-- Node 4: ClusterStore -->
+        <g id="node-cs">
+          <rect x="276" y="150" width="168" height="94" rx="7" class="node-box" id="box-cs" />
+          <text x="286" y="166" class="n-kind">ClusterStore</text>
+          <text x="286" y="183" class="n-name" id="txt-cs-name">rustfs</text>
+          <!-- Phase pill cleanly aligned right -->
+          <rect x="372" y="154" width="64" height="18" rx="9" id="pill-cs-bg" fill="var(--code-background)" />
+          <text x="404" y="166" text-anchor="middle" class="n-pill-txt" id="pill-cs-txt">Pending</text>
+          <text x="286" y="200" class="n-sub" id="txt-cs-cond">BucketReachable: —</text>
+          <text x="286" y="214" class="n-sub" id="txt-cs-wc">workerCount: 0</text>
+          <text x="286" y="231" class="n-sub" id="txt-cs-fin">finalizer: —</text>
+        </g>
+
+        <!-- Node 5: Worker -->
+        <g id="node-wk">
+          <rect x="542" y="40" width="156" height="96" rx="7" class="node-box" id="box-wk" />
+          <text x="552" y="56" class="n-kind">Worker</text>
+          <text x="552" y="73" class="n-name" id="txt-wk-name">wa</text>
+          <rect x="626" y="44" width="64" height="18" rx="9" id="pill-wk-bg" fill="var(--code-background)" />
+          <text x="658" y="56" text-anchor="middle" class="n-pill-txt" id="pill-wk-txt">Pending</text>
+          <text x="552" y="90" class="n-sub" id="txt-wk-cond">StoreReady: —</text>
+          <text x="552" y="105" class="n-sub" id="txt-wk-rdy">Ready: Unknown</text>
+          <text x="552" y="122" class="n-sub" id="txt-wk-pin">storeName: —</text>
+        </g>
+
+        <!-- Node 6: Projected Secret -->
+        <g id="node-proj">
+          <rect x="542" y="156" width="156" height="88" rx="7" class="node-box" id="box-proj" />
+          <text x="552" y="172" class="n-kind">Projected Secret</text>
+          <text x="552" y="189" class="n-name" id="txt-proj-name">wa-store-creds</text>
+          <text x="552" y="205" class="n-sub" id="txt-proj-rev">rev: —</text>
+          <text x="552" y="219" class="n-sub" id="txt-proj-own">ownerRef → Worker/wa</text>
+          <text x="552" y="233" class="n-sub" id="txt-proj-key">key: credentials</text>
+        </g>
+
+        <!-- Edge label pills layer (above nodes so never clipped) -->
+        <g id="edgeLabels"></g>
+
+        <!-- Animated packets layer -->
+        <g id="packetLayer"></g>
+      </svg>
+    </div>
+
+    <!-- Stepper & narration -->
+    <div class="narration">
+      <div class="narr-top">
+        <div class="step-dots" id="stepDots"></div>
+        <div class="timing-pill" id="timingPill">k3d: 0 s</div>
+      </div>
+      <div class="narr-title" id="narrTitle"></div>
+      <div class="narr-body" id="narrBody"></div>
+    </div>
+
+    <!-- Live kubectl view -->
+    <div class="term" id="termOut"></div>
+  </div>
+
+  <!-- SECTION 3: NOW VS NEXT -->
+  <div class="card">
+    <div class="compare-grid">
+      <div class="col-box col-now">
+        <div class="col-title">
+          <span>What works right now</span>
+          <span class="blk-detail-badge badge-done">Blocks 1–3</span>
+        </div>
+        <ul class="check-list">
+          <li><span class="ic-ok">✓</span><span><code>ClusterStore</code> &amp; <code>Worker</code> CRD contract with CEL rules targeting Kubernetes ≥ 1.25 and API behaviour table.</span></li>
+          <li><span class="ic-ok">✓</span><span>Manager: leader election, 32-byte HMAC key, server-side apply, least-privilege RBAC (no wildcards), restricted PSS.</span></li>
+          <li><span class="ic-ok">✓</span><span>6-step S3/GCS probe (<code>_kworkerd-probe/</code>) verifying conditional writes, plus Workload Identity mode.</span></li>
+          <li><span class="ic-ok">✓</span><span><code>Worker</code> binding (<code>storeRef</code> / default), <code>allowedNamespaces</code>, permanent pin <code>status.storeName</code> + <code>bucketPrefix</code>.</span></li>
+          <li><span class="ic-ok">✓</span><span><code>*-store-creds</code> / <code>*-store-ca</code> projections without caching Secret values (D3), rotation, and <code>kworkerd.io/in-use</code> delete protection.</span></li>
+        </ul>
+      </div>
+
+      <div class="col-box col-next">
+        <div class="col-title">
+          <span>Not built yet (upcoming blocks)</span>
+          <span class="blk-detail-badge badge-next">Blocks 4–9</span>
+        </div>
+        <ul class="check-list">
+          <li><span class="ic-no">→</span><span><span class="tag">B4</span> <code>Deployment</code> with <code>workerd</code> pods, <code>Service :80→:8787</code>, <code>NetworkPolicy</code>, <code>PDB</code>, <code>*-cluster-key</code>, and rollout on rotation.</span></li>
+          <li><span class="ic-no">→</span><span><span class="tag">B5</span> <code>cmd/stager</code>: inline JS mode, <code>wrangler.json</code> validation, OCI/ORAS digest pull into RAM <code>/app</code>.</span></li>
+          <li><span class="ic-no">→</span><span><span class="tag">B6</span> <code>vars</code> / <code>WORKERD_SECRET_*</code> overlay and change detection for user Secrets &amp; ConfigMaps.</span></li>
+          <li><span class="ic-no">→</span><span><span class="tag">B7</span> <code>/scale</code> + HPA, suspend (<code>replicas: 0</code>), <code>Purge</code> Job for bucket cleanup, and <code>--workerd-image</code> upgrades.</span></li>
+          <li><span class="ic-no">→</span><span><span class="tag">B8–9</span> Full kind E2E with Calico/Cilium NetPol enforcement, <code>install.yaml</code>, and <code>v0.1.0</code> release.</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+(function () {
+  // === 1. ROADMAP BLOCKS DATA (verified from docs/roadmap.md) ===
+  const BLOCKS = [
+    { id: 1, short: "API+CI", status: "done", steps: "6/6", title: "Block 1 — Foundation: scaffolding, CI, envtest, API", desc: "Go module, CI, envtest harness, generated v1alpha1 CRDs, K8s ≥1.25 CEL rules, and API behaviour table." },
+    { id: 2, short: "Core", status: "done", steps: "5/5", title: "Block 2 — Controller core", desc: "Manager bootstrap, reconcile framework (SSA, optimistic locking, field indexes), wildcard-free RBAC, JSON logs, HMAC key." },
+    { id: 3, short: "Binding", status: "done", steps: "4/4", title: "Block 3 — ClusterStore and Worker binding", desc: "Binding state machine, 6-step S3/GCS probe, creds/CA projections with no-value cache (D3), kworkerd.io/in-use finalizer." },
+    { id: 4, short: "Runtime", status: "next", steps: "0/5", title: "Block 4 — Worker child resources & pod runtime (NEXT)", desc: "workerd Deployment, Service :80→:8787, NetworkPolicy :7000/:8787, PDB, *-cluster-key, and rollout tracking." },
+    { id: 5, short: "Stager", status: "plan", steps: "0/4", title: "Block 5 — Bundle stager", desc: "cmd/stager: inline mode, wrangler.json/jsonc validation, digest-pinned OCI/ORAS pull into RAM /app." },
+    { id: 6, short: "Env/Sec", status: "plan", steps: "0/3", title: "Block 6 — Environment and secrets overlay", desc: "In-memory vars merge, WORKERD_SECRET_*, Secret/ConfigMap change detection via HMAC digest." },
+    { id: 7, short: "Life", status: "plan", steps: "0/3", title: "Block 7 — Lifecycle", desc: "Scaling (/scale, HPA), Suspended at replicas: 0, Retain/Purge Job deletion, workerd upgrades." },
+    { id: 8, short: "E2E", status: "plan", steps: "0/3", title: "Block 8 — E2E tests and quality gates", desc: "kind + Calico/Cilium with real NetworkPolicy enforcement, scenario matrix, SAST, and coverage gates." },
+    { id: 9, short: "v0.1.0", status: "plan", steps: "0/4", title: "Block 9 — Packaging and release v0.1.0", desc: "Single install.yaml, signed multi-arch images, ops runbooks, Workload Identity verification on EKS/GKE." }
+  ];
+
+  let selectedBlock = 3;
+  const trackEl = document.getElementById("blocksTrack");
+  const detailEl = document.getElementById("blockDetail");
+
+  function renderRoadmap() {
+    trackEl.innerHTML = "";
+    BLOCKS.forEach(b => {
+      const btn = document.createElement("button");
+      btn.className = "blk " + b.status + (b.id === selectedBlock ? " selected" : "");
+      const mark = b.status === "done" ? "✓" : (b.status === "next" ? "▸" : "");
+      btn.innerHTML = `<div class="blk-num">B${b.id}${mark ? " " + mark : ""}</div><div class="blk-name">${b.short}</div>`;
+      btn.addEventListener("click", () => { selectedBlock = b.id; renderRoadmap(); });
+      trackEl.appendChild(btn);
+    });
+    const cur = BLOCKS.find(b => b.id === selectedBlock);
+    const badgeCls = cur.status === "done" ? "badge-done" : (cur.status === "next" ? "badge-next" : "badge-plan");
+    const badgeTxt = cur.status === "done" ? `DONE · ${cur.steps}` : (cur.status === "next" ? `NEXT · ${cur.steps}` : `PLANNED · ${cur.steps}`);
+    detailEl.innerHTML = `<div><strong>${cur.title}</strong> — <span style="color:var(--muted-foreground)">${cur.desc}</span></div><span class="blk-detail-badge ${badgeCls}">${badgeTxt}</span>`;
+  }
+
+  // === 2. LIVE SCENARIOS (100% aligned with worker.go, clusterstore.go, api-reference.md, k3d run) ===
+  const SCENARIOS = [
+    {
+      id: "happy",
+      label: "1. Binding",
+      steps: [
+        {
+          title: "Step 1/4 — Source read & 6-step bucket probe",
+          body: "The manager reads Secret/kcelld-rustfs directly (no-value cache — D3) and runs 6 requests under _kworkerd-probe/: GET, PUT, 2 negative conditional-write checks (412✓), CAS PUT, and DELETE. Nothing is left behind in the bucket.",
+          timing: "k3d: ClusterStore Ready in 0 s",
+          nsTitle: "NS: tenants (enabled=true)",
+          creds: { name: "kcelld-rustfs", sub: "no-value cache (D3)", rv: "rv: 101 · valid keys", state: "state-info" },
+          bucket: { name: "_kworkerd-probe/", sub: "6/6 cond-writes OK", state: "state-ok", leds: ["ok","ok","ok","ok","ok","ok"] },
+          cs: { name: "rustfs", phase: "Ready", phaseTone: "ok", cond: "BucketReachable=True", wc: "workerCount: 0", fin: "finalizer: —", state: "state-ok" },
+          wk: { name: "wa", phase: "Pending", phaseTone: "warn", cond: "StoreReady: Reconciling", rdy: "Ready: Unknown", pin: "storeName: —", state: "state-dim" },
+          proj: { name: "wa-store-creds", rev: "rev: —", own: "not created yet", key: "—", state: "state-dim" },
+          edges: [
+            { id: "e-creds", tone: "info", label: "direct Get", rev: false },
+            { id: "e-probe", tone: "ok", label: "6x S3 probe", rev: false },
+            { id: "e-mgr-cs", tone: "ok", label: "Ready=True", rev: false }
+          ],
+          term: [
+            "$ kubectl get clusterstore,worker -A",
+            "KIND          NAME     PHASE        STORE   WORKERS  CONDITIONS",
+            "ClusterStore  rustfs   {ok:Ready}        -       0        BucketReachable=True, Ready=True",
+            "Worker        wa       {dim:(creating)}     -       -        -"
+          ]
+        },
+        {
+          title: "Step 2/4 — allowedNamespaces check & atomic finalizer claim",
+          body: "Worker/wa is created in ns: tenants. The manager reads the namespace uncached (kworkerd.io/enabled=true) and claims finalizer kworkerd.io/in-use on ClusterStore/rustfs in one request, proving the store is not being deleted.",
+          timing: "Atomic claim before pin (worker.go:193)",
+          nsTitle: "NS: tenants (enabled=true)",
+          creds: { name: "kcelld-rustfs", sub: "no-value cache (D3)", rv: "rv: 101 · valid keys", state: "" },
+          bucket: { name: "_kworkerd-probe/", sub: "objects: 0 (clean)", state: "state-ok", leds: ["ok","ok","ok","ok","ok","ok"] },
+          cs: { name: "rustfs", phase: "Ready", phaseTone: "ok", cond: "BucketReachable=True", wc: "workerCount: 1", fin: "🔒 kworkerd.io/in-use", state: "state-ok" },
+          wk: { name: "wa", phase: "Pending", phaseTone: "info", cond: "ns tenants admitted ✓", rdy: "Ready: Unknown", pin: "pinning rustfs...", state: "state-info" },
+          proj: { name: "wa-store-creds", rev: "preparing SSA...", own: "ownerRef → Worker/wa", key: "credentials", state: "state-dim" },
+          edges: [
+            { id: "e-mgr-wk", tone: "info", label: "admit NS", rev: false },
+            { id: "e-mgr-cs", tone: "info", label: "+in-use", rev: false }
+          ],
+          term: [
+            "$ kubectl get clusterstore rustfs -o custom-columns=NAME:.metadata.name,FINALIZERS:.metadata.finalizers",
+            "NAME     FINALIZERS",
+            "rustfs   {info:[kworkerd.io/in-use]}   # claimed BEFORE status.storeName is written"
+          ]
+        },
+        {
+          title: "Step 3/4 — Secret projection via Server-Side Apply",
+          body: "Secret/wa-store-creds is created in ns: tenants with key credentials (NAME=value lines for s3://), annotation kworkerd.io/revision (digest of UID+rv, no values!), and an ownerReference to Worker/wa for GC cleanup.",
+          timing: "SSA fieldManager=kworkerd",
+          nsTitle: "NS: tenants (enabled=true)",
+          creds: { name: "kcelld-rustfs", sub: "no-value cache (D3)", rv: "rv: 101 · valid keys", state: "state-info" },
+          bucket: { name: "_kworkerd-probe/", sub: "objects: 0 (clean)", state: "state-ok", leds: ["ok","ok","ok","ok","ok","ok"] },
+          cs: { name: "rustfs", phase: "Ready", phaseTone: "ok", cond: "BucketReachable=True", wc: "workerCount: 1", fin: "🔒 kworkerd.io/in-use", state: "state-ok" },
+          wk: { name: "wa", phase: "Pending", phaseTone: "info", cond: "StoreReady=True", rdy: "Ready=Unknown", pin: "storeName: rustfs", state: "state-ok" },
+          proj: { name: "wa-store-creds", rev: "rev: a4f8..01", own: "ownerRef → Worker/wa", key: "key: credentials", state: "state-ok" },
+          edges: [
+            { id: "e-creds", tone: "info", label: "read keys", rev: false },
+            { id: "e-proj", tone: "ok", label: "SSA Secret", rev: false }
+          ],
+          term: [
+            "$ kubectl -n tenants get secret wa-store-creds -o wide",
+            "NAME             TYPE     DATA   ANNOTATION kworkerd.io/revision   OWNER",
+            "wa-store-creds   Opaque   1      {ok:a4f8..01}                        Worker/wa"
+          ]
+        },
+        {
+          title: "Step 4/4 — Bound: StoreReady=True, phase stays Pending",
+          body: "Worker/wa is permanently pinned to rustfs (status.storeName & status.bucketPrefix). Key Block 3 detail: StoreReady=True while Ready=Unknown (Reconciling) → phase=Pending, because the workerd Deployment is built in Block 4.",
+          timing: "Honest Block 3 state (no pods yet)",
+          nsTitle: "NS: tenants (enabled=true)",
+          creds: { name: "kcelld-rustfs", sub: "no-value cache (D3)", rv: "rv: 101 · valid keys", state: "" },
+          bucket: { name: "_kworkerd-probe/", sub: "objects: 0 (clean)", state: "state-ok", leds: ["ok","ok","ok","ok","ok","ok"] },
+          cs: { name: "rustfs", phase: "Ready", phaseTone: "ok", cond: "BucketReachable=True", wc: "workerCount: 1", fin: "🔒 kworkerd.io/in-use", state: "state-ok" },
+          wk: { name: "wa", phase: "Pending", phaseTone: "warn", cond: "StoreReady=True ✓", rdy: "Ready=Unknown (no B4)", pin: "storeName: rustfs", state: "state-ok" },
+          proj: { name: "wa-store-creds", rev: "rev: a4f8..01", own: "ownerRef → Worker/wa", key: "key: credentials ✓", state: "state-ok" },
+          edges: [
+            { id: "e-cs-wk", tone: "ok", label: "pinned", rev: false },
+            { id: "e-proj", tone: "ok", label: "requeue 60s", rev: false }
+          ],
+          term: [
+            "$ kubectl get clusterstore,worker -A",
+            "KIND          NAME     PHASE     STORE    STOREREADY  READY",
+            "ClusterStore  rustfs   {ok:Ready}     -        -           {ok:True}  (workerCount=1)",
+            "Worker        wa       {warn:Pending}   {info:rustfs}   {ok:True}        {warn:Unknown/Reconciling}"
+          ]
+        }
+      ]
+    },
+    {
+      id: "ns",
+      label: "2. NS Denied",
+      steps: [
+        {
+          title: "Step 1/2 — Worker in an unlabelled namespace",
+          body: "Worker/ws is created in ns: strangers (missing kworkerd.io/enabled=true). ClusterStore.spec.allowedNamespaces is evaluated uncached before binding, failing closed.",
+          timing: "Fail-closed namespace isolation",
+          nsTitle: "NS: strangers (not admitted!)",
+          creds: { name: "kcelld-rustfs", sub: "isolated in system", rv: "rv: 101", state: "" },
+          bucket: { name: "_kworkerd-probe/", sub: "access not granted", state: "state-ok", leds: ["ok","ok","ok","ok","ok","ok"] },
+          cs: { name: "rustfs", phase: "Ready", phaseTone: "ok", cond: "allowedNS: enabled=true", wc: "workerCount: 1", fin: "🔒 kworkerd.io/in-use", state: "state-ok" },
+          wk: { name: "ws", phase: "Degraded", phaseTone: "err", cond: "NamespaceNotAllowed", rdy: "Ready=False", pin: "storeName: — (unbound)", state: "state-err" },
+          proj: { name: "ws-store-creds", rev: "NOT CREATED", own: "projections in ns: 0", key: "no credentials leaked", state: "state-dim" },
+          edges: [
+            { id: "e-mgr-wk", tone: "err", label: "NS denied", rev: false }
+          ],
+          term: [
+            "$ kubectl -n strangers get worker ws && kubectl -n strangers get secret",
+            "NAME   PHASE      STORE   STOREREADY                    PROJECTION",
+            "ws     {err:Degraded}   -       {err:False/NamespaceNotAllowed}     {dim:(no Secret)}"
+          ]
+        },
+        {
+          title: "Step 2/2 — Revoking admission on a bound namespace",
+          body: "If the label is later removed from ns: tenants (revocation), the controller immediately deletes Secret/wa-store-creds and marks Worker/wa Degraded (NamespaceNotAllowed), keeping its pinned status.storeName. Re-adding the label restores it.",
+          timing: "k3d step 13: projection removed at once",
+          nsTitle: "NS: tenants (label removed!)",
+          creds: { name: "kcelld-rustfs", sub: "no-value cache (D3)", rv: "rv: 101", state: "" },
+          bucket: { name: "_kworkerd-probe/", sub: "store remains Ready", state: "state-ok", leds: ["ok","ok","ok","ok","ok","ok"] },
+          cs: { name: "rustfs", phase: "Ready", phaseTone: "ok", cond: "BucketReachable=True", wc: "workerCount: 1", fin: "🔒 kworkerd.io/in-use", state: "state-ok" },
+          wk: { name: "wa", phase: "Degraded", phaseTone: "err", cond: "NamespaceNotAllowed", rdy: "Ready=False", pin: "storeName: rustfs (pin)", state: "state-err" },
+          proj: { name: "wa-store-creds", rev: "DELETED by controller", own: "0 projections in tenants", key: "revoked", state: "state-err" },
+          edges: [
+            { id: "e-mgr-wk", tone: "err", label: "revoked", rev: false },
+            { id: "e-proj", tone: "err", label: "DELETE Secret", rev: false }
+          ],
+          term: [
+            "$ kubectl label ns tenants kworkerd.io/enabled- && kubectl -n tenants get secret,worker",
+            "Secret/wa-store-creds   {err:NotFound (deleted by controller)}",
+            "Worker/wa               {err:Degraded}   storeName={info:rustfs}   {err:NamespaceNotAllowed}"
+          ]
+        }
+      ]
+    },
+    {
+      id: "rotate",
+      label: "3. Rotation / 403",
+      steps: [
+        {
+          title: "Step 1/3 — Source Secret rotated to an invalid key",
+          body: "Secret/kcelld-rustfs is updated in kworkerd-system (new resourceVersion). The no-value source cache wakes both controllers: the projection updates kworkerd.io/revision in 0 s, while ClusterStore triggers a fresh S3 probe.",
+          timing: "k3d step 12: updated in 0 s",
+          nsTitle: "NS: tenants (enabled=true)",
+          creds: { name: "kcelld-rustfs", sub: "key rotated!", rv: "rv: 102 · BAD KEY", state: "state-warn" },
+          bucket: { name: "_kworkerd-probe/", sub: "probing...", state: "state-warn", leds: ["warn","dim","dim","dim","dim","dim"] },
+          cs: { name: "rustfs", phase: "Ready", phaseTone: "warn", cond: "re-probing...", wc: "workerCount: 1", fin: "🔒 kworkerd.io/in-use", state: "state-warn" },
+          wk: { name: "wa", phase: "Pending", phaseTone: "warn", cond: "StoreReady=True", rdy: "Ready=Unknown", pin: "storeName: rustfs", state: "state-warn" },
+          proj: { name: "wa-store-creds", rev: "rev: b91c..02 (new)", own: "ownerRef → Worker/wa", key: "updated in 0 s", state: "state-warn" },
+          edges: [
+            { id: "e-creds", tone: "warn", label: "watch rv:102", rev: false },
+            { id: "e-probe", tone: "warn", label: "re-probe", rev: false },
+            { id: "e-proj", tone: "warn", label: "rev → b91c", rev: false }
+          ],
+          term: [
+            "# Secret/kcelld-rustfs updated (rv: 101 → 102, wrong key)",
+            "wa-store-creds   kworkerd.io/revision={warn:b91c..02}   (updated in 0 s)"
+          ]
+        },
+        {
+          title: "Step 2/3 — S3 returns HTTP 403 → CredentialsInvalid",
+          body: "The bucket probe gets 403. ClusterStore becomes Degraded with BucketReachable=Unknown (CredentialsInvalid). Worker/wa inherits StoreReady=False (CredentialsInvalid); no projections are written for new Workers.",
+          timing: "k3d step 12: HTTP 403 on probe read",
+          nsTitle: "NS: tenants (enabled=true)",
+          creds: { name: "kcelld-rustfs", sub: "rejected by bucket", rv: "rv: 102 · HTTP 403", state: "state-err" },
+          bucket: { name: "_kworkerd-probe/", sub: "HTTP 403 Forbidden!", state: "state-err", leds: ["err","dim","dim","dim","dim","dim"] },
+          cs: { name: "rustfs", phase: "Degraded", phaseTone: "err", cond: "CredentialsInvalid", wc: "workerCount: 1", fin: "🔒 kworkerd.io/in-use", state: "state-err" },
+          wk: { name: "wa", phase: "Degraded", phaseTone: "err", cond: "CredentialsInvalid", rdy: "Ready=False", pin: "storeName: rustfs", state: "state-err" },
+          proj: { name: "wa-store-creds", rev: "rev: b91c..02 (held)", own: "not rewritten", key: "awaiting valid key", state: "state-err" },
+          edges: [
+            { id: "e-probe", tone: "err", label: "HTTP 403", rev: true },
+            { id: "e-mgr-cs", tone: "err", label: "Degraded", rev: false },
+            { id: "e-cs-wk", tone: "err", label: "CredentialsInvalid", rev: false }
+          ],
+          term: [
+            "$ kubectl get clusterstore,worker -A",
+            "ClusterStore  rustfs  {err:Degraded}  BucketReachable={warn:Unknown}/CredentialsInvalid  Ready={err:False}",
+            "Worker        wa      {err:Degraded}  StoreReady={err:False}/CredentialsInvalid"
+          ]
+        },
+        {
+          title: "Step 3/3 — Valid key restored → recovery",
+          body: "Once a working key is restored (rv: 103), the 6-step probe passes, ClusterStore returns to Ready, and the projection receives a new revision. (Rolling pods on revision change lands in Block 4.1.)",
+          timing: "Projection + status recovered",
+          nsTitle: "NS: tenants (enabled=true)",
+          creds: { name: "kcelld-rustfs", sub: "valid key", rv: "rv: 103 · valid ✓", state: "state-ok" },
+          bucket: { name: "_kworkerd-probe/", sub: "6/6 cond-writes OK", state: "state-ok", leds: ["ok","ok","ok","ok","ok","ok"] },
+          cs: { name: "rustfs", phase: "Ready", phaseTone: "ok", cond: "BucketReachable=True", wc: "workerCount: 1", fin: "🔒 kworkerd.io/in-use", state: "state-ok" },
+          wk: { name: "wa", phase: "Pending", phaseTone: "warn", cond: "StoreReady=True ✓", rdy: "Ready=Unknown (no B4)", pin: "storeName: rustfs", state: "state-ok" },
+          proj: { name: "wa-store-creds", rev: "rev: c72e..03 ✓", own: "ownerRef → Worker/wa", key: "updated via SSA", state: "state-ok" },
+          edges: [
+            { id: "e-creds", tone: "ok", label: "watch rv:103", rev: false },
+            { id: "e-probe", tone: "ok", label: "6/6 OK", rev: false },
+            { id: "e-proj", tone: "ok", label: "rev → c72e", rev: false }
+          ],
+          term: [
+            "$ kubectl get clusterstore,worker -A",
+            "ClusterStore  rustfs  {ok:Ready}    BucketReachable={ok:True}  Ready={ok:True}",
+            "Worker        wa      {warn:Pending}  StoreReady={ok:True}       wa-store-creds rev={ok:c72e..03}"
+          ]
+        }
+      ]
+    },
+    {
+      id: "delete",
+      label: "4. Deletion",
+      steps: [
+        {
+          title: "Step 1/2 — ClusterStore deletion blocked by finalizer",
+          body: "An operator runs kubectl delete clusterstore rustfs while Worker/wa still references it. deletionTimestamp is set, but kworkerd.io/in-use holds the object; both report StoreTerminating and wa-store-creds is removed.",
+          timing: "k3d step 17b: held >30 s until wa deleted",
+          nsTitle: "NS: tenants (enabled=true)",
+          creds: { name: "kcelld-rustfs", sub: "untouched", rv: "rv: 103", state: "" },
+          bucket: { name: "_kworkerd-probe/", sub: "probes stopped", state: "state-dim", leds: ["dim","dim","dim","dim","dim","dim"] },
+          cs: { name: "rustfs (Terminating)", phase: "Degraded", phaseTone: "err", cond: "Ready=False/Terminating", wc: "workerCount: 1", fin: "🔒 HELD by in-use", state: "state-err" },
+          wk: { name: "wa", phase: "Degraded", phaseTone: "err", cond: "StoreTerminating", rdy: "Ready=False", pin: "storeName: rustfs", state: "state-err" },
+          proj: { name: "wa-store-creds", rev: "DELETED by controller", own: "store terminating", key: "0 projections", state: "state-dim" },
+          edges: [
+            { id: "e-mgr-cs", tone: "err", label: "hold in-use", rev: false },
+            { id: "e-cs-wk", tone: "err", label: "StoreTerminating", rev: false },
+            { id: "e-proj", tone: "err", label: "DELETE Secret", rev: false }
+          ],
+          term: [
+            "$ kubectl delete clusterstore rustfs --wait=false  # +30 s later:",
+            "ClusterStore  rustfs  {err:Degraded}  deletionTimestamp=SET  finalizers={err:[kworkerd.io/in-use]}  workers=1",
+            "Worker        wa      {err:Degraded}  StoreReady={err:False/StoreTerminating}  Secret/wa-store-creds=NotFound"
+          ]
+        },
+        {
+          title: "Step 2/2 — Last Worker deleted → uncached check → finalizer removed",
+          body: "After Worker/wa is deleted, the controller runs an uncached ListWorkers (preventing bind races), sees workerCount == 0, and removes kworkerd.io/in-use. The API server deletes the ClusterStore.",
+          timing: "k3d step 17b: store gone in 1 s",
+          nsTitle: "NS: tenants (enabled=true)",
+          creds: { name: "kcelld-rustfs", sub: "kept in system", rv: "rv: 103", state: "" },
+          bucket: { name: "s3://.../tenants/wa/", sub: "data retained (Retain)", state: "state-dim", leds: ["dim","dim","dim","dim","dim","dim"] },
+          cs: { name: "rustfs (deleted ✓)", phase: "Deleted", phaseTone: "ok", cond: "finalizer removed", wc: "workerCount: 0", fin: "— (gone in 1 s)", state: "state-dim" },
+          wk: { name: "wa (deleted ✓)", phase: "Deleted", phaseTone: "ok", cond: "NotFound", rdy: "—", pin: "—", state: "state-dim" },
+          proj: { name: "wa-store-creds", rev: "GC deleted", own: "—", key: "—", state: "state-dim" },
+          edges: [
+            { id: "e-mgr-cs", tone: "ok", label: "-in-use (0 wk)", rev: false }
+          ],
+          term: [
+            "$ kubectl -n tenants delete worker wa  # +1 s later:",
+            "Error from server (NotFound): clusterstores.kworkerd.io \"rustfs\" {ok:not found}"
+          ]
+        }
+      ]
+    },
+    {
+      id: "wi",
+      label: "5. Workload ID",
+      steps: [
+        {
+          title: "Step 1/1 — Workload Identity mode (no static credentialsSecretRef)",
+          body: "ClusterStore/identity omits credentialsSecretRef (EKS Pod Identity / GKE WIF). The controller skips the bucket probe (BucketReachable=Unknown/ProbedByWorkloadPods), marks Ready=True immediately, and projects NO Secret into the Worker namespace.",
+          timing: "k3d step 15: 0 projections, round-trip verified",
+          nsTitle: "NS: tenants (enabled=true)",
+          creds: { name: "(omitted)", sub: "Workload Identity mode", rv: "EKS Pod ID / GKE WIF", state: "state-dim" },
+          bucket: { name: "probed by workerd pods", sub: "controller skips S3", state: "state-info", leds: ["info","info","info","info","info","info"] },
+          cs: { name: "identity", phase: "Ready", phaseTone: "ok", cond: "ProbedByWorkloadPods", wc: "workerCount: 1", fin: "🔒 kworkerd.io/in-use", state: "state-ok" },
+          wk: { name: "wi", phase: "Pending", phaseTone: "warn", cond: "StoreReady=True ✓", rdy: "Ready=Unknown (no B4)", pin: "storeName: identity", state: "state-ok" },
+          proj: { name: "wi-store-creds", rev: "NOT NEEDED", own: "stale ones removed", key: "0 Secrets in tenants", state: "state-dim" },
+          edges: [
+            { id: "e-mgr-cs", tone: "ok", label: "Ready=True", rev: false },
+            { id: "e-cs-wk", tone: "ok", label: "pinned (WI)", rev: false }
+          ],
+          term: [
+            "$ kubectl get clusterstore identity && kubectl -n tenants get worker wi",
+            "ClusterStore  identity  {ok:Ready}    BucketReachable={info:Unknown/ProbedByWorkloadPods}  Ready={ok:True}",
+            "Worker        wi        {warn:Pending}  StoreReady={ok:True}  storeName={info:identity}  Secret={dim:(none)}"
+          ]
+        }
+      ]
+    }
+  ];
+
+  // State
+  let scIdx = 0;
+  let stepIdx = 0;
+  let playing = true;
+  let autoTimer = null;
+
+  const scenarioBar = document.getElementById("scenarioBar");
+  const stepDots = document.getElementById("stepDots");
+  const timingPill = document.getElementById("timingPill");
+  const narrTitle = document.getElementById("narrTitle");
+  const narrBody = document.getElementById("narrBody");
+  const termOut = document.getElementById("termOut");
+  const activeEdgesG = document.getElementById("activeEdges");
+  const edgeLabelsG = document.getElementById("edgeLabels");
+  const packetLayer = document.getElementById("packetLayer");
+
+  // Clean channel-centered label anchor points (never touch any box border)
+  const EDGE_LABEL_POS = {
+    "e-creds":  { x: 227, y: 58 },
+    "e-probe":  { x: 227, y: 150 },
+    "e-mgr-cs": { x: 360, y: 131 },
+    "e-mgr-wk": { x: 493, y: 58 },
+    "e-cs-wk":  { x: 493, y: 148 },
+    "e-proj":   { x: 493, y: 214 }
+  };
+  const btnPlay = document.getElementById("btnPlay");
+  const btnPrev = document.getElementById("btnPrev");
+  const btnNext = document.getElementById("btnNext");
+
+  const TONE_COLOR = {
+    ok: "var(--success)",
+    info: "var(--info)",
+    warn: "var(--warning)",
+    err: "var(--destructive)",
+    dim: "var(--border)"
+  };
+
+  function setBoxState(id, stateCls) {
+    const el = document.getElementById(id);
+    el.setAttribute("class", "node-box" + (stateCls ? " " + stateCls : ""));
+  }
+
+  function setPill(bgId, txtId, text, tone) {
+    const bg = document.getElementById(bgId);
+    const txt = document.getElementById(txtId);
+    const col = TONE_COLOR[tone] || "var(--muted-foreground)";
+    bg.style.fill = `color-mix(in srgb, ${col} 18%, var(--code-background))`;
+    bg.style.stroke = `color-mix(in srgb, ${col} 50%, transparent)`;
+    bg.style.strokeWidth = "1";
+    txt.style.fill = col;
+    txt.textContent = text;
+  }
+
+  function formatTermLine(line) {
+    return line.replace(/\{(ok|warn|err|info|dim):([^}]+)\}/g, (_, cls, val) => {
+      return `<span class="c-${cls}">${val}</span>`;
+    });
+  }
+
+  // Active animated packets metadata
+  let activePackets = [];
+
+  function renderScenarioBar() {
+    scenarioBar.innerHTML = "";
+    SCENARIOS.forEach((sc, idx) => {
+      const btn = document.createElement("button");
+      btn.className = "sc-btn" + (idx === scIdx ? " active" : "");
+      btn.textContent = sc.label;
+      btn.addEventListener("click", () => {
+        scIdx = idx;
+        stepIdx = 0;
+        renderScenarioBar();
+        renderStep();
+        restartTimer();
+      });
+      scenarioBar.appendChild(btn);
+    });
+  }
+
+  function renderStep() {
+    const sc = SCENARIOS[scIdx];
+    const st = sc.steps[stepIdx];
+
+    // Namespace title
+    document.getElementById("tenantNsTitle").textContent = st.nsTitle;
+
+    // Nodes
+    setBoxState("box-creds", st.creds.state);
+    document.getElementById("txt-creds-name").textContent = st.creds.name;
+    document.getElementById("txt-creds-sub").textContent = st.creds.sub;
+    document.getElementById("txt-creds-rv").textContent = st.creds.rv;
+
+    setBoxState("box-bucket", st.bucket.state);
+    document.getElementById("txt-bucket-name").textContent = st.bucket.name;
+    document.getElementById("txt-bucket-sub").textContent = st.bucket.sub;
+    const ledRects = document.querySelectorAll("#probeLeds rect");
+    st.bucket.leds.forEach((tone, i) => {
+      if (ledRects[i]) ledRects[i].style.fill = TONE_COLOR[tone] || "var(--border)";
+    });
+
+    setBoxState("box-cs", st.cs.state);
+    document.getElementById("txt-cs-name").textContent = st.cs.name;
+    setPill("pill-cs-bg", "pill-cs-txt", st.cs.phase, st.cs.phaseTone);
+    document.getElementById("txt-cs-cond").textContent = st.cs.cond;
+    document.getElementById("txt-cs-wc").textContent = st.cs.wc;
+    document.getElementById("txt-cs-fin").textContent = st.cs.fin;
+
+    setBoxState("box-wk", st.wk.state);
+    document.getElementById("txt-wk-name").textContent = st.wk.name;
+    setPill("pill-wk-bg", "pill-wk-txt", st.wk.phase, st.wk.phaseTone);
+    document.getElementById("txt-wk-cond").textContent = st.wk.cond;
+    document.getElementById("txt-wk-rdy").textContent = st.wk.rdy;
+    document.getElementById("txt-wk-pin").textContent = st.wk.pin;
+
+    setBoxState("box-proj", st.proj.state);
+    document.getElementById("txt-proj-name").textContent = st.proj.name;
+    document.getElementById("txt-proj-rev").textContent = st.proj.rev;
+    document.getElementById("txt-proj-own").textContent = st.proj.own;
+    document.getElementById("txt-proj-key").textContent = st.proj.key;
+
+    // Active edges + packets
+    activeEdgesG.innerHTML = "";
+    edgeLabelsG.innerHTML = "";
+    packetLayer.innerHTML = "";
+    activePackets = [];
+
+    const ns = "http://www.w3.org/2000/svg";
+    st.edges.forEach((edge, idx) => {
+      const basePath = document.getElementById(edge.id);
+      if (!basePath) return;
+      const d = basePath.getAttribute("d");
+      const col = TONE_COLOR[edge.tone] || "var(--info)";
+
+      const p = document.createElementNS(ns, "path");
+      p.setAttribute("d", d);
+      p.setAttribute("class", "edge-active");
+      p.style.stroke = col;
+      if (edge.rev) {
+        p.setAttribute("marker-start", `url(#arr-${edge.tone})`);
+        p.style.animationDirection = "reverse";
+      } else {
+        p.setAttribute("marker-end", `url(#arr-${edge.tone})`);
+      }
+      activeEdgesG.appendChild(p);
+
+      // Edge label pill in clean channel position
+      const len = basePath.getTotalLength();
+      const pos = EDGE_LABEL_POS[edge.id] || basePath.getPointAtLength(len * 0.5);
+      const labelW = Math.max(54, edge.label.length * 5.6 + 12);
+      const bg = document.createElementNS(ns, "rect");
+      bg.setAttribute("x", (pos.x - labelW / 2).toFixed(1));
+      bg.setAttribute("y", (pos.y - 8).toFixed(1));
+      bg.setAttribute("width", labelW.toFixed(1));
+      bg.setAttribute("height", "16");
+      bg.setAttribute("rx", "4");
+      bg.setAttribute("class", "edge-label-bg");
+      bg.style.stroke = col;
+      edgeLabelsG.appendChild(bg);
+
+      const txt = document.createElementNS(ns, "text");
+      txt.setAttribute("x", pos.x.toFixed(1));
+      txt.setAttribute("y", (pos.y + 3).toFixed(1));
+      txt.setAttribute("text-anchor", "middle");
+      txt.setAttribute("class", "edge-label");
+      txt.style.fill = col;
+      txt.textContent = edge.label;
+      edgeLabelsG.appendChild(txt);
+
+      // Glowing packet circle
+      const dot = document.createElementNS(ns, "circle");
+      dot.setAttribute("r", "4");
+      dot.style.fill = col;
+      dot.style.filter = `drop-shadow(0 0 4px ${col})`;
+      packetLayer.appendChild(dot);
+
+      activePackets.push({ path: basePath, len, dot, rev: !!edge.rev, offset: idx * 0.28 });
+    });
+
+    // Stepper dots
+    stepDots.innerHTML = "";
+    sc.steps.forEach((_, i) => {
+      const b = document.createElement("button");
+      b.className = "step-dot" + (i === stepIdx ? " active" : (i < stepIdx ? " passed" : ""));
+      b.title = `Step ${i + 1}`;
+      b.addEventListener("click", () => {
+        stepIdx = i;
+        renderStep();
+        restartTimer();
+      });
+      stepDots.appendChild(b);
+    });
+
+    timingPill.textContent = st.timing;
+    narrTitle.textContent = st.title;
+    narrBody.textContent = st.body;
+
+    // Terminal output
+    termOut.innerHTML = st.term.map((line, i) => {
+      if (i === 0) return `<div class="term-cmd">${line}</div>`;
+      if (i === 1 && /^[A-Z\s]+$/.test(line.replace(/[^A-Z\s]/g, "")) && line.startsWith("KIND") || line.startsWith("NAME")) {
+        return `<div class="term-hdr">${line}</div>`;
+      }
+      return `<div class="term-row">${formatTermLine(line)}</div>`;
+    }).join("");
+  }
+
+  function advance(delta) {
+    const sc = SCENARIOS[scIdx];
+    let nextStep = stepIdx + delta;
+    if (nextStep >= sc.steps.length) {
+      scIdx = (scIdx + 1) % SCENARIOS.length;
+      stepIdx = 0;
+      renderScenarioBar();
+    } else if (nextStep < 0) {
+      scIdx = (scIdx - 1 + SCENARIOS.length) % SCENARIOS.length;
+      stepIdx = SCENARIOS[scIdx].steps.length - 1;
+      renderScenarioBar();
+    } else {
+      stepIdx = nextStep;
+    }
+    renderStep();
+  }
+
+  function restartTimer() {
+    if (autoTimer) clearInterval(autoTimer);
+    if (playing) {
+      autoTimer = setInterval(() => advance(1), 4600);
+    }
+  }
+
+  btnPlay.addEventListener("click", () => {
+    playing = !playing;
+    btnPlay.textContent = playing ? "⏸ Auto" : "▶ Play";
+    btnPlay.classList.toggle("playing", playing);
+    restartTimer();
+  });
+  btnPrev.addEventListener("click", () => { advance(-1); restartTimer(); });
+  btnNext.addEventListener("click", () => { advance(1); restartTimer(); });
+
+  // Smooth packet animation loop
+  let startTs = performance.now();
+  function tick(now) {
+    const tBase = ((now - startTs) / 1700) % 1;
+    for (let i = 0; i < activePackets.length; i++) {
+      const pk = activePackets[i];
+      let t = (tBase + pk.offset) % 1;
+      if (pk.rev) t = 1 - t;
+      const pt = pk.path.getPointAtLength(t * pk.len);
+      pk.dot.setAttribute("cx", pt.x.toFixed(1));
+      pk.dot.setAttribute("cy", pt.y.toFixed(1));
+    }
+    requestAnimationFrame(tick);
+  }
+
+  renderRoadmap();
+  renderScenarioBar();
+  renderStep();
+  restartTimer();
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>FIG. 05 · Zero-Downtime Rollout, DO Handoff &amp; Shutdown Budget — kworkerd</title>
+  <link rel="icon" type="image/svg+xml" href="../icon.svg">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../diagram.css">
+  <script src="../diagram.js" defer></script>
+</head>
+<body class="plate-page">
+  <a class="skip-link" href="#plate-05">Skip to diagram</a>
+
+  <header class="plate-topbar">
+    <div class="plate-topbar-inner">
+      <a class="plate-brand" href="../index.html#diagrams">
+        <img class="plate-brand-icon" src="../icon.svg" width="26" height="26" alt="">
+        <span>kworkerd</span>
+        <span class="plate-brand-back">&larr; Atlas</span>
+      </a>
+      <nav class="plate-nav" aria-label="Diagram plates">
+        <span class="plate-nav-label">Plates</span>
+        <a class="plate-nav-link" href="./01-business-value-flow.html">01</a>
+        <a class="plate-nav-link" href="./02-architecture-c4.html">02</a>
+        <a class="plate-nav-link" href="./03-pod-staging-anatomy.html">03</a>
+        <a class="plate-nav-link" href="./04-secrets-refcache.html">04</a>
+        <a class="plate-nav-link" href="./05-do-handoff-rollout.html" aria-current="page">05</a>
+        <a class="plate-nav-link" href="./06-security-cas-purge.html">06</a>
+      </nav>
+      <div class="plate-actions">
+        <button type="button" id="theme-toggle" class="plate-theme-btn" aria-pressed="false">[DARK]</button>
+      </div>
+    </div>
+    <div class="plate-spectral-rule" aria-hidden="true"></div>
+  </header>
+
+  <main class="plate-main">
+    <div class="plate-lead">
+      <p class="plate-lead-text">
+        Why HA rollouts take <code>~14&ndash;15s</code> and why <code>livenessProbe</code> MUST be <code>TCP :8787</code> while <code>readinessProbe</code> is <code>GET :7000/ready</code>: swimlane Durable Object handoff timeline paired with the CEL-enforced <code>SHUTDOWN BUDGET</code> ruler.
+      </p>
+      <p class="plate-kbd-hint">Keys: <kbd>&larr;</kbd> <kbd>&rarr;</kbd> step &middot; <kbd>Space</kbd> play &middot; <kbd>0</kbd>&ndash;<kbd>5</kbd> jump</p>
+    </div>
+
+    <section class="diag-plate" id="plate-05" data-diagram="05-do-handoff-rollout" data-step="0" data-steps="5" tabindex="0" aria-labelledby="plate-05-title">
+      <header class="diag-head">
+        <div class="diag-meta">
+          <span class="diag-fig">FIG. 05</span>
+          <span class="diag-cat">[CORE 3/4]</span>
+          <h1 class="diag-title" id="plate-05-title">Zero-Downtime Rollout, DO Handoff &amp; Shutdown Budget</h1>
+        </div>
+        <div class="diag-domains" aria-label="Semantic domains">
+          <span class="dom-chip dom-chip--app">APP/JS</span>
+          <span class="dom-chip dom-chip--k8s">K8S CTRL</span>
+          <span class="dom-chip dom-chip--store">CAS STORE</span>
+          <span class="dom-chip dom-chip--sec">SEC/ISO</span>
+        </div>
+      </header>
+
+      <div class="diag-viewport">
+        <svg class="diag-svg" viewBox="0 0 1040 580" role="img" aria-describedby="plate-05-desc">
+          <title>Zero-Downtime Rollout, Durable Object Handoff, and Shutdown Budget</title>
+          <desc id="plate-05-desc">Four-lane rollout sequence timeline across Deployment Controller, Pod A (v1), Pod B (v2), and Object Storage v1/ leases: maxSurge: 1 starts Pod B (v2); Pod B acquires its bucket lease, passes GET :7000/ready=200, and waits minReadySeconds: 10s; SIGTERM flips Pod A :7000/ready from 200 to 503 while TCP :8787 stays open so liveness never kills draining Durable Objects; Pod A flushes DO commits to v1/ and hands off ownership to Pod B before exiting cleanly well ahead of the 45s SIGKILL boundary. Bottom architectural ruler calibrates shutdownDelayMs 20s (WORKERD_SHUTDOWN_DELAY_MS) + clusterStopTimeout 8s + grace &gt;=5s &lt;= terminationGracePeriodSeconds 45s (progressDeadlineSeconds=600s).</desc>
+
+          <defs>
+            <pattern id="p5-pat-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+              <path class="d-grid-line" d="M 24 0 H 0 V 24"/>
+            </pattern>
+            <pattern id="p5-pat-tmpfs" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line class="d-pat-tmpfs" x1="0" y1="0" x2="0" y2="7"/>
+            </pattern>
+            <pattern id="p5-pat-sec" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+              <line class="d-pat-sec" x1="0" y1="0" x2="0" y2="10"/>
+            </pattern>
+            <pattern id="p5-pat-store" width="10" height="10" patternUnits="userSpaceOnUse">
+              <path class="d-pat-store" d="M 0 0 L 10 10 M 10 0 L 0 10"/>
+            </pattern>
+            <pattern id="p5-pat-sandbox" width="12" height="12" patternUnits="userSpaceOnUse">
+              <path class="d-pat-sandbox" d="M 4 6 H 8 M 6 4 V 8"/>
+            </pattern>
+            <marker id="p5-arrow-app" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-app" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p5-arrow-k8s" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-k8s" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p5-arrow-store" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <polygon class="d-m-store" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p5-arrow-sec" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-sec" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p5-arrow-err" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-err" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p5-arrow-ok" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-ok" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p5-pin" viewBox="0 0 6 6" refX="3" refY="3" markerWidth="5" markerHeight="5">
+              <rect class="d-m-ink" x="1" y="1" width="4" height="4"/>
+            </marker>
+            <marker id="p5-tick" viewBox="0 0 8 8" refX="4" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <line class="d-m-tick" x1="1" y1="7" x2="7" y2="1"/>
+            </marker>
+          </defs>
+
+          <!-- Canvas & Grid -->
+          <rect class="d-canvas" x="0" y="0" width="1040" height="580"/>
+          <rect x="0" y="0" width="1040" height="580" fill="url(#p5-pat-grid)"/>
+
+          <!-- Corner Registration Marks -->
+          <g class="d-regmarks" aria-hidden="true">
+            <path class="d-regmark" d="M 8 14 H 20 M 14 8 V 20"/>
+            <path class="d-regmark" d="M 1020 14 H 1032 M 1026 8 V 20"/>
+            <path class="d-regmark" d="M 8 566 H 20 M 14 560 V 572"/>
+            <path class="d-regmark" d="M 1020 566 H 1032 M 1026 560 V 572"/>
+          </g>
+
+          <!-- ============================================================
+               SWIMLANE SCAFFOLDING (Always-Readable Context)
+               ============================================================ -->
+          <g class="d-step-item" data-persist="always">
+            <!-- Phase Header Strip -->
+            <text class="d-zone-label d-zone-label--k8s" x="284" y="33" text-anchor="middle">T1 · maxSurge: 1</text>
+            <text class="d-zone-label d-zone-label--warn" x="440" y="33" text-anchor="middle">T2 · LEASE + 10s</text>
+            <text class="d-zone-label d-zone-label--sec" x="629" y="33" text-anchor="middle">T3 · SIGTERM DRAIN</text>
+            <text class="d-zone-label d-zone-label--app" x="793" y="33" text-anchor="middle">T4 · DO HANDOFF</text>
+            <text class="d-zone-label d-zone-label--ok" x="951" y="33" text-anchor="middle">T5 · CLEAN EXIT</text>
+
+            <!-- Lane 1: Deployment Controller -->
+            <rect class="d-lane-bg" x="186" y="42" width="830" height="76"/>
+            <rect class="d-box" x="24" y="42" width="162" height="76"/>
+            <rect class="d-accent-bar" x="24" y="42" width="4" height="76"/>
+            <text class="d-title d-title--sm d-title--k8s" x="36" y="64">Deployment Ctrl</text>
+            <text class="d-mono d-mono--sm" x="36" y="82">maxSurge: 1</text>
+            <text class="d-mono d-mono--sm" x="36" y="98">maxUnavailable: 0</text>
+            <path class="d-lane-rail" d="M 186 80 H 1016"/>
+
+            <!-- Lane 2: Pod A (v1 · Old) -->
+            <rect class="d-lane-bg--alt" x="186" y="124" width="830" height="92"/>
+            <rect class="d-box" x="24" y="124" width="162" height="92"/>
+            <rect class="d-accent-bar" x="24" y="124" width="4" height="92"/>
+            <text class="d-title d-title--sm d-title--sec" x="36" y="148">Pod A (v1 · Old)</text>
+            <text class="d-mono d-mono--sm" x="36" y="166">Active DO owner</text>
+            <text class="d-mono d-mono--sm" x="36" y="182">Drains on SIGTERM</text>
+            <text class="d-mono d-mono--sm" x="36" y="198">TCP :8787 liveness</text>
+            <path class="d-lane-rail" d="M 186 170 H 1016"/>
+
+            <!-- Lane 3: Pod B (v2 · New) -->
+            <rect class="d-lane-bg" x="186" y="222" width="830" height="88"/>
+            <rect class="d-box" x="24" y="222" width="162" height="88"/>
+            <rect class="d-accent-bar" x="24" y="222" width="4" height="88"/>
+            <text class="d-title d-title--sm d-title--app" x="36" y="246">Pod B (v2 · New)</text>
+            <text class="d-mono d-mono--sm" x="36" y="264">Surge replica</text>
+            <text class="d-mono d-mono--sm" x="36" y="280">Staged /app tmpfs</text>
+            <text class="d-mono d-mono--sm" x="36" y="296">GET :7000/ready</text>
+            <path class="d-lane-rail" d="M 186 266 H 1016"/>
+
+            <!-- Lane 4: Object Storage v1/ -->
+            <rect class="d-lane-bg--alt" x="186" y="316" width="830" height="78"/>
+            <rect x="24" y="316" width="162" height="78" fill="url(#p5-pat-store)"/>
+            <rect class="d-box" x="24" y="316" width="162" height="78"/>
+            <rect class="d-accent-bar" x="24" y="316" width="4" height="78"/>
+            <text class="d-title d-title--sm d-title--store" x="36" y="338">Object Storage</text>
+            <text class="d-mono d-mono--sm d-mono--store" x="36" y="356">{bucket}/{ns}/{name}</text>
+            <text class="d-mono d-mono--sm" x="36" y="374">v1/ leases &amp; DO logs</text>
+            <path class="d-lane-rail" d="M 186 355 H 1016"/>
+          </g>
+
+          <!-- ============================================================
+               T1: maxSurge: 1 CREATES Pod B (v2) (Step 1)
+               ============================================================ -->
+          <g class="d-node d-node--k8s" data-steps="1">
+            <rect class="d-box" x="220" y="50" width="128" height="58"/>
+            <rect class="d-accent-bar" x="220" y="50" width="128" height="3"/>
+            <text class="d-title d-title--sm d-title--k8s" x="230" y="69">Patch Template</text>
+            <text class="d-mono d-mono--sm" x="230" y="85">reconciled-revision</text>
+            <text class="d-mono d-mono--sm" x="230" y="100">Bring up surge +1</text>
+          </g>
+
+          <g class="d-edge-group" data-steps="1">
+            <path class="d-edge d-edge--data d-edge--k8s" d="M 220 79 H 204 V 266 H 226" marker-end="url(#p5-arrow-k8s)"/>
+            <path class="d-pulse" d="M 220 79 H 204 V 266 H 226"/>
+          </g>
+
+          <g class="d-node d-node--app" data-steps="1">
+            <rect class="d-box" x="226" y="232" width="122" height="68"/>
+            <rect class="d-accent-bar" x="226" y="232" width="122" height="3"/>
+            <text class="d-title d-title--sm d-title--app" x="236" y="252">Boot Pod B (v2)</text>
+            <text class="d-mono d-mono--sm" x="236" y="270">stage -&gt; tmpfs</text>
+            <text class="d-mono d-mono--sm" x="236" y="286">workerd boots</text>
+          </g>
+
+          <!-- Pod A steady serving span during T1 & T2 -->
+          <g class="d-node d-node--ok" data-steps="1 2">
+            <rect class="d-span-ok" x="226" y="140" width="292" height="60"/>
+            <text class="d-title d-title--sm d-title--ok" x="238" y="160">Pod A (v1) Serving Production Traffic</text>
+            <text class="d-mono d-mono--sm" x="238" y="177">GET :7000/ready = 200 · TCP :8787 OPEN</text>
+            <text class="d-mono d-mono--sm" x="238" y="192">Holds active Durable Object instances</text>
+          </g>
+
+          <!-- ============================================================
+               T2: Pod B LEASE & minReadySeconds: 10s (Step 2)
+               ============================================================ -->
+          <g class="d-node d-node--warn" data-steps="2">
+            <rect class="d-box" x="362" y="232" width="156" height="68"/>
+            <rect class="d-accent-bar" x="362" y="232" width="156" height="3"/>
+            <g class="d-status-ok">
+              <rect class="d-status-box" x="370" y="242" width="140" height="17"/>
+              <rect class="d-status-dot" x="375" y="248" width="5" height="5"/>
+              <text class="d-status-text" x="384" y="254">:7000/ready = 200 OK</text>
+            </g>
+            <text class="d-mono--strong d-mono--warn" x="370" y="276">minReadySeconds: 10s</text>
+            <text class="d-mono d-mono--sm" x="370" y="292">ceil(8s) + 2s soak wait</text>
+          </g>
+
+          <g class="d-node d-node--store" data-steps="2">
+            <rect class="d-box" x="362" y="326" width="156" height="58"/>
+            <rect class="d-accent-bar" x="362" y="326" width="156" height="3"/>
+            <text class="d-title d-title--sm d-title--store" x="372" y="346">CAS Lease Acquired</text>
+            <text class="d-mono d-mono--sm" x="372" y="362">v1/nodes/&lt;pod-b&gt;</text>
+            <text class="d-mono d-mono--sm" x="372" y="376">If-None-Match: *</text>
+          </g>
+
+          <g class="d-edge-group" data-steps="2">
+            <path class="d-edge d-edge--data d-edge--store" d="M 440 302 V 324" marker-start="url(#p5-arrow-store)" marker-end="url(#p5-arrow-store)"/>
+            <path class="d-pulse" d="M 440 302 V 324"/>
+          </g>
+          <g class="d-edge-group" data-steps="2 3">
+            <path class="d-edge d-edge--data d-edge--k8s" d="M 518 266 H 532 V 79 H 548" marker-end="url(#p5-arrow-k8s)"/>
+            <path class="d-pulse" d="M 518 266 H 532 V 79 H 548"/>
+          </g>
+
+          <!-- ============================================================
+               T3: SIGTERM -> :7000/ready=503 WHILE TCP :8787 OPEN (Step 3)
+               ============================================================ -->
+          <g class="d-node d-node--k8s" data-steps="3">
+            <rect class="d-box" x="548" y="50" width="162" height="58"/>
+            <rect class="d-accent-bar" x="548" y="50" width="162" height="3"/>
+            <text class="d-title d-title--sm d-title--k8s" x="558" y="69">Pod B Available</text>
+            <text class="d-mono d-mono--sm d-mono--err" x="558" y="85">Send SIGTERM -&gt; Pod A</text>
+            <text class="d-mono d-mono--sm" x="558" y="100">10s minReady satisfied</text>
+          </g>
+
+          <g class="d-edge-group" data-steps="3">
+            <path class="d-edge d-edge--data d-edge--err" d="M 629 108 V 130" marker-end="url(#p5-arrow-err)"/>
+            <path class="d-pulse" d="M 629 108 V 130"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--err" x="635" y="111" width="56" height="14"/>
+            <text class="d-edge-label d-mono--err" x="663" y="121" text-anchor="middle">SIGTERM</text>
+          </g>
+
+          <!-- Pod A Draining Dual-Probe Hero Box -->
+          <g class="d-node d-node--sec" data-steps="3">
+            <rect class="d-box" x="548" y="130" width="162" height="80"/>
+            <rect class="d-accent-bar" x="548" y="130" width="162" height="3"/>
+            <g class="d-status-err">
+              <rect class="d-status-box" x="556" y="140" width="146" height="19"/>
+              <rect class="d-status-dot" x="562" y="147" width="5" height="5"/>
+              <text class="d-status-text" x="571" y="153">:7000/ready 200-&gt;503</text>
+            </g>
+            <g class="d-status-ok">
+              <rect class="d-status-box" x="556" y="164" width="146" height="19"/>
+              <rect class="d-status-dot" x="562" y="171" width="5" height="5"/>
+              <text class="d-status-text" x="571" y="177">TCP :8787 STAYS OPEN</text>
+            </g>
+            <text class="d-mono d-mono--sm" x="556" y="201">Drains LB · Liveness OK</text>
+          </g>
+
+          <!-- Pod B Serving v2 during T3 -->
+          <g class="d-node d-node--ok" data-steps="3">
+            <rect class="d-span-ok" x="548" y="236" width="162" height="58"/>
+            <text class="d-title d-title--sm d-title--ok" x="558" y="256">Pod B (v2) Serving</text>
+            <text class="d-mono d-mono--sm" x="558" y="272">Service :80 -&gt; :8787</text>
+            <text class="d-mono d-mono--sm" x="558" y="286">Ready for DO RPC</text>
+          </g>
+
+          <!-- ============================================================
+               T4: DO COMMIT FLUSH TO v1/ & HANDOFF TO Pod B (Step 4)
+               ============================================================ -->
+          <g class="d-node d-node--app" data-steps="4">
+            <rect class="d-box" x="724" y="134" width="138" height="72"/>
+            <rect class="d-accent-bar" x="724" y="134" width="138" height="3"/>
+            <text class="d-title d-title--sm d-title--app" x="734" y="154">Flush DO State</text>
+            <text class="d-mono d-mono--sm" x="734" y="171">stopTimeout: 8s</text>
+            <text class="d-mono d-mono--sm" x="734" y="187">Release DO locks</text>
+            <text class="d-mono d-mono--sm" x="734" y="201">after 20s delay</text>
+          </g>
+
+          <g class="d-node d-node--app" data-steps="4">
+            <rect class="d-box" x="724" y="234" width="138" height="64"/>
+            <rect class="d-accent-bar" x="724" y="234" width="138" height="3"/>
+            <text class="d-title d-title--sm d-title--app" x="734" y="254">Pod B Owns DOs</text>
+            <text class="d-mono d-mono--sm" x="734" y="271">RPC :7000 handoff</text>
+            <text class="d-mono d-mono--sm" x="734" y="287">Loads v1/ commits</text>
+          </g>
+
+          <g class="d-node d-node--store" data-steps="4">
+            <rect class="d-box" x="724" y="326" width="156" height="58"/>
+            <rect class="d-accent-bar" x="724" y="326" width="156" height="3"/>
+            <text class="d-title d-title--sm d-title--store" x="734" y="346">DO Commits Persisted</text>
+            <text class="d-mono d-mono--sm" x="734" y="362">v1/do/ CAS If-Match</text>
+            <text class="d-mono d-mono--sm d-mono--ok" x="734" y="376">[&#x2713; ZERO LOST WRITES]</text>
+          </g>
+
+          <g class="d-edge-group" data-steps="4">
+            <path class="d-edge d-edge--data d-edge--app" d="M 793 206 V 234" marker-end="url(#p5-arrow-app)"/>
+            <path class="d-pulse" d="M 793 206 V 234"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--app" x="757" y="212" width="72" height="14"/>
+            <text class="d-edge-label" x="793" y="222" text-anchor="middle">handoff</text>
+            <path class="d-edge d-edge--data d-edge--store" d="M 862 170 H 874 V 326" marker-end="url(#p5-arrow-store)"/>
+            <path class="d-pulse" d="M 862 170 H 874 V 326"/>
+          </g>
+
+          <!-- ============================================================
+               T5: CLEAN EXIT BEFORE 45s SIGKILL (Step 5)
+               ============================================================ -->
+          <g class="d-node d-node--ok" data-steps="5">
+            <rect class="d-box" x="894" y="50" width="114" height="58"/>
+            <rect class="d-accent-bar" x="894" y="50" width="114" height="3"/>
+            <text class="d-title d-title--sm d-title--ok" x="902" y="69">FleetAvailable</text>
+            <text class="d-mono d-mono--sm" x="902" y="85">updated == 2</text>
+            <text class="d-mono d-mono--sm" x="902" y="100">ready == 2</text>
+          </g>
+
+          <g class="d-node d-node--ok" data-steps="5">
+            <rect class="d-box" x="894" y="134" width="114" height="72"/>
+            <rect class="d-accent-bar" x="894" y="134" width="114" height="3"/>
+            <text class="d-title d-title--sm d-title--ok" x="902" y="154">[EXIT 0] Pod A</text>
+            <text class="d-mono d-mono--sm" x="902" y="172">~28s &lt; 45s</text>
+            <text class="d-mono d-mono--sm d-mono--ok" x="902" y="189">No SIGKILL</text>
+          </g>
+
+          <g class="d-node d-node--ok" data-steps="5">
+            <rect class="d-box" x="894" y="234" width="114" height="64"/>
+            <rect class="d-accent-bar" x="894" y="234" width="114" height="3"/>
+            <text class="d-title d-title--sm d-title--ok" x="902" y="254">HA=2 v2 Live</text>
+            <text class="d-mono d-mono--sm" x="902" y="271">Active WS</text>
+            <text class="d-mono d-mono--sm" x="902" y="287">reconnect</text>
+          </g>
+
+          <!-- ============================================================
+               LOWER SECTION: CALIBRATED 0s - 45s SHUTDOWN BUDGET RULER
+               Scale: x=44 (0s) to x=944 (45s) => 20 px/s
+               ============================================================ -->
+          <g class="d-node" data-steps="3 4 5">
+            <rect class="d-box" x="24" y="414" width="992" height="148"/>
+            <rect class="d-header-bg" x="24" y="414" width="992" height="26"/>
+            <line class="d-divider" x1="24" y1="440" x2="1016" y2="440"/>
+            <text class="d-zone-label" x="36" y="431">SHUTDOWN BUDGET (CEL): shutdownDelayMs 20s + clusterStopTimeout 8s + grace &gt;=5s &lt;= terminationGracePeriodSeconds 45s</text>
+            <text class="d-mono d-mono--sm d-mono--k8s" x="1004" y="431" text-anchor="end">progressDeadlineSeconds = 600s</text>
+
+            <!-- Segment 1: 0s..20s (400px) -->
+            <rect class="d-span-warn" x="44" y="454" width="400" height="46"/>
+            <text class="d-mono--strong d-mono--warn" x="244" y="473" text-anchor="middle">WORKERD_SHUTDOWN_DELAY_MS = 20s</text>
+            <text class="d-mono d-mono--sm" x="244" y="490" text-anchor="middle">:7000/ready = 503 (LB drain) · TCP :8787 OPEN</text>
+
+            <!-- Segment 2: 20s..28s (160px) -->
+            <rect class="d-span-app" x="444" y="454" width="160" height="46"/>
+            <text class="d-mono--strong d-mono--app" x="524" y="473" text-anchor="middle">STOP TIMEOUT: 8s</text>
+            <text class="d-mono d-mono--sm" x="524" y="490" text-anchor="middle">DO flush &amp; handoff</text>
+
+            <!-- Segment 3: 28s..33s (100px) -->
+            <rect class="d-span-err" x="604" y="454" width="100" height="46"/>
+            <text class="d-mono--strong d-mono--err" x="654" y="473" text-anchor="middle">CEL &gt;= 5s</text>
+            <text class="d-mono d-mono--sm" x="654" y="490" text-anchor="middle">min margin</text>
+
+            <!-- Segment 4: 33s..45s (240px) -->
+            <rect class="d-bar-headroom" x="704" y="454" width="240" height="46"/>
+            <text class="d-mono--strong d-mono--ok" x="824" y="473" text-anchor="middle">12s SAFETY HEADROOM</text>
+            <text class="d-mono d-mono--sm" x="824" y="490" text-anchor="middle">Exits cleanly before SIGKILL</text>
+
+            <!-- Red SIGKILL Barrier at 45s (x=944) -->
+            <path class="d-dim--err" d="M 944 446 V 526"/>
+            <text class="d-mono--strong d-mono--err" x="952" y="473">SIGKILL</text>
+            <text class="d-mono d-mono--sm d-mono--err" x="952" y="489">45s cap</text>
+
+            <!-- Architectural Dimension Lines with 45 deg Ticks -->
+            <path class="d-dim" d="M 44 516 H 444" marker-start="url(#p5-tick)" marker-end="url(#p5-tick)"/>
+            <path class="d-dim" d="M 444 516 H 604" marker-end="url(#p5-tick)"/>
+            <path class="d-dim" d="M 604 516 H 704" marker-end="url(#p5-tick)"/>
+            <path class="d-dim" d="M 704 516 H 944" marker-end="url(#p5-tick)"/>
+
+            <text class="d-dim-text" x="44" y="532" text-anchor="middle">0s</text>
+            <text class="d-dim-text d-mono--warn" x="444" y="532" text-anchor="middle">20s</text>
+            <text class="d-dim-text d-mono--app" x="604" y="532" text-anchor="middle">28s</text>
+            <text class="d-dim-text d-mono--err" x="704" y="532" text-anchor="middle">33s</text>
+            <text class="d-dim-text d-mono--err" x="944" y="532" text-anchor="middle">45s</text>
+
+            <text class="d-sub d-sub--muted" x="36" y="551">Why TCP :8787 for liveness? GET :7000/ready flips to 503 on SIGTERM to drain Service; probing /ready for liveness would kill draining DOs.</text>
+          </g>
+        </svg>
+      </div>
+
+      <div class="diag-inspector" role="status" aria-live="polite">
+        <span class="diag-inspector-step" data-role="step-badge">STEP 00/05 · OVERVIEW</span>
+        <span class="diag-inspector-text" data-role="step-text">Full HA rollout sequence and CEL-enforced SHUTDOWN BUDGET (20s shutdownDelayMs + 8s clusterStopTimeout + &gt;=5s margin &lt;= 45s terminationGracePeriodSeconds).</span>
+      </div>
+
+      <div class="diag-controls" role="toolbar" aria-label="Diagram step controls">
+        <div class="diag-transport">
+          <button type="button" class="d-btn d-btn--play" data-action="play" aria-pressed="false">Play</button>
+          <button type="button" class="d-btn" data-action="prev" aria-label="Previous step">&larr; Prev</button>
+          <button type="button" class="d-btn" data-action="next" aria-label="Next step">Next &rarr;</button>
+          <button type="button" class="d-btn" data-action="reset" aria-label="Show full overview">Reset (0)</button>
+        </div>
+        <div class="diag-scrubber-wrap">
+          <label class="sr-only" for="scrub-05">Diagram timeline step</label>
+          <input id="scrub-05" class="diag-scrubber" type="range" min="0" max="5" step="1" value="0" data-role="scrubber">
+        </div>
+        <div class="diag-pills" role="tablist" aria-label="Jump to step">
+          <button type="button" class="d-pill is-current" role="tab" aria-selected="true" data-goto="0">00 All</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="1">01 maxSurge: 1</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="2">02 Lease + 10s</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="3">03 SIGTERM 503/OPEN</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="4">04 DO Handoff</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="5">05 Clean Exit &lt;45s</button>
+        </div>
+      </div>
+
+      <ol class="diag-captions">
+        <li data-caption-step="0" data-label="OVERVIEW">Full HA rollout sequence and CEL-enforced SHUTDOWN BUDGET (20s shutdownDelayMs + 8s clusterStopTimeout + &gt;=5s margin &lt;= 45s terminationGracePeriodSeconds).</li>
+        <li data-caption-step="1" data-label="MAXSURGE: 1">Deployment strategy (maxSurge: 1, maxUnavailable: 0) starts surge Pod B (v2) while Pod A (v1) continues serving HTTP :8787 and hosting active Durable Objects with zero interruption.</li>
+        <li data-caption-step="2" data-label="LEASE + 10S">Pod B (v2) acquires its CAS cluster lease under v1/nodes/, passes GET :7000/ready = 200, and waits minReadySeconds: 10s (ceil(8s) + 2s) before Deployment marks it available.</li>
+        <li data-caption-step="3" data-label="SIGTERM 503/OPEN">Deployment sends SIGTERM to Pod A: GET :7000/ready flips 200 -&gt; 503 to drain Service endpoints, while TCP :8787 stays OPEN so livenessProbe never kills draining Durable Objects during the 20s shutdownDelayMs window.</li>
+        <li data-caption-step="4" data-label="DO HANDOFF">After the 20s LB drain delay, Pod A flushes final Durable Object commits via CAS If-Match to v1/do/ within clusterStopTimeoutMs (8s) and hands ownership over RPC :7000 to Pod B (v2).</li>
+        <li data-caption-step="5" data-label="CLEAN EXIT &lt;45S">Pod A exits cleanly (~28s) well ahead of the 45s SIGKILL cap (CEL enforces &gt;=5s margin; progressDeadlineSeconds=600s), leaving the HA=2 v2 fleet FleetAvailable=True.</li>
+      </ol>
+    </section>
+
+    <footer class="plate-footer">
+      <span>SPEC-KMD &middot; FIG. 05 &middot; Ground truth: docs/architecture.md &amp; docs/api-reference.md</span>
+      <div class="plate-footer-links">
+        <a href="./04-secrets-refcache.html">&larr; Prev: FIG. 04 Secrets &amp; RefCache</a>
+        <a href="../index.html#diagrams">Atlas</a>
+        <a href="./06-security-cas-purge.html">Next: FIG. 06 Security, CAS &amp; Purge &rarr;</a>
+      </div>
+    </footer>
+  </main>
+</body>
+</html>

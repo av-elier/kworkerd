@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>FIG. 03 · Worker Pod Anatomy, OCI Staging &amp; RAM-only /app — kworkerd</title>
+  <link rel="icon" type="image/svg+xml" href="../icon.svg">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../diagram.css">
+  <script src="../diagram.js" defer></script>
+</head>
+<body class="plate-page">
+  <a class="skip-link" href="#plate-03">Skip to diagram</a>
+
+  <header class="plate-topbar">
+    <div class="plate-topbar-inner">
+      <a class="plate-brand" href="../index.html#diagrams">
+        <img class="plate-brand-icon" src="../icon.svg" width="26" height="26" alt="">
+        <span>kworkerd</span>
+        <span class="plate-brand-back">&larr; Atlas</span>
+      </a>
+      <nav class="plate-nav" aria-label="Diagram plates">
+        <span class="plate-nav-label">Plates</span>
+        <a class="plate-nav-link" href="./01-business-value-flow.html">01</a>
+        <a class="plate-nav-link" href="./02-architecture-c4.html">02</a>
+        <a class="plate-nav-link" href="./03-pod-staging-anatomy.html" aria-current="page">03</a>
+        <a class="plate-nav-link" href="./04-secrets-refcache.html">04</a>
+        <a class="plate-nav-link" href="./05-do-handoff-rollout.html">05</a>
+        <a class="plate-nav-link" href="./06-security-cas-purge.html">06</a>
+      </nav>
+      <div class="plate-actions">
+        <button type="button" id="theme-toggle" class="plate-theme-btn" aria-pressed="false">[DARK]</button>
+      </div>
+    </div>
+    <div class="plate-spectral-rule" aria-hidden="true"></div>
+  </header>
+
+  <main class="plate-main">
+    <div class="plate-lead">
+      <p class="plate-lead-text">
+        Cross-section of a <code>PSS restricted (UID 65532, readOnlyRootFilesystem: true)</code> Worker Pod: from digest-pinned OCI pull via <code>originGuardTransport</code> and verify-before-extract in <code>stage-tmp</code> to canonical <code>wrangler.json</code> compilation into RAM-only <code>tmpfs /app</code> mounted RO in <code>workerd</code>.
+      </p>
+      <p class="plate-kbd-hint">Keys: <kbd>&larr;</kbd> <kbd>&rarr;</kbd> step &middot; <kbd>Space</kbd> play &middot; <kbd>0</kbd>&ndash;<kbd>5</kbd> jump</p>
+    </div>
+
+    <section class="diag-plate" id="plate-03" data-diagram="03-pod-staging-anatomy" data-step="0" data-steps="5" tabindex="0" aria-labelledby="plate-03-title">
+      <header class="diag-head">
+        <div class="diag-meta">
+          <span class="diag-fig">FIG. 03</span>
+          <span class="diag-cat">[CORE 1/4]</span>
+          <h1 class="diag-title" id="plate-03-title">Worker Pod Anatomy, OCI Staging &amp; RAM-only /app</h1>
+        </div>
+        <div class="diag-domains" aria-label="Semantic domains">
+          <span class="dom-chip dom-chip--app">APP/JS</span>
+          <span class="dom-chip dom-chip--k8s">K8S CTRL</span>
+          <span class="dom-chip dom-chip--store">CAS STORE</span>
+          <span class="dom-chip dom-chip--sec">SEC/ISO</span>
+        </div>
+      </header>
+
+      <div class="diag-viewport">
+        <svg class="diag-svg" viewBox="0 0 1040 580" role="img" aria-describedby="plate-03-desc">
+          <title>Worker Pod Anatomy, OCI Staging Pipeline, and RAM-only /app Volume</title>
+          <desc id="plate-03-desc">Layered cross-section of a PSS restricted (UID 65532, readOnlyRootFilesystem: true) Worker Pod showing stage initContainer (ContractVersion=4) pulling @sha256: via originGuardTransport and system CAs, verifying SHA-256 and sizes in disk scratch stage-tmp with os.OpenRoot, normalizing wrangler.jsonc to wrangler.json across the 19 cluster keys with no_bundle: true, compiling overlay.json into emptyDir: Memory tmpfs /app mounted read-only into cloudflare/workerd running --data-dir=/data, HTTP :8787, and HMAC cluster RPC :7000.</desc>
+
+          <defs>
+            <pattern id="p3-pat-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+              <path class="d-grid-line" d="M 24 0 H 0 V 24"/>
+            </pattern>
+            <pattern id="p3-pat-tmpfs" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line class="d-pat-tmpfs" x1="0" y1="0" x2="0" y2="7"/>
+            </pattern>
+            <pattern id="p3-pat-sec" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+              <line class="d-pat-sec" x1="0" y1="0" x2="0" y2="10"/>
+            </pattern>
+            <pattern id="p3-pat-store" width="10" height="10" patternUnits="userSpaceOnUse">
+              <path class="d-pat-store" d="M 0 0 L 10 10 M 10 0 L 0 10"/>
+            </pattern>
+            <pattern id="p3-pat-sandbox" width="12" height="12" patternUnits="userSpaceOnUse">
+              <path class="d-pat-sandbox" d="M 4 6 H 8 M 6 4 V 8"/>
+            </pattern>
+            <marker id="p3-arrow-app" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-app" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p3-arrow-k8s" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-k8s" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p3-arrow-store" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-store" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p3-arrow-sec" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-sec" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p3-arrow-ink" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <polygon class="d-m-ink" points="0,1 8,4 0,7"/>
+            </marker>
+            <marker id="p3-pin" viewBox="0 0 6 6" refX="3" refY="3" markerWidth="5" markerHeight="5">
+              <rect class="d-m-ink" x="1" y="1" width="4" height="4"/>
+            </marker>
+            <marker id="p3-tick" viewBox="0 0 8 8" refX="4" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <line class="d-m-tick" x1="1" y1="7" x2="7" y2="1"/>
+            </marker>
+          </defs>
+
+          <!-- Canvas & Grid -->
+          <rect class="d-canvas" x="0" y="0" width="1040" height="580"/>
+          <rect x="0" y="0" width="1040" height="580" fill="url(#p3-pat-grid)"/>
+
+          <!-- Corner Registration Marks -->
+          <g class="d-regmarks" aria-hidden="true">
+            <path class="d-regmark" d="M 8 14 H 20 M 14 8 V 20"/>
+            <path class="d-regmark" d="M 1020 14 H 1032 M 1026 8 V 20"/>
+            <path class="d-regmark" d="M 8 566 H 20 M 14 560 V 572"/>
+            <path class="d-regmark" d="M 1020 566 H 1032 M 1026 560 V 572"/>
+          </g>
+
+          <!-- ============================================================
+               LEFT EXTERNAL INPUTS TO POD
+               ============================================================ -->
+          <!-- OCI Registry Input (Step 1) -->
+          <g class="d-node d-node--app d-node--artifact" data-steps="1">
+            <polygon class="d-box" points="24,96 198,96 210,108 210,196 24,196"/>
+            <rect class="d-accent-bar" x="24" y="96" width="174" height="3"/>
+            <text class="d-title d-title--sm d-title--app" x="34" y="117">OCI Registry (HTTPS)</text>
+            <text class="d-mono d-mono--sm" x="34" y="135">@sha256:&lt;64-hex&gt;</text>
+            <text class="d-mono d-mono--sm" x="34" y="152">System Root CAs only</text>
+            <text class="d-deny-text" x="34" y="170">[&#x2715; NO BUCKET SSL_CERT]</text>
+            <text class="d-sub d-sub--muted" x="34" y="186">Optional pullSecretRefs</text>
+          </g>
+
+          <!-- Projected Env Inputs (Step 4) -->
+          <g class="d-node d-node--k8s" data-steps="4">
+            <rect class="d-box" x="24" y="214" width="186" height="122"/>
+            <rect class="d-accent-bar" x="24" y="214" width="186" height="3"/>
+            <text class="d-title d-title--sm d-title--k8s" x="34" y="235">Projected stage Inputs</text>
+            <text class="d-mono d-mono--sm" x="34" y="253">&lt;name&gt;-env overlay.json</text>
+            <text class="d-mono d-mono--sm d-mono--k8s" x="34" y="270">ContractVersion = 4</text>
+            <text class="d-mono d-mono--sm" x="34" y="287">cm/%04d (ConfigMaps)</text>
+            <text class="d-mono d-mono--sm" x="34" y="304">sec/%04d (0400 Secrets)</text>
+            <text class="d-sub d-sub--muted" x="34" y="322">--env-refs-dir (stage only)</text>
+          </g>
+
+          <!-- workerd-only Mounts (Step 5) -->
+          <g class="d-node d-node--sec" data-steps="5">
+            <rect class="d-box" x="24" y="420" width="186" height="122"/>
+            <rect class="d-accent-bar" x="24" y="420" width="186" height="3"/>
+            <text class="d-title d-title--sm d-title--sec" x="34" y="441">workerd-Only Mounts</text>
+            <text class="d-mono d-mono--sm" x="34" y="460">WORKERD_CLUSTER_KEY</text>
+            <text class="d-mono d-mono--sm" x="34" y="477">AWS_CREDENTIALS_FILE</text>
+            <text class="d-mono d-mono--sm" x="34" y="494">SSL_CERT_FILE (bucket)</text>
+            <text class="d-mono d-mono--sm" x="34" y="511">bare &lt;NAME&gt; env vars</text>
+            <text class="d-sub d-sub--muted" x="34" y="529">Never mounted in stage</text>
+          </g>
+
+          <!-- ============================================================
+               MAIN WORKER POD CROSS-SECTION
+               ============================================================ -->
+          <g class="d-zone d-zone--pod" data-persist="always">
+            <rect class="d-zone-rect" x="250" y="24" width="766" height="532"/>
+            <rect class="d-zone-tab" x="250" y="24" width="766" height="26"/>
+            <text class="d-zone-label d-zone-label--inv" x="262" y="41">WORKER POD · PSS RESTRICTED (UID 65532 · RO ROOTFS · DROP ALL · AUTOMOUNT SA: FALSE)</text>
+          </g>
+
+          <!-- initContainer: stage Zone -->
+          <g class="d-zone d-zone--k8s" data-steps="1 2 3 4">
+            <rect class="d-zone-rect" x="266" y="64" width="734" height="224"/>
+            <rect class="d-zone-tab" x="266" y="64" width="568" height="20"/>
+            <text class="d-zone-label d-zone-label--k8s" x="274" y="77">INITCONTAINER: STAGE (cmd/stager · distroless · ContractVersion=4 · 0 K8s API)</text>
+          </g>
+
+          <!-- Stage Step 1: Pull @sha256: -->
+          <g class="d-node d-node--app" data-steps="1">
+            <rect class="d-box" x="280" y="96" width="182" height="100"/>
+            <rect class="d-accent-bar" x="280" y="96" width="182" height="3"/>
+            <text class="d-title d-title--sm d-title--app" x="290" y="116">1. Pull @sha256:</text>
+            <text class="d-mono d-mono--sm" x="290" y="134">originGuardTransport</text>
+            <text class="d-sub d-sub--sm" x="290" y="151">Strips Auth on cross-origin</text>
+            <text class="d-sub d-sub--sm" x="290" y="166">&amp; A-&gt;B-&gt;A redirects</text>
+            <text class="d-mono d-mono--sm" x="290" y="184">HTTPS + System CAs</text>
+          </g>
+
+          <!-- Stage Step 2: Verify-before-extract -->
+          <g class="d-node d-node--sec" data-steps="2">
+            <rect class="d-box" x="490" y="96" width="230" height="100"/>
+            <rect class="d-accent-bar" x="490" y="96" width="230" height="3"/>
+            <text class="d-title d-title--sm d-title--sec" x="500" y="116">2. Verify-Before-Extract</text>
+            <text class="d-mono d-mono--sm" x="500" y="134">Scratch: stage-tmp (disk emptyDir)</text>
+            <text class="d-mono d-mono--sm" x="500" y="150">SHA-256 + size check (exit 21)</text>
+            <text class="d-mono d-mono--sm" x="500" y="166">os.OpenRoot kernel confinement</text>
+            <text class="d-deny-text" x="500" y="184">[&#x2715; SYMLINKS / TRAVERSAL / DEVICES]</text>
+          </g>
+
+          <!-- Stage Step 3: Normalize wrangler.json -->
+          <g class="d-node d-node--k8s" data-steps="3">
+            <rect class="d-box" x="748" y="96" width="238" height="100"/>
+            <rect class="d-accent-bar" x="748" y="96" width="238" height="3"/>
+            <text class="d-title d-title--sm d-title--k8s" x="758" y="116">3. Normalize Wrangler</text>
+            <text class="d-mono d-mono--sm" x="758" y="134">wrangler.jsonc -&gt; wrangler.json</text>
+            <text class="d-mono d-mono--sm" x="758" y="150">19 cluster + 8 deploy-only keys</text>
+            <text class="d-mono d-mono--sm" x="758" y="166">no_bundle: true · name=&lt;meta&gt;</text>
+            <text class="d-mono d-mono--sm" x="758" y="184">compat_date &gt;= 2024-04-03</text>
+          </g>
+
+          <!-- Stage Step 4: Compile overlay.json -->
+          <g class="d-node d-node--sec" data-steps="4">
+            <rect class="d-box" x="280" y="214" width="440" height="62"/>
+            <rect class="d-accent-bar" x="280" y="214" width="4" height="62"/>
+            <text class="d-title d-title--sm d-title--sec" x="294" y="233">4. Merge overlay.json (ContractVersion=4) -&gt; tmpfs /app</text>
+            <text class="d-mono d-mono--sm" x="294" y="250">Precedence: wrangler vars &lt; configMapRefs &lt; vars &lt; secretRefs</text>
+            <text class="d-mono d-mono--sm" x="294" y="266">os.OpenRoot cm/%04d &amp; sec/%04d · Max 2 MiB raw · 0 secret logs</text>
+          </g>
+
+          <!-- Fail-fast Exit Codes Reference -->
+          <g class="d-node d-node--muted" data-steps="2 3 4">
+            <rect class="d-box" x="748" y="214" width="238" height="62"/>
+            <rect class="d-accent-bar" x="748" y="214" width="238" height="3"/>
+            <text class="d-title d-title--sm" x="758" y="233">Fail-Fast Stager Exits</text>
+            <text class="d-mono d-mono--sm" x="758" y="250">10 WranglerInvalid · 11 Conflict</text>
+            <text class="d-mono d-mono--sm" x="758" y="266">12 TooLarge · 20/21 Contract/SHA</text>
+          </g>
+
+          <!-- ============================================================
+               VOLUME MEMBRANE: RAM tmpfs /app & emptyDir /data
+               ============================================================ -->
+          <!-- RAM-backed tmpfs /app -->
+          <g class="d-node d-node--sec" data-steps="4 5">
+            <rect x="280" y="312" width="440" height="80" fill="url(#p3-pat-tmpfs)"/>
+            <rect class="d-box" x="280" y="312" width="440" height="80"/>
+            <rect class="d-accent-bar" x="280" y="312" width="440" height="3"/>
+            <text class="d-title d-title--sm d-title--sec" x="292" y="333">emptyDir: { medium: Memory } · /app (default 128Mi)</text>
+            <text class="d-mono d-mono--sm" x="292" y="352">Canonical wrangler.json (secretRefs in RAM) + main.js + Wasm</text>
+            <text class="d-mono d-mono--sm d-mono--ok" x="292" y="372">[&#x2713; 0 B SECRETS ON NODE DISK · RAM-ONLY LIFETIME]</text>
+            <g class="d-port d-port--sec">
+              <rect class="d-port-box" x="634" y="319" width="76" height="16"/>
+              <text class="d-port-text" x="672" y="330" text-anchor="middle">RW (stage)</text>
+            </g>
+            <g class="d-port d-port--app">
+              <rect class="d-port-box" x="622" y="370" width="88" height="16"/>
+              <text class="d-port-text" x="666" y="381" text-anchor="middle">RO (workerd)</text>
+            </g>
+          </g>
+
+          <!-- emptyDir /data -->
+          <g class="d-node d-node--store" data-steps="5">
+            <rect x="748" y="312" width="238" height="80" fill="url(#p3-pat-store)"/>
+            <rect class="d-box" x="748" y="312" width="238" height="80"/>
+            <rect class="d-accent-bar" x="748" y="312" width="238" height="3"/>
+            <text class="d-title d-title--sm d-title--store" x="758" y="333">emptyDir: /data (1Gi)</text>
+            <text class="d-mono d-mono--sm" x="758" y="351">--data-dir=/data (RW)</text>
+            <text class="d-sub d-sub--sm" x="758" y="368">Local DO/D1/Workflows</text>
+            <text class="d-sub d-sub--sm" x="758" y="383">SQLite &amp; Cache API state</text>
+          </g>
+
+          <!-- ============================================================
+               LOWER HALF: container: workerd (Step 5)
+               ============================================================ -->
+          <g class="d-node d-node--app" data-steps="5">
+            <rect class="d-box" x="280" y="420" width="706" height="122"/>
+            <rect class="d-accent-bar" x="280" y="420" width="706" height="3"/>
+            <rect class="d-header-bg" x="281" y="423" width="704" height="24"/>
+            <text class="d-title d-title--sm d-title--app" x="292" y="439">container: workerd (docker.io/cloudflare/workerd@sha256: · RO RootFS)</text>
+            <text class="d-mono d-mono--sm" x="974" y="439" text-anchor="end">V8 Single-Thread</text>
+
+            <rect class="d-box--code" x="294" y="454" width="678" height="26"/>
+            <text class="d-mono d-mono--sm" x="304" y="471">workerd serve /app --socket-addr=http=*:8787 --experimental --cluster-addr=$(POD_IP):7000 --data-dir=/data</text>
+
+            <!-- 3 Runtime Port Pins -->
+            <g class="d-port d-port--app">
+              <rect class="d-port-box" x="294" y="490" width="214" height="40"/>
+              <text class="d-port-text" x="304" y="506">HTTP :8787</text>
+              <text class="d-mono d-mono--sm" x="304" y="522">Service :80 · TCP Liveness</text>
+            </g>
+            <g class="d-port d-port--sec">
+              <rect class="d-port-box" x="520" y="490" width="230" height="40"/>
+              <text class="d-port-text" x="530" y="506">CLUSTER RPC :7000</text>
+              <text class="d-mono d-mono--sm" x="530" y="522">HMAC Key · GET /ready (2s)</text>
+            </g>
+            <g class="d-port d-port--store">
+              <rect class="d-port-box" x="762" y="490" width="210" height="40"/>
+              <text class="d-port-text" x="772" y="506">CAS BUCKET v1/</text>
+              <text class="d-mono d-mono--sm" x="772" y="522">s3:// or gs:// &lt;ns&gt;/&lt;name&gt;/</text>
+            </g>
+          </g>
+
+          <!-- ============================================================
+               ORTHOGONAL EDGES (Zero Crossings)
+               ============================================================ -->
+          <!-- OCI Registry -> Stage 1 -->
+          <g class="d-edge-group" data-steps="1">
+            <path class="d-edge d-edge--data d-edge--app" d="M 210 146 H 280" marker-end="url(#p3-arrow-app)"/>
+            <path class="d-pulse" d="M 210 146 H 280"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--app" x="215" y="124" width="54" height="15"/>
+            <text class="d-edge-label" x="242" y="135" text-anchor="middle">HTTPS</text>
+          </g>
+
+          <!-- Stage 1 -> Stage 2 -->
+          <g class="d-edge-group" data-steps="1 2">
+            <path class="d-edge d-edge--data d-edge--sec" d="M 462 146 H 490" marker-end="url(#p3-arrow-sec)"/>
+            <path class="d-pulse" d="M 462 146 H 490"/>
+          </g>
+
+          <!-- Stage 2 -> Stage 3 -->
+          <g class="d-edge-group" data-steps="2 3">
+            <path class="d-edge d-edge--data d-edge--k8s" d="M 720 146 H 748" marker-end="url(#p3-arrow-k8s)"/>
+            <path class="d-pulse" d="M 720 146 H 748"/>
+          </g>
+
+          <!-- Stage 3 -> Stage 4 (clean step in column gap x=734) -->
+          <g class="d-edge-group" data-steps="3 4">
+            <path class="d-edge d-edge--data d-edge--k8s" d="M 748 178 H 734 V 245 H 720" marker-end="url(#p3-arrow-k8s)"/>
+            <path class="d-pulse" d="M 748 178 H 734 V 245 H 720"/>
+          </g>
+
+          <!-- Projected Inputs -> Stage 4 -->
+          <g class="d-edge-group" data-steps="4">
+            <path class="d-edge d-edge--data d-edge--k8s" d="M 210 245 H 280" marker-end="url(#p3-arrow-k8s)"/>
+            <path class="d-pulse" d="M 210 245 H 280"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--k8s" x="216" y="224" width="52" height="15"/>
+            <text class="d-edge-label" x="242" y="235" text-anchor="middle">0400</text>
+          </g>
+
+          <!-- Stage 4 -> RAM tmpfs /app -->
+          <g class="d-edge-group" data-steps="4">
+            <path class="d-edge d-edge--data d-edge--sec" d="M 500 276 V 312" marker-end="url(#p3-arrow-sec)"/>
+            <path class="d-pulse" d="M 500 276 V 312"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--sec" x="448" y="286" width="104" height="15"/>
+            <text class="d-edge-label" x="500" y="297" text-anchor="middle">write RAM /app</text>
+          </g>
+
+          <!-- RAM tmpfs /app -> workerd -->
+          <g class="d-edge-group" data-steps="5">
+            <path class="d-edge d-edge--data d-edge--app" d="M 500 392 V 420" marker-end="url(#p3-arrow-app)"/>
+            <path class="d-pulse" d="M 500 392 V 420"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--app" x="454" y="398" width="92" height="15"/>
+            <text class="d-edge-label" x="500" y="409" text-anchor="middle">mount RO /app</text>
+          </g>
+
+          <!-- emptyDir /data -> workerd -->
+          <g class="d-edge-group" data-steps="5">
+            <path class="d-edge d-edge--data d-edge--store" d="M 867 392 V 420" marker-end="url(#p3-arrow-store)"/>
+            <path class="d-pulse" d="M 867 392 V 420"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--store" x="814" y="398" width="106" height="15"/>
+            <text class="d-edge-label" x="867" y="409" text-anchor="middle">--data-dir=/data</text>
+          </g>
+
+          <!-- workerd-only Mounts -> workerd -->
+          <g class="d-edge-group" data-steps="5">
+            <path class="d-edge d-edge--data d-edge--sec" d="M 210 480 H 280" marker-end="url(#p3-arrow-sec)"/>
+            <path class="d-pulse" d="M 210 480 H 280"/>
+            <rect class="d-edge-label-bg d-edge-label-bg--sec" x="216" y="458" width="52" height="15"/>
+            <text class="d-edge-label" x="242" y="469" text-anchor="middle">env/RO</text>
+          </g>
+        </svg>
+      </div>
+
+      <div class="diag-inspector" role="status" aria-live="polite">
+        <span class="diag-inspector-step" data-role="step-badge">STEP 00/05 · OVERVIEW</span>
+        <span class="diag-inspector-text" data-role="step-text">Complete Worker Pod cross-section: PSS restricted (UID 65532, readOnlyRootFilesystem: true) isolating OCI pull, digest verification, Wrangler normalization, RAM-only /app, and workerd runtime.</span>
+      </div>
+
+      <div class="diag-controls" role="toolbar" aria-label="Diagram step controls">
+        <div class="diag-transport">
+          <button type="button" class="d-btn d-btn--play" data-action="play" aria-pressed="false">Play</button>
+          <button type="button" class="d-btn" data-action="prev" aria-label="Previous step">&larr; Prev</button>
+          <button type="button" class="d-btn" data-action="next" aria-label="Next step">Next &rarr;</button>
+          <button type="button" class="d-btn" data-action="reset" aria-label="Show full overview">Reset (0)</button>
+        </div>
+        <div class="diag-scrubber-wrap">
+          <label class="sr-only" for="scrub-03">Diagram timeline step</label>
+          <input id="scrub-03" class="diag-scrubber" type="range" min="0" max="5" step="1" value="0" data-role="scrubber">
+        </div>
+        <div class="diag-pills" role="tablist" aria-label="Jump to step">
+          <button type="button" class="d-pill is-current" role="tab" aria-selected="true" data-goto="0">00 All</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="1">01 Pull @sha256</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="2">02 Verify Extract</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="3">03 Wrangler Norm</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="4">04 Overlay-&gt;tmpfs</button>
+          <button type="button" class="d-pill" role="tab" aria-selected="false" data-goto="5">05 workerd Run</button>
+        </div>
+      </div>
+
+      <ol class="diag-captions">
+        <li data-caption-step="0" data-label="OVERVIEW">Complete Worker Pod cross-section: PSS restricted (UID 65532, readOnlyRootFilesystem: true) isolating OCI pull, digest verification, Wrangler normalization, RAM-only /app, and workerd runtime.</li>
+        <li data-caption-step="1" data-label="PULL @SHA256">initContainer stage (ContractVersion=4) pulls the digest-pinned @sha256: bundle over HTTPS using originGuardTransport (stripping Authorization across origin changes and A-&gt;B-&gt;A redirects) with system root CAs only.</li>
+        <li data-caption-step="2" data-label="VERIFY EXTRACT">Layers are verified for exact SHA-256 and byte size in disk-backed scratch stage-tmp before any tar entry is extracted (exit 21 on DigestMismatch); os.OpenRoot rejects symlinks, hardlinks, devices, and path traversal.</li>
+        <li data-caption-step="3" data-label="WRANGLER NORM">The stager strips JSONC comments/trailing commas to emit canonical wrangler.json, enforces no_bundle: true, name=&lt;metadata.name&gt;, compatibility_date &gt;= 2024-04-03, and allows only the 19 cluster keys (+ 8 deploy-only keys).</li>
+        <li data-caption-step="4" data-label="OVERLAY -&gt; TMPFS">stage reads non-secret overlay.json (ContractVersion=4) and kernel-confined cm/%04d + 0400 sec/%04d volumes, merging vars directly into RAM-backed emptyDir: Memory (/app) with zero secret bytes on node disk.</li>
+        <li data-caption-step="5" data-label="WORKERD RUN">cloudflare/workerd mounts /app read-only and /data read-write (--data-dir=/data), receives WORKERD_CLUSTER_KEY, bucket creds, and bare &lt;NAME&gt; secrets, and serves HTTP :8787 alongside HMAC-authenticated cluster RPC :7000.</li>
+      </ol>
+    </section>
+
+    <footer class="plate-footer">
+      <span>SPEC-KMD &middot; FIG. 03 &middot; Ground truth: docs/architecture.md &amp; docs/security.md</span>
+      <div class="plate-footer-links">
+        <a href="./02-architecture-c4.html">&larr; Prev: FIG. 02 Architecture C4</a>
+        <a href="../index.html#diagrams">Atlas</a>
+        <a href="./04-secrets-refcache.html">Next: FIG. 04 Secrets &amp; RefCache &rarr;</a>
+      </div>
+    </footer>
+  </main>
+</body>
+</html>

@@ -1,0 +1,898 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+    kworkerd.io/spec-version: v1alpha1
+  name: workers.kworkerd.io
+spec:
+  group: kworkerd.io
+  names:
+    kind: Worker
+    listKind: WorkerList
+    plural: workers
+    shortNames:
+    - wk
+    singular: worker
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.readyReplicas
+      name: Available
+      type: integer
+    - jsonPath: .status.desiredReplicas
+      name: Desired
+      type: integer
+    - jsonPath: .status.serviceName
+      name: Service
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Worker declares a single cloudflare/workerd cluster fleet on Kubernetes.
+          Each Worker maps 1:1 to a workerd cluster rooted at
+          <ClusterStore.spec.bucket>/<namespace>/<metadata.name>/, authenticated with
+          a unique operator-generated WORKERD_CLUSTER_KEY, exposed via a ClusterIP
+          Service (:80 -> :8787), and protected on its unencrypted cluster RPC port
+          (:7000) by a managed NetworkPolicy. Application bindings stay in native
+          wrangler.json / wrangler.jsonc ("no_bundle": true) and code is staged into
+          pod-local RAM-backed /app without in-cluster esbuild or per-Worker workerd
+          image rebuilds.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              env:
+                description: |-
+                  Kubernetes-native Worker vars and Secrets Store overlay so the same
+                  immutable OCI digest promotes cleanly across dev/staging/prod without
+                  secrets in Git, Worker CRs, OCI artifacts, node disk, or the ClusterStore
+                  bucket.
+                properties:
+                  configMapRefs:
+                    description: |-
+                      Same-namespace Kubernetes ConfigMaps merged into wrangler.json vars inside
+                      the pod-local RAM-backed /app volume. Duplicate keys within configMapRefs
+                      fail staging.
+                    items:
+                      properties:
+                        keys:
+                          description: |-
+                            Optional allowlist/rename mapping of ConfigMap keys. When omitted, all keys
+                            in the ConfigMap are imported.
+                          items:
+                            properties:
+                              as:
+                                pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                                type: string
+                              key:
+                                minLength: 1
+                                type: string
+                            required:
+                            - key
+                            type: object
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - key
+                          x-kubernetes-list-type: map
+                        name:
+                          minLength: 1
+                          type: string
+                        optional:
+                          default: false
+                          type: boolean
+                        prefix:
+                          description: Optional identifier prefix prepended to imported
+                            keys.
+                          pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  secretRefs:
+                    description: |-
+                      Same-namespace Kubernetes Secrets merged into wrangler.json vars inside the
+                      pod-local RAM-backed /app volume (medium: Memory) for Workers reading
+                      synchronous env.MY_SECRET strings. Values never touch node disk or the
+                      ClusterStore bucket. For native workerd Secrets Store bindings (await
+                      env.MY_SECRET.get()), prefer secretsStoreRefs.
+                    items:
+                      properties:
+                        keys:
+                          description: |-
+                            Optional allowlist/rename mapping of Secret keys. When omitted, all keys in
+                            the Secret are imported.
+                          items:
+                            properties:
+                              as:
+                                pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                                type: string
+                              key:
+                                minLength: 1
+                                type: string
+                            required:
+                            - key
+                            type: object
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - key
+                          x-kubernetes-list-type: map
+                        name:
+                          minLength: 1
+                          type: string
+                        optional:
+                          default: false
+                          type: boolean
+                        prefix:
+                          description: Optional identifier prefix prepended to imported
+                            keys.
+                          pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  secretsStoreRefs:
+                    description: |-
+                      Native workerd Secrets Store integration. Same-namespace Kubernetes Secrets
+                      injected directly into the workerd container as bare <NAME> environment
+                      variables (1:1 upper-cased, non-alphanumerics replaced with "_", matching
+                      wrangler.json secrets_store_secrets secret_name; workerd 2026-12-17 removed
+                      the WORKERD_SECRET_ prefix). Read at startup into memory and never written
+                      to wrangler.json, disk, or the ClusterStore bucket. Reserved operator/runtime
+                      names and normalized names starting with a digit are rejected controller-side
+                      as BindingNameConflict.
+                    items:
+                      properties:
+                        keys:
+                          description: |-
+                            Optional allowlist/rename mapping from Secret keys to wrangler.json
+                            secrets_store_secrets secret_name values.
+                          items:
+                            properties:
+                              as:
+                                description: |-
+                                  Target secret_name before bare <NAME> normalization. Leading digits are
+                                  accepted here and rejected controller-side as BindingNameConflict.
+                                pattern: ^[A-Za-z0-9._-]+$
+                                type: string
+                              key:
+                                minLength: 1
+                                type: string
+                            required:
+                            - key
+                            type: object
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - key
+                          x-kubernetes-list-type: map
+                        name:
+                          minLength: 1
+                          type: string
+                        optional:
+                          default: false
+                          type: boolean
+                        prefix:
+                          description: |-
+                            Optional prefix prepended literally (prefix + name) to each secret name
+                            before bare <NAME> normalization. Leading digits are accepted here and
+                            rejected controller-side as BindingNameConflict.
+                          pattern: ^[A-Za-z0-9_-]+$
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  vars:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      Non-secret string variables overlaid onto wrangler.json vars inside the
+                      pod-local RAM-backed /app volume.
+                    type: object
+                    x-kubernetes-validations:
+                    - message: 'env.vars: every key must be a valid binding name (a
+                        letter or an underscore, then letters, digits, or underscores)'
+                      rule: self.all(key, key.matches("^[A-Za-z_][A-Za-z0-9_]*$"))
+                type: object
+              runtime:
+                default: {}
+                description: |-
+                  Kubernetes fleet sizing, isolation, scheduling, and workerd daemon runtime
+                  controls. The cloudflare/workerd image version is managed at the operator
+                  level to prevent RBAC bypass and enable centralized runtime/V8 security
+                  patching.
+                properties:
+                  appDirSizeLimit:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    default: 128Mi
+                    description: |-
+                      RAM-backed emptyDir (medium: Memory) sizeLimit for staged /app bundle files
+                      (JS/Wasm, static assets, and rendered wrangler.json). Increase for bundles
+                      with large static assets.
+                    x-kubernetes-int-or-string: true
+                  imagePullSecrets:
+                    description: |-
+                      Optional image pull Secrets in the Worker's namespace used when pulling the
+                      operator's workerd and staging images from a private registry.
+                    items:
+                      properties:
+                        name:
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  networkPolicy:
+                    default: {}
+                    description: |-
+                      Ingress scoping for the managed NetworkPolicy (<name>-cluster). Cluster RPC
+                      port :7000 is always restricted strictly to pods of this Worker. Public HTTP
+                      port :8787 is allowed from any source by default (matching
+                      workerd.dev/docs/kubernetes/); set httpIngressFrom in zero-trust namespaces
+                      so the managed NetworkPolicy does not widen existing ingress rules.
+                    properties:
+                      httpIngressFrom:
+                        description: |-
+                          Optional list of NetworkPolicyPeer rules restricting which namespaces or
+                          pods may connect to HTTP port :8787. Omitted (nil) allows all sources to
+                          reach :8787; an explicit empty list ([]) denies all HTTP ingress by
+                          omitting the :8787 rule.
+                        items:
+                          properties:
+                            ipBlock:
+                              properties:
+                                cidr:
+                                  minLength: 1
+                                  type: string
+                                except:
+                                  items:
+                                    type: string
+                                  type: array
+                              required:
+                              - cidr
+                              type: object
+                            namespaceSelector:
+                              properties:
+                                matchExpressions:
+                                  items:
+                                    properties:
+                                      key:
+                                        minLength: 1
+                                        type: string
+                                      operator:
+                                        enum:
+                                        - In
+                                        - NotIn
+                                        - Exists
+                                        - DoesNotExist
+                                        type: string
+                                      values:
+                                        items:
+                                          type: string
+                                        maxItems: 64
+                                        type: array
+                                    required:
+                                    - key
+                                    - operator
+                                    type: object
+                                    x-kubernetes-validations:
+                                    - message: 'httpIngressFrom matchExpressions:
+                                        values must be given for In and NotIn, and
+                                        must be empty for Exists and DoesNotExist'
+                                      rule: '("In" == self.operator || "NotIn" ==
+                                        self.operator) ? (has(self.values) && size(self.values)
+                                        > 0) : (!has(self.values) || size(self.values)
+                                        == 0)'
+                                  maxItems: 64
+                                  type: array
+                                matchLabels:
+                                  additionalProperties:
+                                    type: string
+                                  type: object
+                              type: object
+                            podSelector:
+                              properties:
+                                matchExpressions:
+                                  items:
+                                    properties:
+                                      key:
+                                        minLength: 1
+                                        type: string
+                                      operator:
+                                        enum:
+                                        - In
+                                        - NotIn
+                                        - Exists
+                                        - DoesNotExist
+                                        type: string
+                                      values:
+                                        items:
+                                          type: string
+                                        maxItems: 64
+                                        type: array
+                                    required:
+                                    - key
+                                    - operator
+                                    type: object
+                                    x-kubernetes-validations:
+                                    - message: 'httpIngressFrom matchExpressions:
+                                        values must be given for In and NotIn, and
+                                        must be empty for Exists and DoesNotExist'
+                                      rule: '("In" == self.operator || "NotIn" ==
+                                        self.operator) ? (has(self.values) && size(self.values)
+                                        > 0) : (!has(self.values) || size(self.values)
+                                        == 0)'
+                                  maxItems: 64
+                                  type: array
+                                matchLabels:
+                                  additionalProperties:
+                                    type: string
+                                  type: object
+                              type: object
+                          type: object
+                          x-kubernetes-validations:
+                          - message: each httpIngressFrom peer must set at least one
+                              of namespaceSelector, podSelector, or ipBlock
+                            rule: has(self.namespaceSelector) || has(self.podSelector)
+                              || has(self.ipBlock)
+                          - message: each httpIngressFrom peer must not combine ipBlock
+                              with namespaceSelector or podSelector
+                            rule: '!(has(self.ipBlock) && (has(self.namespaceSelector)
+                              || has(self.podSelector)))'
+                        maxItems: 64
+                        type: array
+                    type: object
+                  nodeSelector:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      Node selector constraints applied to managed workerd pods and ephemeral
+                      purge Jobs.
+                    type: object
+                  podAnnotations:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      Additional annotations merged onto managed workerd pods (e.g. for service
+                      mesh or scraping integrations).
+                    type: object
+                  replicas:
+                    default: 2
+                    description: |-
+                      Desired number of workerd pods. Exposed via /scale for kubectl scale, HPA,
+                      and KEDA. Defaults to 2 for high availability and zero-downtime Durable
+                      Object handoff during rollouts and node drains (set 1 for single-node dev or
+                      0 to suspend). When attaching an HPA with GitOps, configure
+                      ignoreDifferences (Argo CD) or field-manager ownership (Flux) on
+                      .spec.runtime.replicas.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  resources:
+                    description: |-
+                      Kubernetes compute requests and limits for each workerd container. Note:
+                      each workerd instance runs JavaScript on a single thread (1 CPU core); scale
+                      replicas to use more cores.
+                    properties:
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          x-kubernetes-int-or-string: true
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          x-kubernetes-int-or-string: true
+                        type: object
+                    type: object
+                  runtimeClassName:
+                    description: |-
+                      Optional Kubernetes RuntimeClass (e.g. gvisor or kata) for pods running
+                      untrusted or high-isolation workloads. Recommended when executing untrusted
+                      code because workerd is not a hardened multi-tenant sandbox.
+                    minLength: 1
+                    type: string
+                  serviceAccountName:
+                    description: |-
+                      Optional zero-RBAC ServiceAccount in the Worker's namespace applied to
+                      workerd pods and purge Jobs (automountServiceAccountToken is always false).
+                      Intended for EKS Pod Identity or Workload Identity Federation for GKE scoped
+                      to <ClusterStore.spec.bucket>/<namespace>/*.
+                    minLength: 1
+                    type: string
+                  stageResources:
+                    description: |-
+                      Optional Kubernetes compute requests and limits for the bundle staging
+                      initContainer.
+                    properties:
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          x-kubernetes-int-or-string: true
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          x-kubernetes-int-or-string: true
+                        type: object
+                    type: object
+                  telemetry:
+                    default: {}
+                    description: |-
+                      workerd OpenTelemetry traces and logs configuration. Choose at most one
+                      sink: bucket files (WORKERD_OTEL=1) or an OTLP/HTTP collector
+                      (OTEL_EXPORTER_OTLP_ENDPOINT); setting both causes workerd to refuse
+                      startup.
+                    properties:
+                      mode:
+                        default: "off"
+                        description: |-
+                          "off" disables telemetry; "bucket" sets WORKERD_OTEL=1 to write gzipped
+                          NDJSON files under <prefix>/v1/services/telemetry/{traces,logs}/; "otlp"
+                          sets OTEL_EXPORTER_OTLP_ENDPOINT.
+                        enum:
+                        - "off"
+                        - bucket
+                        - otlp
+                        type: string
+                      otlpEndpoint:
+                        description: |-
+                          HTTP/HTTPS OTLP collector URL (e.g. http://otel-collector:4318). workerd
+                          appends /v1/traces and /v1/logs. Userinfo is forbidden.
+                        pattern: ^https?://[^/@\s]+(/[^@\s]*)?$
+                        type: string
+                      otlpHeadersSecretRef:
+                        description: |-
+                          Optional same-namespace Secret holding the OTLP headers injected as
+                          OTEL_EXPORTER_OTLP_HEADERS (comma-separated name=value pairs with
+                          percent-encoded values).
+                        properties:
+                          key:
+                            default: headers
+                            minLength: 1
+                            type: string
+                          name:
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      otlpProtocol:
+                        description: Maps to OTEL_EXPORTER_OTLP_PROTOCOL (workerd
+                          defaults to http/protobuf).
+                        enum:
+                        - http/protobuf
+                        - http/json
+                        type: string
+                      tracesSampleRatio:
+                        description: |-
+                          Maps to OTEL_TRACES_SAMPLER_ARG (decimal between 0 and 1, workerd default
+                          "1"). Sampling traces (e.g. "0.05") materially reduces event-loop CPU
+                          overhead while continuing to export logs.
+                        pattern: ^(0(\.[0-9]+)?|1(\.0+)?)$
+                        type: string
+                    type: object
+                    x-kubernetes-validations:
+                    - message: telemetry.otlpEndpoint must be set if and only if telemetry.mode
+                        is otlp
+                      rule: (!(has(self.mode) && self.mode == "otlp") || (has(self.otlpEndpoint)
+                        && size(self.otlpEndpoint) > 0)) && (!(has(self.otlpEndpoint)
+                        && size(self.otlpEndpoint) > 0) || (has(self.mode) && self.mode
+                        == "otlp"))
+                    - message: telemetry.otlpProtocol is only valid when telemetry.mode
+                        is otlp
+                      rule: '!has(self.otlpProtocol) || (has(self.mode) && self.mode
+                        == "otlp")'
+                    - message: telemetry.otlpHeadersSecretRef is only valid when telemetry.mode
+                        is otlp
+                      rule: '!has(self.otlpHeadersSecretRef) || (has(self.mode) &&
+                        self.mode == "otlp")'
+                    - message: telemetry.tracesSampleRatio is only applicable when
+                        telemetry.mode is bucket or otlp
+                      rule: '!has(self.tracesSampleRatio) || (has(self.mode) && self.mode
+                        != "off")'
+                  terminationGracePeriodSeconds:
+                    default: 45
+                    description: |-
+                      Grace period on SIGTERM for workerd to wait out shutdownDelayMs (answering
+                      503 on GET :7000/ready while load balancers deregister) and hand off active
+                      Durable Objects within clusterStopTimeoutMs. Enforced >= (shutdownDelayMs +
+                      clusterStopTimeoutMs) + 5s.
+                    format: int64
+                    minimum: 15
+                    type: integer
+                  tolerations:
+                    description: Tolerations applied to managed workerd pods and ephemeral
+                      purge Jobs.
+                    items:
+                      properties:
+                        effect:
+                          enum:
+                          - NoSchedule
+                          - PreferNoSchedule
+                          - NoExecute
+                          type: string
+                        key:
+                          type: string
+                        operator:
+                          enum:
+                          - Exists
+                          - Equal
+                          type: string
+                        tolerationSeconds:
+                          format: int64
+                          type: integer
+                        value:
+                          type: string
+                      type: object
+                    type: array
+                  workDirSizeLimit:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    default: 1Gi
+                    description: |-
+                      emptyDir sizeLimit for --data-dir=/data (local SQLite Durable
+                      Object/D1/Workflows scratch state and Cache API storage on each workerd
+                      pod).
+                    x-kubernetes-int-or-string: true
+                  workerd:
+                    default: {}
+                    description: Direct cloudflare/workerd cluster runtime controls.
+                    properties:
+                      clusterStopTimeoutMs:
+                        default: 8000
+                        description: |-
+                          Maps to WORKERD_CLUSTER_STOP_TIMEOUT_MS. Time budget after shutdownDelayMs
+                          to finish in-flight requests and hand off Durable Objects to peer pods
+                          before exiting. Also drives Deployment minReadySeconds
+                          (ceil(clusterStopTimeoutMs/1000) + 2s).
+                        maximum: 3600000
+                        minimum: 1000
+                        type: integer
+                      shutdownDelayMs:
+                        default: 20000
+                        description: |-
+                          Maps to WORKERD_SHUTDOWN_DELAY_MS. Time after SIGTERM during which the pod
+                          keeps serving HTTP while GET :7000/ready returns 503 so load balancers and
+                          kube-proxy stop routing new requests.
+                        maximum: 300000
+                        minimum: 0
+                        type: integer
+                      verbose:
+                        default: false
+                        description: Passes --verbose to workerd to log verbose runtime
+                          diagnostics to stderr.
+                        type: boolean
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: terminationGracePeriodSeconds must exceed (workerd.shutdownDelayMs
+                    + workerd.clusterStopTimeoutMs) by at least 5 seconds so SIGKILL
+                    never interrupts Durable Object handoff
+                  rule: '(!has(self.terminationGracePeriodSeconds) ? 45 : self.terminationGracePeriodSeconds)
+                    * 1000 >= ((has(self.workerd) && has(self.workerd.shutdownDelayMs))
+                    ? self.workerd.shutdownDelayMs : 20000) + ((has(self.workerd)
+                    && has(self.workerd.clusterStopTimeoutMs)) ? self.workerd.clusterStopTimeoutMs
+                    : 8000) + 5000'
+              source:
+                description: |-
+                  Pre-bundled Worker OCI artifact or single-file inline ESM JS for this
+                  Worker. Exactly one of oci or inline must be set. v1alpha1 runs no
+                  in-cluster esbuild; both modes require "no_bundle": true and are staged into
+                  a pod-local RAM-backed /app volume mounted read-only into the
+                  operator-managed cloudflare/workerd container.
+                properties:
+                  inline:
+                    description: |-
+                      Lightweight dev/glue path embedding a single-file ESM JavaScript Worker
+                      directly in the Worker manifest (staged with "no_bundle": true; no esbuild
+                      or TypeScript transpilation in-cluster).
+                    properties:
+                      code:
+                        description: |-
+                          Single-file ESM JavaScript entrypoint written to index.js (max 64 KiB). Do
+                          not embed secrets here; use spec.env.secretsStoreRefs or
+                          spec.env.secretRefs.
+                        maxLength: 65536
+                        minLength: 1
+                        type: string
+                        x-kubernetes-validations:
+                        - message: source.inline.code must not exceed 65536 bytes
+                            (UTF-8)
+                          rule: size(bytes(self)) <= 65536
+                      wranglerJson:
+                        description: |-
+                          Optional native wrangler.json configuration string for declaring Durable
+                          Objects, migrations, KV, D1, R2, Queues, Workflows, Crons, Secrets Store
+                          bindings, or Rate Limits alongside inline code (max 16 KiB). The staging
+                          initContainer enforces name=<metadata.name>, main="index.js",
+                          no_bundle=true, and injects a deterministic operator-pinned
+                          compatibility_date if omitted. Cluster caveats: kv_namespaces reads can be
+                          up to cacheTtl (60s by default) stale, ratelimits count per pod, and
+                          secrets_store_secrets needs compatibility_date >= 2024-04-03 (enforced
+                          by the stager with no rpc-flag exception).
+                        maxLength: 16384
+                        minLength: 2
+                        type: string
+                        x-kubernetes-validations:
+                        - message: source.inline.wranglerJson must not exceed 16384
+                            bytes (UTF-8)
+                          rule: size(bytes(self)) <= 16384
+                    required:
+                    - code
+                    type: object
+                  oci:
+                    description: |-
+                      Recommended production delivery path. References an immutable, digest-pinned
+                      OCI image (e.g. FROM scratch) or ORAS artifact containing a pre-bundled
+                      workerd project (wrangler.json or wrangler.jsonc with "no_bundle": true and
+                      compatibility_date, compiled JS/Wasm modules, optional static assets).
+                      Separates app delivery from operator-managed workerd runtime upgrades.
+                    properties:
+                      pullSecretRefs:
+                        description: |-
+                          Image pull Secrets in the Worker's namespace used to pull private OCI
+                          artifacts.
+                        items:
+                          properties:
+                            name:
+                              minLength: 1
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      reference:
+                        description: |-
+                          Digest-pinned OCI reference (@sha256:...), e.g.
+                          ghcr.io/acme/my-worker@sha256:0123... Mutable tags are rejected so GitOps
+                          state is deterministic and the controller never polls external OCI
+                          registries. The repository name is limited to registry/path characters and
+                          must start with a letter or digit, so it can never be mistaken for a
+                          command-line flag.
+                        maxLength: 512
+                        pattern: ^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$
+                        type: string
+                      subPath:
+                        description: |-
+                          Optional relative subdirectory inside the OCI artifact root containing the
+                          pre-bundled project (e.g. dist, .open-next, _worker). Leading/trailing
+                          slashes and path traversal segments (. and ..) are forbidden.
+                        maxLength: 512
+                        minLength: 1
+                        pattern: ^[^/\s]+(/[^/\s]+)*$
+                        type: string
+                        x-kubernetes-validations:
+                        - message: source.oci.subPath must not contain "." or ".."
+                            path segments
+                          rule: '!self.matches("(^|/)[.][.]?($|/)")'
+                    required:
+                    - reference
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: exactly one of source.oci or source.inline must be set
+                  rule: '(has(self.oci) ? 1 : 0) + (has(self.inline) ? 1 : 0) == 1'
+              storage:
+                default: {}
+                description: |-
+                  Object-storage binding and deletion lifecycle. Every Worker is rooted
+                  exclusively at <ClusterStore.spec.bucket>/<namespace>/<metadata.name>/
+                  (WORKERD_CLUSTER_BUCKET), guaranteeing zero prefix collisions within a
+                  namespace and preventing cross-namespace or nested Purge overlap.
+                properties:
+                  deletionPolicy:
+                    default: Retain
+                    description: |-
+                      Controls what happens to workerd bucket state (v1/ leases, Durable Objects,
+                      D1, R2, Workflows, telemetry) when this Worker is deleted. Retain leaves
+                      bucket objects intact; Purge scales the fleet to 0, waits for all pods to
+                      terminate, and runs an isolated purge Job deleting objects strictly under
+                      status.bucketPrefix before removing the finalizer.
+                    enum:
+                    - Retain
+                    - Purge
+                    type: string
+                  storeRef:
+                    description: |-
+                      Name of the cluster-scoped ClusterStore to bind to. When omitted at
+                      creation, resolves to the cluster ClusterStore with isDefault=true and is
+                      pinned in status.storeName so future default changes never silently rebind
+                      this fleet.
+                      The name of a ClusterStore object: lower-case letters, digits, dots,
+                      and hyphens, as a DNS subdomain.
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: spec.storage.storeRef is immutable once set
+                  rule: '!has(oldSelf.storeRef) || (has(self.storeRef) && self.storeRef
+                    == oldSelf.storeRef)'
+            required:
+            - source
+            type: object
+          status:
+            properties:
+              bucketPrefix:
+                description: |-
+                  Pinned object-storage bucket URI and prefix
+                  (<store.bucket>/<namespace>/<name>/) assigned to WORKERD_CLUSTER_BUCKET.
+                  Purge always targets this recorded prefix.
+                type: string
+              conditions:
+                items:
+                  properties:
+                    lastTransitionTime:
+                      format: date-time
+                      type: string
+                    message:
+                      type: string
+                    observedGeneration:
+                      format: int64
+                      type: integer
+                    reason:
+                      type: string
+                    status:
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              desiredReplicas:
+                format: int32
+                minimum: 0
+                type: integer
+              observedGeneration:
+                format: int64
+                type: integer
+              phase:
+                enum:
+                - Pending
+                - RollingOut
+                - Ready
+                - Degraded
+                - Suspended
+                - Purging
+                - Failed
+                type: string
+              readyReplicas:
+                format: int32
+                minimum: 0
+                type: integer
+              reconciledRevision:
+                description: |-
+                  Latest source, overlay, and workerd runtime revision rolled out to the
+                  managed Deployment.
+                properties:
+                  sourceDigest:
+                    description: |-
+                      Controller-keyed HMAC digest of the reconciled source and resolved
+                      ConfigMap/Secret overlay (not an unkeyed secret hash).
+                    type: string
+                  updatedAt:
+                    format: date-time
+                    type: string
+                  workerdImage:
+                    description: |-
+                      Pinned operator-managed cloudflare/workerd container image reference
+                      currently deployed to this fleet.
+                    type: string
+                type: object
+              replicas:
+                description: Current Deployment replica count (wired to /scale).
+                format: int32
+                minimum: 0
+                type: integer
+              selector:
+                description: |-
+                  Serialized label selector of managed workerd pods (used by the /scale
+                  subresource and HPA).
+                type: string
+              serviceName:
+                description: |-
+                  Name of the managed ClusterIP Service exposing the Worker's public HTTP
+                  listener (:80 -> :8787).
+                type: string
+              storeName:
+                description: |-
+                  Pinned name of the resolved ClusterStore assigned at first bind. Prevents
+                  silent rebinding if the cluster default ClusterStore changes.
+                type: string
+              updatedReplicas:
+                description: |-
+                  Number of pods running the latest reconciled source, env, and workerd
+                  runtime specification.
+                format: int32
+                minimum: 0
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: Worker metadata.name must be a lowercase RFC 1035 label of at most
+            50 characters (to fit managed Service, NetworkPolicy, Secret, ConfigMap,
+            and purge Job name suffixes without truncation)
+          rule: self.metadata.name.matches("^[a-z]([a-z0-9-]{0,48}[a-z0-9])?$")
+        - message: spec.storage.storeRef cannot be set after status.storeName is pinned
+          rule: '!(has(oldSelf.status) && has(oldSelf.status.storeName) && oldSelf.status.storeName
+            != "") || has(oldSelf.spec.storage.storeRef) || !has(self.spec.storage.storeRef)'
+    served: true
+    storage: true
+    subresources:
+      scale:
+        labelSelectorPath: .status.selector
+        specReplicasPath: .spec.runtime.replicas
+        statusReplicasPath: .status.replicas
+      status: {}

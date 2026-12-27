@@ -1,0 +1,142 @@
+// Package manager builds and runs the controller manager of kworkerd from
+// its options.
+package manager
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"net"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Options are the settings of the manager. The command fills them from
+// its flags; the tests fill them directly.
+type Options struct {
+	// CredentialsSecretNamespace is the namespace where tenant
+	// credentials may live.
+	CredentialsSecretNamespace string
+	// WorkerdImage and StagerImage are pinned by digest (roadmap D8).
+	WorkerdImage string
+	StagerImage  string
+	// SystemNamespace holds the HMAC key and the leader-election Lease. A
+	// cluster sets it from the downward API; an empty value is invalid.
+	SystemNamespace string
+	// DisableManagedNetworkPolicy opts out of the managed NetworkPolicy
+	// of each Worker.
+	DisableManagedNetworkPolicy bool
+	// StoreProbeInterval is how often a ClusterStore with static credentials
+	// is probed again; 0 turns the periodic probe off.
+	StoreProbeInterval time.Duration
+	// AllowHTTPBucketEndpoints is for development only.
+	AllowHTTPBucketEndpoints bool
+	// AllowHTTPRegistry is for development only: forces plain http:// on all
+	// OCI registry pulls (HTTPS registries are not contacted while set).
+	AllowHTTPRegistry bool
+	// LeaderElect elects a leader through a Lease in SystemNamespace.
+	LeaderElect            bool
+	LeaderLeaseDuration    time.Duration
+	LeaderRenewDeadline    time.Duration
+	LeaderRetryPeriod      time.Duration
+	MetricsBindAddress     string
+	HealthProbeBindAddress string
+	PprofBindAddress       string
+	// LogLevel is debug, info, or error.
+	LogLevel string
+}
+
+// DefaultOptions returns the options that the flags use when they are not
+// set.
+func DefaultOptions() Options {
+	return Options{
+		CredentialsSecretNamespace: "kworkerd-system",
+		StoreProbeInterval:         60 * time.Second,
+		LeaderElect:                true,
+		LeaderLeaseDuration:        15 * time.Second,
+		LeaderRenewDeadline:        10 * time.Second,
+		LeaderRetryPeriod:          2 * time.Second,
+		MetricsBindAddress:         ":8080",
+		HealthProbeBindAddress:     ":8081",
+		LogLevel:                   "info",
+	}
+}
+
+// ValidateImageReference reports whether a reference is pinned to a
+// digest: repository[:tag]@sha256:<64 lower-case hex>. A registry host
+// with a port is accepted.
+func ValidateImageReference(ref string) error {
+	name, digest, ok := strings.Cut(ref, "@sha256:")
+	if !ok || len(digest) != sha256.Size*2 {
+		return fmt.Errorf("must be pinned by digest as repository[:tag]@sha256:<64 lower-case hex>")
+	}
+	if !imageReferencePattern.MatchString(name) {
+		return fmt.Errorf("%q is not a repository reference", name)
+	}
+	for _, c := range digest {
+		isDigit, isLowerHex := c >= '0' && c <= '9', c >= 'a' && c <= 'f'
+		if !isDigit && !isLowerHex {
+			return fmt.Errorf("must be pinned by digest as repository[:tag]@sha256:<64 lower-case hex>")
+		}
+	}
+	return nil
+}
+
+// imageReferencePattern is the name and the optional tag before a digest.
+var imageReferencePattern = regexp.MustCompile(`^(?:[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[a-zA-Z0-9_][a-zA-Z0-9._-]*)?$`)
+
+// Validate checks the options before anything touches the cluster. It
+// returns one error that names the flag that is wrong.
+func (o Options) Validate() error {
+	if err := ValidateImageReference(o.WorkerdImage); err != nil {
+		return fmt.Errorf("--workerd-image %q: %w", o.WorkerdImage, err)
+	}
+	if err := ValidateImageReference(o.StagerImage); err != nil {
+		return fmt.Errorf("--stager-image %q: %w", o.StagerImage, err)
+	}
+	if o.CredentialsSecretNamespace == "" {
+		return fmt.Errorf("--credentials-secret-namespace must name a namespace")
+	}
+	if o.SystemNamespace == "" {
+		return fmt.Errorf("--system-namespace must name the namespace of the controller")
+	}
+	if o.CredentialsSecretNamespace == o.SystemNamespace {
+		return fmt.Errorf("--credentials-secret-namespace %q: the credentials may not live in the namespace of the controller, which holds the HMAC key", o.CredentialsSecretNamespace)
+	}
+	if o.StoreProbeInterval < 0 || (o.StoreProbeInterval > 0 && o.StoreProbeInterval < 5*time.Second) {
+		return fmt.Errorf("--store-probe-interval %s: must be 0 or at least 5s", o.StoreProbeInterval)
+	}
+	if o.PprofBindAddress != "" {
+		host, port, err := net.SplitHostPort(o.PprofBindAddress)
+		if err != nil {
+			return fmt.Errorf("--pprof-bind-address %q: %w", o.PprofBindAddress, err)
+		}
+		if ip := net.ParseIP(host); !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+			return fmt.Errorf("--pprof-bind-address %q: must be a loopback address", o.PprofBindAddress)
+		}
+		if port, err := strconv.Atoi(port); err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("--pprof-bind-address %q: must name a TCP port from 1 to 65535", o.PprofBindAddress)
+		}
+	}
+	switch o.LogLevel {
+	case "debug", "info", "error":
+	default:
+		return fmt.Errorf("--log-level %q: must be debug, info, or error", o.LogLevel)
+	}
+	if o.LeaderElect {
+		if o.LeaderLeaseDuration <= 0 {
+			return fmt.Errorf("--leader-lease-duration %s: must be positive", o.LeaderLeaseDuration)
+		}
+		if o.LeaderRenewDeadline <= 0 {
+			return fmt.Errorf("--leader-renew-deadline %s: must be positive", o.LeaderRenewDeadline)
+		}
+		if o.LeaderRetryPeriod <= 0 {
+			return fmt.Errorf("--leader-retry-period %s: must be positive", o.LeaderRetryPeriod)
+		}
+		if o.LeaderRenewDeadline >= o.LeaderLeaseDuration || o.LeaderRetryPeriod >= o.LeaderRenewDeadline {
+			return fmt.Errorf("--leader-renew-deadline must be shorter than --leader-lease-duration, and --leader-retry-period shorter than --leader-renew-deadline")
+		}
+	}
+	return nil
+}

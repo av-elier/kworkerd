@@ -1,0 +1,44 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# The manager: its namespaces, its service account, its Deployment, and
+# its NetworkPolicy.
+# The base alone does not start: the manager refuses an image that is not
+# pinned by digest, so a release overlay pins all three images. The
+# manager image is set through `images`. The workerd and stager images
+# are read by the manager from the environment, because `images` rewrites
+# only the image of a container and never an argument; the overlay sets
+# them with a patch:
+#   images:
+#     - name: ghcr.io/av-elier/kworkerd-manager
+#       newTag: v0.1.0
+#       digest: sha256:...
+#   patches:
+#     - patch: |-
+#         apiVersion: apps/v1
+#         kind: Deployment
+#         metadata:
+#           name: kworkerd-controller
+#           namespace: kworkerd-controller
+#         spec:
+#           template:
+#             spec:
+#               containers:
+#                 - name: manager
+#                   env:
+#                     - name: WORKERD_IMAGE
+#                       value: ghcr.io/av-elier/workerd@sha256:...
+#                     - name: STAGER_IMAGE
+#                       value: ghcr.io/av-elier/kworkerd-stager@sha256:...
+# RBAC is the sibling base config/rbac; the root config/kustomization.yaml
+# composes both. The NetworkPolicy of this base holds an address block
+# that does not route: a release overlay sets the address of the API
+# server (see networkpolicy.yaml).
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - deployment.yaml
+  - networkpolicy.yaml
+images:
+  - name: ghcr.io/av-elier/kworkerd-manager
+    newTag: dev

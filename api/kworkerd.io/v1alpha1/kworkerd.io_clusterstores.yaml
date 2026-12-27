@@ -1,0 +1,302 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+    kworkerd.io/spec-version: v1alpha1
+  name: clusterstores.kworkerd.io
+spec:
+  group: kworkerd.io
+  names:
+    kind: ClusterStore
+    listKind: ClusterStoreList
+    plural: clusterstores
+    shortNames:
+    - cstore
+    singular: clusterstore
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.bucket
+      name: Bucket
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .spec.isDefault
+      name: Default
+      type: boolean
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          ClusterStore declares an object-storage backend (S3-compatible with
+          conditional writes or Google Cloud Storage) for cloudflare/workerd clusters.
+          Each bound Worker is rooted under <spec.bucket>/<namespace>/<worker-name>/
+          (passed to WORKERD_CLUSTER_BUCKET, where workerd stores cluster state under
+          v1/). When credentialsSecretRef is set, one ClusterStore defines a single
+          trust domain; omit credentialsSecretRef to authenticate per namespace via
+          EKS Pod Identity or Workload Identity Federation for GKE on
+          Worker.spec.runtime.serviceAccountName.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              allowedNamespaces:
+                default: {}
+                description: |-
+                  Controls which namespaces may bind Workers to this ClusterStore. Defaults to
+                  from=All; use from=Selector with a non-empty label selector to restrict
+                  access.
+                properties:
+                  from:
+                    default: All
+                    enum:
+                    - All
+                    - Selector
+                    maxLength: 16
+                    type: string
+                  selector:
+                    description: Non-empty label selector over Namespace labels when
+                      from=Selector.
+                    properties:
+                      matchExpressions:
+                        items:
+                          properties:
+                            key:
+                              minLength: 1
+                              type: string
+                            operator:
+                              enum:
+                              - In
+                              - NotIn
+                              - Exists
+                              - DoesNotExist
+                              type: string
+                            values:
+                              items:
+                                type: string
+                              maxItems: 64
+                              type: array
+                          required:
+                          - key
+                          - operator
+                          type: object
+                          x-kubernetes-validations:
+                          - message: 'allowedNamespaces.selector.matchExpressions:
+                              values must be given for In and NotIn, and must be empty
+                              for Exists and DoesNotExist'
+                            rule: '("In" == self.operator || "NotIn" == self.operator)
+                              ? (has(self.values) && size(self.values) > 0) : (!has(self.values)
+                              || size(self.values) == 0)'
+                        maxItems: 64
+                        type: array
+                      matchLabels:
+                        additionalProperties:
+                          type: string
+                        maxProperties: 64
+                        type: object
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: allowedNamespaces.selector is only allowed when allowedNamespaces.from
+                    is Selector
+                  rule: '!has(self.selector) || (has(self.from) && self.from == "Selector")'
+                - message: allowedNamespaces.selector is required when allowedNamespaces.from
+                    is Selector
+                  rule: '!(has(self.from) && self.from == "Selector") || has(self.selector)'
+                - message: allowedNamespaces.selector must not be empty (an empty
+                    selector matches all namespaces)
+                  rule: '!has(self.selector) || (has(self.selector.matchLabels) &&
+                    size(self.selector.matchLabels) > 0) || (has(self.selector.matchExpressions)
+                    && size(self.selector.matchExpressions) > 0)'
+              bucket:
+                description: |-
+                  Immutable object-storage bucket URI (with optional per-cluster base prefix,
+                  no trailing slash) forming the base for WORKERD_CLUSTER_BUCKET. Upstream
+                  workerd supports s3:// stores with conditional writes (Amazon S3, Cloudflare
+                  R2, Tigris, etc.) and gs:// (Google Cloud Storage using native generation
+                  preconditions; never use GCS's S3-compatible API). Disable bucket object
+                  versioning and soft delete because workerd renews pod leases every few
+                  seconds. Include a unique cluster prefix when multiple Kubernetes clusters
+                  share one physical bucket.
+                maxLength: 1024
+                minLength: 8
+                pattern: ^(s3|gs)://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](/[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?)*$
+                type: string
+                x-kubernetes-validations:
+                - message: spec.bucket is immutable once created
+                  rule: self == oldSelf
+                - message: spec.bucket must not contain consecutive dots ("..")
+                  rule: '!self.contains("..")'
+              caBundleConfigMapRef:
+                description: |-
+                  Optional ConfigMap containing a custom CA certificate bundle (PEM) for
+                  private TLS S3-compatible endpoints. Projected into each bound Worker's
+                  namespace and wired via SSL_CERT_FILE (honored by workerd's
+                  rustls-platform-verifier bucket HTTP client). Must reside in an
+                  operator-permitted credentials namespace (--credentials-secret-namespace).
+                properties:
+                  key:
+                    default: ca.crt
+                    minLength: 1
+                    type: string
+                  name:
+                    minLength: 1
+                    type: string
+                  namespace:
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                - namespace
+                type: object
+              credentialsSecretRef:
+                description: |-
+                  Optional reference to a Kubernetes Secret containing static cloud storage
+                  credentials. Must reside in an operator-permitted namespace
+                  (--credentials-secret-namespace, default kworkerd-system). Projected into
+                  each bound Worker's namespace (mounted as AWS_CREDENTIALS_FILE for s3:// for
+                  zero-restart rotation, or GOOGLE_APPLICATION_CREDENTIALS for gs://), so a
+                  ClusterStore using a shared credentialsSecretRef is a single trust domain.
+                  Omit to use per-namespace EKS Pod Identity or Workload Identity Federation
+                  for GKE on Worker.spec.runtime.serviceAccountName (note: workerd does not
+                  support AWS IRSA or EC2 instance profiles).
+                properties:
+                  name:
+                    minLength: 1
+                    type: string
+                  namespace:
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                - namespace
+                type: object
+              endpoint:
+                description: |-
+                  Optional custom S3-compatible endpoint URL passed as AWS_ENDPOINT_URL (e.g.
+                  Cloudflare R2 or Tigris). Userinfo (user:pass@host) is forbidden; only valid
+                  for s3:// buckets.
+                pattern: ^https?://[^/@\s]+(/[^@\s]*)?$
+                type: string
+              isDefault:
+                default: false
+                description: |-
+                  Marks this ClusterStore as the cluster default for newly created Workers
+                  that omit spec.storage.storeRef. Existing Workers stay pinned to
+                  status.storeName and are never silently rebound if the default changes.
+                type: boolean
+              region:
+                description: |-
+                  Optional S3 storage region passed as AWS_REGION (e.g. us-east-1, or auto for
+                  Cloudflare R2; workerd defaults to us-east-1 when unset). Only valid for
+                  s3:// buckets.
+                minLength: 1
+                type: string
+            required:
+            - bucket
+            type: object
+            x-kubernetes-validations:
+            - message: endpoint (AWS_ENDPOINT_URL) is only supported for s3:// buckets
+              rule: '!has(self.endpoint) || self.bucket.startsWith("s3://")'
+            - message: region (AWS_REGION) is only applicable to s3:// buckets
+              rule: '!has(self.region) || self.bucket.startsWith("s3://")'
+            - message: caBundleConfigMapRef is only applicable to custom s3:// endpoints
+              rule: '!has(self.caBundleConfigMapRef) || self.bucket.startsWith("s3://")'
+          status:
+            properties:
+              conditions:
+                items:
+                  properties:
+                    lastTransitionTime:
+                      format: date-time
+                      type: string
+                    message:
+                      type: string
+                    observedGeneration:
+                      format: int64
+                      type: integer
+                    reason:
+                      type: string
+                    status:
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              lastProbedAt:
+                description: |-
+                  Timestamp of the most recent bucket connectivity/CAS probe (populated only
+                  when credentialsSecretRef is set; omitted in Workload Identity mode where
+                  each workerd pod runs its built-in conditional-write storage test on
+                  startup).
+                format: date-time
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              phase:
+                enum:
+                - Pending
+                - Ready
+                - Degraded
+                type: string
+              workerCount:
+                description: |-
+                  Number of Workers that reference this store, by a pinned
+                  status.storeName or by spec.storage.storeRef, each counted once. It
+                  is the count that holds the kworkerd.io/in-use finalizer: while it
+                  is not zero, a store under deletion is not removed.
+                format: int32
+                minimum: 0
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: ClusterStore metadata.name must be a lowercase RFC 1035 label of
+            at most 50 characters (it is written as a label value and into names derived
+            from it, which hold at most 63 characters)
+          rule: self.metadata.name.matches("^[a-z]([a-z0-9-]{0,48}[a-z0-9])?$")
+    served: true
+    storage: true
+    subresources:
+      status: {}

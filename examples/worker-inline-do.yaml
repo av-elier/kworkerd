@@ -1,0 +1,76 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: counter-secrets
+  namespace: default
+type: Opaque
+stringData:
+  api-token: replace-me-in-production
+---
+apiVersion: kworkerd.io/v1alpha1
+kind: Worker
+metadata:
+  name: counter
+  namespace: default
+spec:
+  source:
+    inline:
+      # Optional native wrangler.json alongside single-file ESM JS (no esbuild).
+      # Staging initContainer enforces name="counter", main="index.js", and
+      # "no_bundle": true inside a pod-local RAM-backed /app volume.
+      wranglerJson: |
+        {
+          "compatibility_date": "2026-01-01",
+          "durable_objects": {
+            "bindings": [
+              { "name": "COUNTER", "class_name": "Counter" }
+            ]
+          },
+          "migrations": [
+            { "tag": "v1", "new_sqlite_classes": ["Counter"] }
+          ],
+          "secrets_store_secrets": [
+            { "binding": "API_TOKEN", "store_id": "default", "secret_name": "api-token" }
+          ],
+          "triggers": {
+            "crons": ["*/5 * * * *"]
+          }
+        }
+      code: |
+        import { DurableObject } from "cloudflare:workers";
+
+        export class Counter extends DurableObject {
+          async increment() {
+            const next = ((await this.ctx.storage.get("n")) ?? 0) + 1;
+            await this.ctx.storage.put("n", next);
+            return next;
+          }
+        }
+
+        export default {
+          async fetch(_req, env) {
+            const hasToken = Boolean(await env.API_TOKEN.get());
+            const stub = env.COUNTER.get(env.COUNTER.idFromName("global"));
+            const count = await stub.increment();
+            return Response.json({ count, env: env.APP_ENV, hasToken });
+          },
+          async scheduled(_event, env) {
+            console.log("cron tick for", env.APP_ENV);
+          },
+        };
+  env:
+    vars:
+      APP_ENV: staging
+    # Native workerd Secrets Store: injected as bare API_TOKEN directly into
+    # the workerd container (workerd 2026-12-17 removed WORKERD_SECRET_; never
+    # written to wrangler.json, disk, or bucket).
+    secretsStoreRefs:
+      - name: counter-secrets
+        keys:
+          - key: api-token
+            as: api-token
+  runtime:
+    replicas: 2
+    telemetry:
+      mode: bucket
+      tracesSampleRatio: "0.05"

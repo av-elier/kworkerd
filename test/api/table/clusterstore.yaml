@@ -1,0 +1,652 @@
+# Behaviour of the ClusterStore API.
+name: clusterstore-minimal-readback
+kind: ClusterStore
+base: clusterstore-minimal
+expect: accept
+readback: true
+---
+name: clusterstore-full-readback
+kind: ClusterStore
+base: clusterstore-full
+expect: accept
+readback: true
+---
+name: clusterstore-full-status
+kind: ClusterStore
+base: clusterstore-full
+via: status
+expect: accept
+readback: true
+---
+name: clusterstore-unknown-field-dropped
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.endpoint: https://storage.example.com
+  spec.region: auto
+  spec.trustAll: true
+pruned:
+  - spec.trustAll
+expect: accept
+readback: true
+---
+name: clusterstore-defaults-behind-opt-in-parents
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.endpoint: https://storage.example.com
+  spec.caBundleConfigMapRef:
+    name: storage-ca
+    namespace: kworkerd-system
+expect: accept
+readback: true
+---
+name: clusterstore-endpoint-on-gs-bucket
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.bucket: gs://kcelld-tests
+  spec.endpoint: https://storage.example.com
+expect: reject
+field: spec
+message: endpoint (AWS_ENDPOINT_URL) is only supported for s3:// buckets
+---
+name: clusterstore-region-on-gs-bucket
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.bucket: gs://kcelld-tests
+  spec.region: auto
+expect: reject
+field: spec
+message: region (AWS_REGION) is only applicable to s3:// buckets
+---
+name: clusterstore-ca-bundle-on-gs-bucket
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.bucket: gs://kcelld-tests
+  spec.caBundleConfigMapRef:
+    name: storage-ca
+    namespace: kworkerd-system
+expect: reject
+field: spec
+message: caBundleConfigMapRef is only applicable to custom s3:// endpoints
+---
+name: clusterstore-bucket-is-immutable
+kind: ClusterStore
+base: clusterstore-minimal
+expect: accept
+update:
+  set:
+    spec.bucket: s3://kcelld-other
+  expect: reject
+  field: spec.bucket
+  message: spec.bucket is immutable once created
+---
+name: clusterstore-other-fields-stay-mutable
+kind: ClusterStore
+base: clusterstore-minimal
+expect: accept
+update:
+  set:
+    spec.region: auto
+    spec.isDefault: true
+  expect: accept
+---
+name: clusterstore-bucket-with-consecutive-dots
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.bucket: s3://bucket..name
+expect: reject
+field: spec.bucket
+message: 'spec.bucket must not contain consecutive dots ("..")'
+---
+name: clusterstore-selector-without-selector-mode
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    selector:
+      matchLabels:
+        team: alpha
+expect: reject
+field: spec.allowedNamespaces
+message: allowedNamespaces.selector is only allowed when allowedNamespaces.from is Selector
+---
+name: clusterstore-selector-mode-without-selector
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+expect: reject
+field: spec.allowedNamespaces
+message: allowedNamespaces.selector is required when allowedNamespaces.from is Selector
+---
+name: clusterstore-empty-selector
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+    selector: {}
+expect: reject
+field: spec.allowedNamespaces
+message: allowedNamespaces.selector must not be empty (an empty selector matches all namespaces)
+---
+name: clusterstore-selector-with-empty-match-labels
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+    selector:
+      matchLabels: {}
+expect: reject
+field: spec.allowedNamespaces
+message: allowedNamespaces.selector must not be empty (an empty selector matches all namespaces)
+---
+name: clusterstore-selector-64-match-labels
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+    selector:
+      matchLabels: {}
+repeat:
+  spec.allowedNamespaces.selector.matchLabels:
+    entries: 64
+expect: accept
+---
+name: clusterstore-selector-65-match-labels
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+    selector:
+      matchLabels: {}
+repeat:
+  spec.allowedNamespaces.selector.matchLabels:
+    entries: 65
+expect: reject
+rule: schema:ClusterStore:spec.allowedNamespaces.selector.matchLabels:maxProperties
+field: spec.allowedNamespaces.selector.matchLabels
+---
+name: clusterstore-selector-match-labels-with-empty-match-expressions
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+    selector:
+      matchLabels:
+        team: alpha
+      matchExpressions: []
+expect: accept
+---
+name: clusterstore-selector-65-match-expressions
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+    selector:
+      matchExpressions: []
+repeat:
+  spec.allowedNamespaces.selector.matchExpressions:
+    items: 65
+expect: reject
+rule: schema:ClusterStore:spec.allowedNamespaces.selector.matchExpressions:maxItems
+field: spec.allowedNamespaces.selector.matchExpressions
+---
+name: clusterstore-bucket-too-short
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.bucket: s3://ab
+expect: reject
+rule: schema:ClusterStore:spec.bucket:minLength
+field: spec.bucket
+---
+name: clusterstore-bucket-too-long
+kind: ClusterStore
+base: clusterstore-minimal
+# The value is one character past the limit and otherwise valid, so that
+# only the length limit can reject it.
+repeat:
+  spec.bucket:
+    prefix: s3://kcelld-tests/
+    count: 1008
+    char: a
+expect: reject
+rule: schema:ClusterStore:spec.bucket:maxLength
+field: spec.bucket
+---
+name: clusterstore-bucket-with-trailing-slash
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.bucket: s3://kcelld-tests/
+expect: reject
+rule: schema:ClusterStore:spec.bucket:pattern
+field: spec.bucket
+---
+name: clusterstore-bucket-with-uppercase
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.bucket: s3://Kcelld-Tests
+expect: reject
+rule: schema:ClusterStore:spec.bucket:pattern
+field: spec.bucket
+---
+name: clusterstore-endpoint-with-userinfo
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.endpoint: https://user:pass@storage.example.com
+expect: reject
+rule: schema:ClusterStore:spec.endpoint:pattern
+field: spec.endpoint
+---
+name: clusterstore-empty-region
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.region: ""
+expect: reject
+rule: schema:ClusterStore:spec.region:minLength
+field: spec.region
+---
+name: clusterstore-ca-bundle-without-namespace
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.endpoint: https://storage.example.com
+  spec.caBundleConfigMapRef:
+    name: storage-ca
+expect: reject
+rule: schema:ClusterStore:spec.caBundleConfigMapRef:required
+field: spec.caBundleConfigMapRef.namespace
+---
+name: clusterstore-credentials-without-name
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.credentialsSecretRef:
+    namespace: kworkerd-system
+expect: reject
+rule: schema:ClusterStore:spec.credentialsSecretRef:required
+field: spec.credentialsSecretRef.name
+---
+name: clusterstore-empty-credentials-name
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.credentialsSecretRef:
+    name: ""
+    namespace: kworkerd-system
+expect: reject
+rule: schema:ClusterStore:spec.credentialsSecretRef.name:minLength
+field: spec.credentialsSecretRef.name
+---
+name: clusterstore-status-unknown-phase
+kind: ClusterStore
+base: clusterstore-minimal
+via: status
+set:
+  status:
+    phase: Available
+expect: reject
+rule: schema:ClusterStore:status.phase:enum
+field: status.phase
+---
+name: clusterstore-status-condition-without-reason
+kind: ClusterStore
+base: clusterstore-minimal
+via: status
+set:
+  status:
+    conditions:
+      - type: Ready
+        status: "True"
+        lastTransitionTime: "2026-01-01T00:00:00Z"
+        message: ok
+expect: reject
+rule: schema:ClusterStore:status.conditions[]:required
+field: status.conditions[0].reason
+---
+name: clusterstore-status-conditions-with-one-type
+kind: ClusterStore
+minServerVersion: 1.26.0
+rule: schema:ClusterStore:status.conditions:x-kubernetes-list-type
+base: clusterstore-minimal
+via: status
+set:
+  status:
+    conditions:
+      - type: Ready
+        status: "True"
+        lastTransitionTime: "2026-01-01T00:00:00Z"
+        reason: StoreReady
+        message: ok
+      - type: Ready
+        status: "False"
+        lastTransitionTime: "2026-01-01T00:00:00Z"
+        reason: StoreDegraded
+        message: not ok
+expect: reject
+field: status.conditions[1]
+type: FieldValueDuplicate
+---
+name: clusterstore-status-condition-with-unknown-status
+kind: ClusterStore
+base: clusterstore-minimal
+via: status
+set:
+  status:
+    conditions:
+      - type: Ready
+        status: Maybe
+        lastTransitionTime: "2026-01-01T00:00:00Z"
+        reason: Probed
+        message: ok
+expect: reject
+rule: schema:ClusterStore:status.conditions[].status:enum
+field: status.conditions[0].status
+---
+name: clusterstore-without-spec
+kind: ClusterStore
+base: clusterstore-minimal
+unset:
+  - spec
+expect: reject
+rule: schema:ClusterStore:(root):required
+field: spec
+---
+name: clusterstore-without-bucket
+kind: ClusterStore
+base: clusterstore-minimal
+unset:
+  - spec.bucket
+expect: reject
+rule: schema:ClusterStore:spec:required
+field: spec.bucket
+---
+name: clusterstore-selector-mode-unknown
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Sometimes
+expect: reject
+rule: schema:ClusterStore:spec.allowedNamespaces.from:enum
+field: spec.allowedNamespaces.from
+---
+name: clusterstore-selector-expression-without-operator
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+    selector:
+      matchExpressions:
+        - key: team
+expect: reject
+rule: schema:ClusterStore:spec.allowedNamespaces.selector.matchExpressions[]:required
+field: spec.allowedNamespaces.selector.matchExpressions.0.operator
+---
+name: clusterstore-empty-selector-expression-key
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+    selector:
+      matchExpressions:
+        - key: ""
+          operator: Exists
+expect: reject
+rule: schema:ClusterStore:spec.allowedNamespaces.selector.matchExpressions[].key:minLength
+field: spec.allowedNamespaces.selector.matchExpressions.0.key
+---
+name: clusterstore-selector-expression-unknown-operator
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+    selector:
+      matchExpressions:
+        - key: team
+          operator: Matches
+expect: reject
+rule: schema:ClusterStore:spec.allowedNamespaces.selector.matchExpressions[].operator:enum
+field: spec.allowedNamespaces.selector.matchExpressions.0.operator
+---
+name: clusterstore-selector-expression-65-values
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+    selector:
+      matchExpressions:
+        - key: team
+          operator: In
+          values: []
+repeat:
+  spec.allowedNamespaces.selector.matchExpressions.0.values:
+    strings: 65
+expect: reject
+rule: schema:ClusterStore:spec.allowedNamespaces.selector.matchExpressions[].values:maxItems
+field: spec.allowedNamespaces.selector.matchExpressions.0.values
+---
+name: clusterstore-empty-ca-bundle-key
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.endpoint: https://storage.example.com
+  spec.caBundleConfigMapRef:
+    name: storage-ca
+    namespace: kworkerd-system
+    key: ""
+expect: reject
+rule: schema:ClusterStore:spec.caBundleConfigMapRef.key:minLength
+field: spec.caBundleConfigMapRef.key
+---
+name: clusterstore-empty-ca-bundle-name
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.endpoint: https://storage.example.com
+  spec.caBundleConfigMapRef:
+    name: ""
+    namespace: kworkerd-system
+expect: reject
+rule: schema:ClusterStore:spec.caBundleConfigMapRef.name:minLength
+field: spec.caBundleConfigMapRef.name
+---
+name: clusterstore-empty-ca-bundle-namespace
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.endpoint: https://storage.example.com
+  spec.caBundleConfigMapRef:
+    name: storage-ca
+    namespace: ""
+expect: reject
+rule: schema:ClusterStore:spec.caBundleConfigMapRef.namespace:minLength
+field: spec.caBundleConfigMapRef.namespace
+---
+name: clusterstore-empty-credentials-namespace
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.credentialsSecretRef:
+    name: storage-creds
+    namespace: ""
+expect: reject
+rule: schema:ClusterStore:spec.credentialsSecretRef.namespace:minLength
+field: spec.credentialsSecretRef.namespace
+
+---
+# The rule on matchExpressions follows the API server of Kubernetes.
+name: clusterstore-selector-in-without-values
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+    selector:
+      matchExpressions:
+        - key: team
+          operator: In
+expect: reject
+message: "allowedNamespaces.selector.matchExpressions: values must be given for In and NotIn, and must be empty for Exists and DoesNotExist"
+---
+name: clusterstore-selector-not-in-with-empty-values
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+    selector:
+      matchExpressions:
+        - key: team
+          operator: NotIn
+          values: []
+expect: reject
+message: "allowedNamespaces.selector.matchExpressions: values must be given for In and NotIn, and must be empty for Exists and DoesNotExist"
+---
+name: clusterstore-selector-exists-with-values
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+    selector:
+      matchExpressions:
+        - key: team
+          operator: Exists
+          values: [api]
+expect: reject
+message: "allowedNamespaces.selector.matchExpressions: values must be given for In and NotIn, and must be empty for Exists and DoesNotExist"
+---
+name: clusterstore-selector-does-not-exist-without-values
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+    selector:
+      matchExpressions:
+        - key: team
+          operator: DoesNotExist
+expect: accept
+---
+name: clusterstore-selector-in-with-values
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+    selector:
+      matchExpressions:
+        - key: team
+          operator: In
+          values: [api]
+expect: accept
+---
+name: clusterstore-selector-exists-with-empty-values
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.allowedNamespaces:
+    from: Selector
+    selector:
+      matchExpressions:
+        - key: team
+          operator: Exists
+          values: []
+expect: accept
+---
+# The name of a ClusterStore is held to the label rule of the Worker.
+name: clusterstore-name-of-one-character
+kind: ClusterStore
+base: clusterstore-minimal
+keepName: true
+set:
+  metadata.name: a
+expect: accept
+---
+name: clusterstore-name-of-50-characters
+kind: ClusterStore
+base: clusterstore-minimal
+keepName: true
+set:
+  metadata.name: a
+repeat:
+  metadata.name:
+    count: 49
+    char: b
+    prefix: a
+expect: accept
+---
+name: clusterstore-name-of-51-characters
+kind: ClusterStore
+base: clusterstore-minimal
+keepName: true
+set:
+  metadata.name: a
+repeat:
+  metadata.name:
+    count: 50
+    char: b
+    prefix: a
+expect: reject
+message: "ClusterStore metadata.name must be a lowercase RFC 1035 label of at most 50 characters (it is written as a label value and into names derived from it, which hold at most 63 characters)"
+---
+name: clusterstore-name-with-leading-digit
+kind: ClusterStore
+base: clusterstore-minimal
+keepName: true
+set:
+  metadata.name: 1store
+expect: reject
+message: "ClusterStore metadata.name must be a lowercase RFC 1035 label of at most 50 characters (it is written as a label value and into names derived from it, which hold at most 63 characters)"
+---
+# A dotted name was valid while the name was any DNS subdomain.
+name: clusterstore-name-with-dot
+kind: ClusterStore
+base: clusterstore-minimal
+keepName: true
+set:
+  metadata.name: prod.r2
+expect: reject
+message: "ClusterStore metadata.name must be a lowercase RFC 1035 label of at most 50 characters (it is written as a label value and into names derived from it, which hold at most 63 characters)"
+---
+name: clusterstore-worker-count-zero
+kind: ClusterStore
+base: clusterstore-minimal
+via: status
+set:
+  status:
+    workerCount: 0
+expect: accept
+readback: true
+---
+name: clusterstore-worker-count-negative
+kind: ClusterStore
+base: clusterstore-minimal
+via: status
+set:
+  status:
+    workerCount: -1
+expect: reject
+rule: schema:ClusterStore:status.workerCount:minimum
+field: status.workerCount

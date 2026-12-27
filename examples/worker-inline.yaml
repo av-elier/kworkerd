@@ -1,0 +1,20 @@
+apiVersion: kworkerd.io/v1alpha1
+kind: Worker
+metadata:
+  name: hello
+  namespace: default
+spec:
+  # Single-file ESM JavaScript (staged with "no_bundle": true; no esbuild in-cluster).
+  # Omitting spec.runtime defaults the workerd cluster to 2 replicas (HA +
+  # zero-downtime Durable Object handoff).
+  source:
+    inline:
+      code: |
+        export default {
+          fetch(req) {
+            const url = new URL(req.url);
+            return new Response(`hello from kworkerd: ${url.pathname}\n`, {
+              headers: { "content-type": "text/plain; charset=utf-8" },
+            });
+          },
+        };

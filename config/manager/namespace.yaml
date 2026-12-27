@@ -1,0 +1,24 @@
+# kworkerd-system is the default namespace of tenant credentials (roadmap
+# 3.3). kworkerd-controller is the namespace of the controller itself: its
+# Deployment, its HMAC key Secret, and its leader-election Lease (D4).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kworkerd-system
+  labels:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: credentials
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kworkerd-controller
+  labels:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: manager
+    # The restricted profile is enforced where the controller runs, and
+    # audited and warned about, so that a slip is visible in the audit log
+    # and in the output of kubectl before it is refused.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

@@ -1,0 +1,82 @@
+name: pages
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "docs/site/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Validate docs/site and build Pages artifact tar
+        shell: bash
+        run: |
+          set -euo pipefail
+          site_dir="docs/site"
+          if [ -L docs ] || [ -L "${site_dir}" ]; then
+            echo "FATAL: docs and ${site_dir} must not be symlinks" >&2
+            exit 1
+          fi
+          if [ ! -f "${site_dir}/index.html" ] || [ -L "${site_dir}/index.html" ]; then
+            echo "FATAL: ${site_dir}/index.html must be a regular non-symlink file" >&2
+            exit 1
+          fi
+          symlinks="$(find "${site_dir}" -type l)"
+          if [ -n "${symlinks}" ]; then
+            echo "FATAL: symlinks are forbidden in ${site_dir}:" >&2
+            echo "${symlinks}" >&2
+            exit 1
+          fi
+          hardlinks="$(find "${site_dir}" ! -type d -links +1)"
+          if [ -n "${hardlinks}" ]; then
+            echo "FATAL: hardlinked files are forbidden in ${site_dir}:" >&2
+            echo "${hardlinks}" >&2
+            exit 1
+          fi
+          # Exact actions/deploy-pages wire format: uncompressed artifact.tar with
+          # ./index.html at archive root (avoids upload-pages-artifact's mutable refs).
+          tar_path="${RUNNER_TEMP}/artifact.tar"
+          tar --directory "${site_dir}" -cf "${tar_path}" --exclude=.git --exclude=.github --exclude='.[^/]*' .
+          if ! tar -tf "${tar_path}" | grep -Fxq "./index.html"; then
+            echo "FATAL: ${tar_path} missing ./index.html at archive root" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

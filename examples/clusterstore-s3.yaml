@@ -1,0 +1,29 @@
+apiVersion: kworkerd.io/v1alpha1
+kind: ClusterStore
+metadata:
+  name: prod-r2
+spec:
+  # Upstream workerd supports s3:// buckets with conditional writes (Amazon S3,
+  # Cloudflare R2, Tigris) and gs:// (Google Cloud Storage; never use GCS's
+  # S3-compatible API). Turn off bucket object versioning and soft delete
+  # because pods renew leases every few seconds. Include a per-cluster base
+  # prefix when multiple clusters share one bucket.
+  bucket: s3://kworkerd-cluster-state/cluster-eu1
+  endpoint: https://ACCOUNT_ID.r2.cloudflarestorage.com
+  region: auto
+  # Omit credentialsSecretRef to use per-namespace EKS Pod Identity or Workload
+  # Identity Federation for GKE scoped to <bucket>/<namespace>/* (note: workerd
+  # does not support AWS IRSA). When using a static Secret, it must live in
+  # --credentials-secret-namespace (default kworkerd-system), represents one
+  # trust domain, and is mounted as AWS_CREDENTIALS_FILE for zero-restart
+  # rotation on s3://.
+  credentialsSecretRef:
+    name: kworkerd-r2-credentials
+    namespace: kworkerd-system
+  isDefault: true
+  # Safe-by-default: only explicitly labeled namespaces can bind to this store.
+  allowedNamespaces:
+    from: Selector
+    selector:
+      matchLabels:
+        kworkerd.io/enabled: "true"
