@@ -194,7 +194,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          make image
+          make image CONTAINER_TOOL=docker
           trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --pkg-types os,library --scanners vuln kworkerd-manager:dev
           trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --pkg-types os,library --scanners vuln kworkerd-stager:dev
 
