@@ -184,7 +184,7 @@ jobs:
           set -euo pipefail
           assets="${RUNNER_TEMP}/release-assets"
           rm -rf "${assets}"
-          mkdir -p -m 0755 "${assets}"
+          mkdir -p "${assets}" && chmod 0755 "${assets}"
 
           syft scan "registry:${MANAGER_REF}" --platform linux/amd64 -o "spdx-json=${assets}/kworkerd-manager-linux-amd64.spdx.json"
           syft scan "registry:${MANAGER_REF}" --platform linux/arm64 -o "spdx-json=${assets}/kworkerd-manager-linux-arm64.spdx.json"
