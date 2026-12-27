@@ -1,0 +1,4 @@
+# Historical false positive in initial root commit 4355ff7:
+# test/manifests/role_test.go:491 contains base64("not-the-key") as a
+# negative-test payload (inline gitleaks:allow added in commit 6196cfd).
+4355ff799e44485f68f1fa4eaad533f36e302d1d:test/manifests/role_test.go:generic-api-key:491

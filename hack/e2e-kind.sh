@@ -145,10 +145,27 @@ load_and_pin_image() {
   local tar_name; tar_name="$(echo "${target_repo}" | tr '/:' '__').tar"
   local tar_path="${TMP_DIR}/${tar_name}"
   local node="${CLUSTER}-control-plane"
+  local host_arch; host_arch="$(uname -m)"
+  local platform="linux/${host_arch}"
+  case "${host_arch}" in
+    x86_64) platform="linux/amd64" ;;
+    aarch64|arm64) platform="linux/arm64" ;;
+  esac
 
   "${CONTAINER_TOOL}" tag "${src_ref}" "${target_tag}"
-  "${CONTAINER_TOOL}" save -o "${tar_path}" "${target_tag}"
-  kind load image-archive --name "${CLUSTER}" "${tar_path}"
+  if [ "${CONTAINER_TOOL}" = "docker" ]; then
+    # Docker's containerd image store (default on ubuntu-24.04) can export
+    # multi-arch index references whose foreign-arch blobs were never pulled,
+    # causing `kind load`'s `ctr import --all-platforms` to fail with NotFound.
+    if ! "${CONTAINER_TOOL}" save --platform "${platform}" -o "${tar_path}" "${target_tag}" 2>/dev/null; then
+      "${CONTAINER_TOOL}" save -o "${tar_path}" "${target_tag}"
+    fi
+    "${CONTAINER_TOOL}" exec --privileged -i "${node}" \
+      ctr --namespace=k8s.io images import --platform "${platform}" --digests --snapshotter=overlayfs - < "${tar_path}" >/dev/null
+  else
+    "${CONTAINER_TOOL}" save -o "${tar_path}" "${target_tag}"
+    kind load image-archive --name "${CLUSTER}" "${tar_path}"
+  fi
   rm -f "${tar_path}"
 
   local digest
