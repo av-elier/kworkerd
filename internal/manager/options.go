@@ -10,6 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/av-elier/kworkerd/internal/controller"
+	"github.com/av-elier/kworkerd/internal/stagercontract"
 )
 
 // Options are the settings of the manager. The command fills them from
@@ -30,11 +33,26 @@ type Options struct {
 	// StoreProbeInterval is how often a ClusterStore with static credentials
 	// is probed again; 0 turns the periodic probe off.
 	StoreProbeInterval time.Duration
+	// PurgeDeadline bounds one purge Job stager invocation (15s..1h). The Job
+	// ActiveDeadlineSeconds adds 30s headroom.
+	PurgeDeadline time.Duration
 	// AllowHTTPBucketEndpoints is for development only.
 	AllowHTTPBucketEndpoints bool
 	// AllowHTTPRegistry is for development only: forces plain http:// on all
 	// OCI registry pulls (HTTPS registries are not contacted while set).
 	AllowHTTPRegistry bool
+	// RegistryCAConfigMap optionally names "<namespace>/<name>" of a ConfigMap
+	// holding a PEM CA bundle projected onto OCI stager pods (never SSL_CERT_FILE).
+	RegistryCAConfigMap string
+	// RegistryCAKey selects the ConfigMap key for RegistryCAConfigMap (default ca.crt).
+	RegistryCAKey string
+	// AllowedBearerRealms is an optional comma-separated allowlist of
+	// cross-origin OCI Bearer token realms (scheme://host[:port][/path]).
+	AllowedBearerRealms string
+	// WorkerConcurrency and StoreConcurrency set MaxConcurrentReconciles
+	// (1..64, default 4) for the Worker and ClusterStore controllers.
+	WorkerConcurrency int
+	StoreConcurrency  int
 	// LeaderElect elects a leader through a Lease in SystemNamespace.
 	LeaderElect            bool
 	LeaderLeaseDuration    time.Duration
@@ -53,6 +71,10 @@ func DefaultOptions() Options {
 	return Options{
 		CredentialsSecretNamespace: "kworkerd-system",
 		StoreProbeInterval:         60 * time.Second,
+		PurgeDeadline:              stagercontract.DefaultPurgeDeadline,
+		RegistryCAKey:              controller.CAKey,
+		WorkerConcurrency:          4,
+		StoreConcurrency:           4,
 		LeaderElect:                true,
 		LeaderLeaseDuration:        15 * time.Second,
 		LeaderRenewDeadline:        10 * time.Second,
@@ -106,6 +128,26 @@ func (o Options) Validate() error {
 	}
 	if o.StoreProbeInterval < 0 || (o.StoreProbeInterval > 0 && o.StoreProbeInterval < 5*time.Second) {
 		return fmt.Errorf("--store-probe-interval %s: must be 0 or at least 5s", o.StoreProbeInterval)
+	}
+	if o.PurgeDeadline < stagercontract.MinPurgeDeadline || o.PurgeDeadline > stagercontract.MaxPurgeDeadline {
+		return fmt.Errorf("--purge-deadline %s: must be between %s and %s", o.PurgeDeadline, stagercontract.MinPurgeDeadline, stagercontract.MaxPurgeDeadline)
+	}
+	if o.RegistryCAConfigMap != "" {
+		if _, _, err := controller.ParseRegistryCAConfigMap(o.RegistryCAConfigMap); err != nil {
+			return fmt.Errorf("--registry-ca-configmap %q: %w", o.RegistryCAConfigMap, err)
+		}
+	}
+	if o.RegistryCAKey != "" && !stagercontract.ValidConfigKey(o.RegistryCAKey) {
+		return fmt.Errorf("--registry-ca-key %q: must be a valid ConfigMap key", o.RegistryCAKey)
+	}
+	if _, err := stagercontract.ParseAllowedBearerRealms(o.AllowedBearerRealms, o.AllowHTTPRegistry); err != nil {
+		return fmt.Errorf("--allowed-bearer-realms: %w", err)
+	}
+	if o.WorkerConcurrency < 1 || o.WorkerConcurrency > 64 {
+		return fmt.Errorf("--worker-concurrency %d: must be between 1 and 64", o.WorkerConcurrency)
+	}
+	if o.StoreConcurrency < 1 || o.StoreConcurrency > 64 {
+		return fmt.Errorf("--store-concurrency %d: must be between 1 and 64", o.StoreConcurrency)
 	}
 	if o.PprofBindAddress != "" {
 		host, port, err := net.SplitHostPort(o.PprofBindAddress)

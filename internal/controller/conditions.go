@@ -36,6 +36,7 @@ const (
 	ComponentSource        = "source"
 	ComponentEnv           = "env"
 	ComponentStoreCA       = "store-ca"
+	ComponentRegistryCA    = "registry-ca"
 	ComponentPurge         = "purge"
 )
 
@@ -99,6 +100,8 @@ const (
 	ReasonStagingFailed          = "StagingFailed"
 	ReasonStagerContractMismatch = "StagerContractMismatch"
 	ReasonDigestMismatch         = "DigestMismatch"
+	ReasonContainerOOMKilled     = "ContainerOOMKilled"
+	ReasonWorkerdCrashLoop       = "WorkerdCrashLoop"
 	ReasonImagePullBackOff       = "ImagePullBackOff"
 	ReasonForeignObject          = "ForeignObject"
 	ReasonReconciling            = "Reconciling"
@@ -117,7 +120,7 @@ var reasons = []string{
 	ReasonStoreTerminating, ReasonStoreMismatch, ReasonCredentialsInvalid, ReasonBucketUnreachable,
 	ReasonProbedByWorkloadPods, ReasonReferenceNotFound, ReasonRuntimeClassNotFound, ReasonBindingNameConflict,
 	ReasonWranglerJsonInvalid, ReasonBundleTooLarge, ReasonScaledToZero, ReasonRolloutStalled,
-	ReasonStagingFailed, ReasonStagerContractMismatch, ReasonDigestMismatch, ReasonImagePullBackOff, ReasonForeignObject, ReasonReconciling,
+	ReasonStagingFailed, ReasonStagerContractMismatch, ReasonDigestMismatch, ReasonContainerOOMKilled, ReasonWorkerdCrashLoop, ReasonImagePullBackOff, ReasonForeignObject, ReasonReconciling,
 	ReasonGenerationStale, ReasonReconcileError, ReasonImmutableField, ReasonClusterKeyMissing,
 	ReasonInvalidResources, ReasonPurgeFailed,
 }

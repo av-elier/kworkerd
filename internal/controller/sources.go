@@ -23,20 +23,33 @@ import (
 
 // SourceCache is the unified cluster-wide value-stripping cache for Secrets
 // and ConfigMaps (covering ClusterStore credential sources, Worker-owned
-// ConfigMaps, and Worker-referenced Secrets/ConfigMaps without duplicate
-// informers). Its DefaultTransform drops all values, annotations, and
-// ManagedFields before storage so no value is stored in any cache (D3).
-// Because the manager Deployment runs replicas=1 with Recreate, standby
-// non-leader informers do not run in normal operation.
+// Secrets/ConfigMaps, and Worker-referenced Secrets/ConfigMaps via
+// PartialObjectMetadata without duplicate informers). Its DefaultTransform
+// drops annotations and ManagedFields before storage so no value is stored in
+// any cache (D3). Wrapped in leaderOnlyCache so standbys open zero watches.
 type SourceCache = cache.Cache
 
-// NewRefCache returns the single cluster-wide value-stripping cache for
-// Secrets and ConfigMaps on config. Add it to the manager before Start.
+type leaderOnlyCache struct {
+	cache.Cache
+}
+
+// NeedLeaderElection returns true so RefCache runs inside the manager's
+// leader-election runnable group and standby replicas open zero watches (#12).
+func (leaderOnlyCache) NeedLeaderElection() bool { return true }
+
+// NewRefCache returns the single cluster-wide PartialObjectMetadata cache for
+// Secrets and ConfigMaps on config. ReaderFailOnMissingInformer prevents
+// accidental typed reads from spawning a second full Secret informer.
 func NewRefCache(config *rest.Config, scheme *runtime.Scheme) (SourceCache, error) {
-	return cache.New(config, cache.Options{
-		Scheme:           scheme,
-		DefaultTransform: stripValues,
+	c, err := cache.New(config, cache.Options{
+		Scheme:                      scheme,
+		DefaultTransform:            stripValues,
+		ReaderFailOnMissingInformer: true,
 	})
+	if err != nil {
+		return nil, err
+	}
+	return leaderOnlyCache{Cache: c}, nil
 }
 
 func allowlistedObjectMeta(m metav1.ObjectMeta) metav1.ObjectMeta {
@@ -93,12 +106,38 @@ func refChangedPredicate() predicate.TypedPredicate[ctrlclient.Object] {
 	}
 }
 
-// watchSources adds watches for Secrets and ConfigMaps backed by sources,
-// forwarding optional predicates directly into source.Kind.
-func watchSources(blder *ctrlbuilder.TypedBuilder[reconcile.Request], sources SourceCache, mapFunc handler.TypedMapFunc[ctrlclient.Object, reconcile.Request], predicates ...predicate.TypedPredicate[ctrlclient.Object]) *ctrlbuilder.TypedBuilder[reconcile.Request] {
+// watchSources adds PartialObjectMetadata watches for Secrets and ConfigMaps
+// backed by sources, forwarding explicit core/v1 kind strings and optional
+// predicates directly into source.Kind.
+func watchSources(blder *ctrlbuilder.TypedBuilder[reconcile.Request], sources SourceCache, mapFunc func(context.Context, string, ctrlclient.Object) []reconcile.Request, predicates ...predicate.TypedPredicate[ctrlclient.Object]) *ctrlbuilder.TypedBuilder[reconcile.Request] {
+	return watchSourcesWithEvict(blder, sources, mapFunc, nil, predicates...)
+}
+
+func watchSourcesWithEvict(blder *ctrlbuilder.TypedBuilder[reconcile.Request], sources SourceCache, mapFunc func(context.Context, string, ctrlclient.Object) []reconcile.Request, onChildDelete func(ns, workerName, kind, objName string), predicates ...predicate.TypedPredicate[ctrlclient.Object]) *ctrlbuilder.TypedBuilder[reconcile.Request] {
+	secMeta := &metav1.PartialObjectMetadata{}
+	secMeta.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
+	cmMeta := &metav1.PartialObjectMetadata{}
+	cmMeta.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("ConfigMap"))
+	evictPred := func(kind string) predicate.TypedPredicate[ctrlclient.Object] {
+		return predicate.TypedFuncs[ctrlclient.Object]{
+			CreateFunc:  func(event.TypedCreateEvent[ctrlclient.Object]) bool { return true },
+			UpdateFunc:  func(event.TypedUpdateEvent[ctrlclient.Object]) bool { return true },
+			GenericFunc: func(event.TypedGenericEvent[ctrlclient.Object]) bool { return true },
+			DeleteFunc: func(e event.TypedDeleteEvent[ctrlclient.Object]) bool {
+				if onChildDelete != nil && e.Object != nil {
+					if ref := metav1.GetControllerOf(e.Object); ref != nil && ref.Kind == "Worker" && ref.APIVersion == v1alpha1.GroupVersion.String() {
+						onChildDelete(e.Object.GetNamespace(), ref.Name, kind, e.Object.GetName())
+					}
+				}
+				return true
+			},
+		}
+	}
+	secPreds := append([]predicate.TypedPredicate[ctrlclient.Object]{evictPred("Secret")}, predicates...)
+	cmPreds := append([]predicate.TypedPredicate[ctrlclient.Object]{evictPred("ConfigMap")}, predicates...)
 	return blder.
-		WatchesRawSource(source.Kind(sources, &corev1.Secret{}, sourceHandler[*corev1.Secret](mapFunc), typedPredicates[*corev1.Secret](predicates)...)).
-		WatchesRawSource(source.Kind(sources, &corev1.ConfigMap{}, sourceHandler[*corev1.ConfigMap](mapFunc), typedPredicates[*corev1.ConfigMap](predicates)...))
+		WatchesRawSource(source.Kind(sources, secMeta, sourceKindHandler("Secret", mapFunc), typedPredicates[*metav1.PartialObjectMetadata](secPreds)...)).
+		WatchesRawSource(source.Kind(sources, cmMeta, sourceKindHandler("ConfigMap", mapFunc), typedPredicates[*metav1.PartialObjectMetadata](cmPreds)...))
 }
 
 func asClientObject[O ctrlclient.Object](o O) ctrlclient.Object {
@@ -137,34 +176,33 @@ func typedPredicates[O ctrlclient.Object](in []predicate.TypedPredicate[ctrlclie
 	return out
 }
 
-// sourceHandler adapts a mapping of any object to the typed handler a
-// source of one kind needs.
-func sourceHandler[O ctrlclient.Object](mapFunc handler.TypedMapFunc[ctrlclient.Object, reconcile.Request]) handler.TypedEventHandler[O, reconcile.Request] {
-	typed := handler.TypedMapFunc[O, reconcile.Request](func(ctx context.Context, object O) []reconcile.Request {
-		return mapFunc(ctx, object)
+// sourceKindHandler adapts a mapping taking an explicit core/v1 kind string
+// to the typed PartialObjectMetadata handler expected by source.Kind.
+func sourceKindHandler(kind string, mapFunc func(context.Context, string, ctrlclient.Object) []reconcile.Request) handler.TypedEventHandler[*metav1.PartialObjectMetadata, reconcile.Request] {
+	typed := handler.TypedMapFunc[*metav1.PartialObjectMetadata, reconcile.Request](func(ctx context.Context, object *metav1.PartialObjectMetadata) []reconcile.Request {
+		return mapFunc(ctx, kind, object)
 	})
 	return handler.TypedEnqueueRequestsFromMapFunc(typed)
 }
 
-// sourceToStores maps an event on a source to the stores that name it,
-// by namespace and name: a change of the source is probed and
-// evaluated at once, not at the next interval.
-func sourceToStores(reader ctrlclient.Reader) handler.TypedMapFunc[ctrlclient.Object, reconcile.Request] {
-	return func(ctx context.Context, changed ctrlclient.Object) []reconcile.Request {
+// sourceToStores maps an event on a Secret or ConfigMap (explicit kind) to
+// the stores that name it by namespace and name.
+func sourceToStores(reader ctrlclient.Reader) func(context.Context, string, ctrlclient.Object) []reconcile.Request {
+	return func(ctx context.Context, kind string, changed ctrlclient.Object) []reconcile.Request {
 		requests := []reconcile.Request{}
-		for _, store := range storesNaming(ctx, reader, changed) {
+		for _, store := range storesNaming(ctx, reader, kind, changed) {
 			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: store.GetName()}})
 		}
 		return requests
 	}
 }
 
-// sourceToWorkers maps an event on a ClusterStore source to the Workers of the
-// stores that name it.
-func sourceToWorkers(reader ctrlclient.Reader) handler.TypedMapFunc[ctrlclient.Object, reconcile.Request] {
-	return func(ctx context.Context, changed ctrlclient.Object) []reconcile.Request {
+// sourceToWorkers maps an event on a ClusterStore source (explicit kind) to
+// the Workers of the stores that name it.
+func sourceToWorkers(reader ctrlclient.Reader) func(context.Context, string, ctrlclient.Object) []reconcile.Request {
+	return func(ctx context.Context, kind string, changed ctrlclient.Object) []reconcile.Request {
 		requests, seen := []reconcile.Request{}, map[types.NamespacedName]bool{}
-		for _, store := range storesNaming(ctx, reader, changed) {
+		for _, store := range storesNaming(ctx, reader, kind, changed) {
 			for _, worker := range workersOfStore(ctx, reader, store.GetName()) {
 				key := types.NamespacedName{Namespace: worker.GetNamespace(), Name: worker.GetName()}
 				if !seen[key] {
@@ -178,11 +216,16 @@ func sourceToWorkers(reader ctrlclient.Reader) handler.TypedMapFunc[ctrlclient.O
 }
 
 // refOrSourceToWorkers combines ClusterStore source events, controller-owned
-// Worker ConfigMap events (replacing Owns(&corev1.ConfigMap{}, OnlyMetadata)),
-// and Worker Secret/ConfigMap reference index lookups, deduplicated by Worker.
-func refOrSourceToWorkers(reader ctrlclient.Reader) handler.TypedMapFunc[ctrlclient.Object, reconcile.Request] {
+// Worker Secret and ConfigMap events (covering cluster-key, store-creds,
+// source, env, store-ca, and registry-ca), operator registry CA ConfigMap
+// events, and Worker Secret/ConfigMap reference index lookups.
+func refOrSourceToWorkers(reader ctrlclient.Reader, registryCA ...types.NamespacedName) func(context.Context, string, ctrlclient.Object) []reconcile.Request {
+	var regCA types.NamespacedName
+	if len(registryCA) > 0 {
+		regCA = registryCA[0]
+	}
 	sourcesFn := sourceToWorkers(reader)
-	return func(ctx context.Context, changed ctrlclient.Object) []reconcile.Request {
+	return func(ctx context.Context, kind string, changed ctrlclient.Object) []reconcile.Request {
 		requests, seen := []reconcile.Request{}, map[types.NamespacedName]bool{}
 		add := func(req reconcile.Request) {
 			if !seen[req.NamespacedName] {
@@ -190,19 +233,29 @@ func refOrSourceToWorkers(reader ctrlclient.Reader) handler.TypedMapFunc[ctrlcli
 				requests = append(requests, req)
 			}
 		}
-		for _, req := range sourcesFn(ctx, changed) {
+		for _, req := range sourcesFn(ctx, kind, changed) {
 			add(req)
 		}
-		if cm, ok := changed.(*corev1.ConfigMap); ok {
-			if ref := metav1.GetControllerOf(cm); ref != nil && ref.Kind == "Worker" && ref.APIVersion == v1alpha1.GroupVersion.String() {
-				add(reconcile.Request{NamespacedName: types.NamespacedName{Namespace: cm.GetNamespace(), Name: ref.Name}})
+		if kind == "Secret" || kind == "ConfigMap" {
+			if ref := metav1.GetControllerOf(changed); ref != nil && ref.Kind == "Worker" && ref.APIVersion == v1alpha1.GroupVersion.String() {
+				add(reconcile.Request{NamespacedName: types.NamespacedName{Namespace: changed.GetNamespace(), Name: ref.Name}})
+			}
+		}
+		if kind == "ConfigMap" && regCA.Name != "" && changed.GetNamespace() == regCA.Namespace && changed.GetName() == regCA.Name {
+			list := &v1alpha1.WorkerList{}
+			if err := reader.List(ctx, list); err == nil {
+				for i := range list.Items {
+					if list.Items[i].Spec.Source.OCI != nil {
+						add(reconcile.Request{NamespacedName: types.NamespacedName{Namespace: list.Items[i].GetNamespace(), Name: list.Items[i].GetName()}})
+					}
+				}
 			}
 		}
 		var indexName string
-		switch changed.(type) {
-		case *corev1.Secret:
+		switch kind {
+		case "Secret":
 			indexName = SecretRefIndex
-		case *corev1.ConfigMap:
+		case "ConfigMap":
 			indexName = ConfigMapRefIndex
 		}
 		if indexName != "" {
@@ -219,11 +272,11 @@ func refOrSourceToWorkers(reader ctrlclient.Reader) handler.TypedMapFunc[ctrlcli
 }
 
 // storesNaming returns the stores read through the cache that name the
-// Secret or the ConfigMap of changed as a source of their credentials
-// or of their CA bundle.
-func storesNaming(ctx context.Context, reader ctrlclient.Reader, changed ctrlclient.Object) []*v1alpha1.ClusterStore {
-	_, isSecret := changed.(*corev1.Secret)
-	_, isConfigMap := changed.(*corev1.ConfigMap)
+// Secret or ConfigMap (selected by explicit kind) of changed as a source of
+// their credentials or of their CA bundle.
+func storesNaming(ctx context.Context, reader ctrlclient.Reader, kind string, changed ctrlclient.Object) []*v1alpha1.ClusterStore {
+	isSecret := kind == "Secret"
+	isConfigMap := kind == "ConfigMap"
 	if !isSecret && !isConfigMap {
 		return nil
 	}

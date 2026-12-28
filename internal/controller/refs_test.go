@@ -109,6 +109,9 @@ func TestValidateStaticRefNames(t *testing.T) {
 	if err := validateWorkerConfigMapRefName(w, StoreCAName(w), "spec.env.configMapRefs[0].name"); err == nil {
 		t.Fatal("expected StoreCAName rejected")
 	}
+	if err := validateWorkerConfigMapRefName(w, RegistryCAName(w), "spec.env.configMapRefs[0].name"); err == nil {
+		t.Fatal("expected RegistryCAName rejected")
+	}
 	if err := validateWorkerConfigMapRefName(w, "BAD_NAME", "spec.env.configMapRefs[0].name"); err == nil {
 		t.Fatal("expected invalid DNS-1123 ConfigMap name rejected")
 	}

@@ -172,21 +172,23 @@ func TestManagerCanaryRefsAndFastRotation(t *testing.T) {
 	cmRev0, cmGen0 := waitRev(wCM.Name)
 	otelRev0, otelGen0 := waitRev(wOtel.Name)
 
-	// Confirm RefCache strips Data, StringData, BinaryData, Annotations, ManagedFields.
+	// Confirm PartialObjectMetadata RefCache strips Annotations and ManagedFields.
 	for _, sName := range []string{"c-env", "c-ss", "c-otel"} {
-		cached := &corev1.Secret{}
+		cached := &metav1.PartialObjectMetadata{}
+		cached.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
 		if err := ctrl.sources.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: sName}, cached); err != nil {
 			t.Fatalf("Secret %s missing from RefCache: %v", sName, err)
 		}
-		if len(cached.Data) != 0 || len(cached.StringData) != 0 || len(cached.Annotations) != 0 || len(cached.ManagedFields) != 0 || cached.UID == "" || cached.ResourceVersion == "" {
+		if len(cached.Annotations) != 0 || len(cached.ManagedFields) != 0 || cached.UID == "" || cached.ResourceVersion == "" {
 			t.Fatalf("RefCache Secret %s not properly stripped: %+v", sName, cached)
 		}
 	}
-	cachedCM := &corev1.ConfigMap{}
+	cachedCM := &metav1.PartialObjectMetadata{}
+	cachedCM.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("ConfigMap"))
 	if err := ctrl.sources.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: "c-cm"}, cachedCM); err != nil {
 		t.Fatalf("ConfigMap c-cm missing from RefCache: %v", err)
 	}
-	if len(cachedCM.Data) != 0 || len(cachedCM.BinaryData) != 0 || len(cachedCM.Annotations) != 0 || len(cachedCM.ManagedFields) != 0 || cachedCM.UID == "" || cachedCM.ResourceVersion == "" {
+	if len(cachedCM.Annotations) != 0 || len(cachedCM.ManagedFields) != 0 || cachedCM.UID == "" || cachedCM.ResourceVersion == "" {
 		t.Fatalf("RefCache ConfigMap c-cm not properly stripped: %+v", cachedCM)
 	}
 

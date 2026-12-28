@@ -6,39 +6,48 @@ package stagercontract
 
 import (
 	"errors"
+	"net"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Subcommand, contract version, and CLI flag names shared by BuildDeployment
 // and cmd/stager. ContractVersion covers both stage and purge (D6).
 // Bumped to 2 in Step 5.4 for OCI flags, to 3 in Step 6.1 for env overlay
 // flags, and to 4 in Step 7.1 when the purge subcommand was added (detecting
-// stage-path skew in both directions with pre-Block-7 stager images).
+// stage-path skew in both directions with pre-Block-7 stager images), and to
+// 5 in Block 11.4/11.5 for purge-deadline, registry-ca-file, and
+// allowed-bearer-realms flags.
 const (
-	StageSubcommand       = "stage"
-	PurgeSubcommand       = "purge"
-	ContractVersion       = 4
-	FlagContract          = "contract"
-	FlagWorkerName        = "worker-name"
-	FlagAppDir            = "app-dir"
-	FlagSourceDir         = "source-dir"
-	FlagAppDirSizeLimit   = "app-dir-size-limit"
-	FlagOCIRef            = "oci-ref"
-	FlagSubPath           = "sub-path"
-	FlagPullSecretsDir    = "pull-secrets-dir"
-	FlagTmpDir            = "tmp-dir"
-	FlagAllowHTTPRegistry = "allow-http-registry"
-	FlagEnvOverlayDir     = "env-overlay-dir"
-	FlagEnvRefsDir        = "env-refs-dir"
-	FlagBucketPrefix      = "bucket-prefix"
-	FlagWorkerNamespace   = "worker-namespace"
-	FlagEndpoint          = "endpoint"
-	FlagRegion            = "region"
-	FlagCredsFile         = "creds-file"
-	FlagCAFile            = "ca-file"
-	FlagAllowHTTPBucket   = "allow-http-bucket-endpoints"
-	FlagPageSize          = "page-size"
+	StageSubcommand         = "stage"
+	PurgeSubcommand         = "purge"
+	ContractVersion         = 5
+	FlagContract            = "contract"
+	FlagWorkerName          = "worker-name"
+	FlagAppDir              = "app-dir"
+	FlagSourceDir           = "source-dir"
+	FlagAppDirSizeLimit     = "app-dir-size-limit"
+	FlagOCIRef              = "oci-ref"
+	FlagSubPath             = "sub-path"
+	FlagPullSecretsDir      = "pull-secrets-dir"
+	FlagTmpDir              = "tmp-dir"
+	FlagAllowHTTPRegistry   = "allow-http-registry"
+	FlagRegistryCAFile      = "registry-ca-file"
+	FlagAllowedBearerRealms = "allowed-bearer-realms"
+	FlagEnvOverlayDir       = "env-overlay-dir"
+	FlagEnvRefsDir          = "env-refs-dir"
+	FlagBucketPrefix        = "bucket-prefix"
+	FlagWorkerNamespace     = "worker-namespace"
+	FlagEndpoint            = "endpoint"
+	FlagRegion              = "region"
+	FlagCredsFile           = "creds-file"
+	FlagCAFile              = "ca-file"
+	FlagAllowHTTPBucket     = "allow-http-bucket-endpoints"
+	FlagPageSize            = "page-size"
+	FlagPurgeDeadline       = "purge-deadline"
 )
 
 // Shared limits enforced by both controller resolveResources (Immediate
@@ -55,6 +64,10 @@ const (
 	MaxEnvOverlayTotalBytes int64 = 2 << 20   // 2 MiB raw overlay bytes (~12 MiB worst-case JSON escape)
 	DefaultPurgePageSize          = 1000
 	MaxPurgePageSize              = 1000
+	DefaultPurgeDeadline          = 4*time.Minute + 30*time.Second
+	MinPurgeDeadline              = 15 * time.Second
+	MaxPurgeDeadline              = time.Hour
+	MaxAllowedBearerRealms        = 32
 )
 
 // EnvOverlay is the non-secret overlay descriptor written to <name>-env
@@ -136,6 +149,91 @@ func ValidatePurgePrefix(bucketPrefix, namespace, workerName string) (scheme, bu
 	return scheme, b, pathRest, nil
 }
 
+// BearerRealmRule is one validated --allowed-bearer-realms entry. Path is ""
+// to match any path on Origin, or a concrete path for exact matching.
+type BearerRealmRule struct {
+	Origin string
+	Path   string
+}
+
+// CanonicalOrigin returns scheme://host:port (lowercase, explicit default port).
+func CanonicalOrigin(u *url.URL) string {
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	} else if n, err := strconv.Atoi(port); err == nil && n >= 1 && n <= 65535 {
+		port = strconv.Itoa(n)
+	}
+	return scheme + "://" + net.JoinHostPort(host, port)
+}
+
+// Matches reports whether realmURL matches this rule's origin and optional
+// exact wire path. Callers separately enforce query/fragment/userinfo policies.
+func (r BearerRealmRule) Matches(realmURL *url.URL) bool {
+	if realmURL == nil || realmURL.Host == "" || realmURL.User != nil || realmURL.Fragment != "" {
+		return false
+	}
+	if CanonicalOrigin(realmURL) != r.Origin {
+		return false
+	}
+	if r.Path != "" && realmURL.EscapedPath() != r.Path {
+		return false
+	}
+	return true
+}
+
+// ParseAllowedBearerRealms parses a comma-separated list of explicit Bearer
+// token realm entries (scheme://host[:port][/path]). Wildcards, whitespace,
+// empty entries, userinfo, query strings, fragments, and mismatched schemes
+// are rejected. Empty raw returns (nil, nil).
+func ParseAllowedBearerRealms(raw string, allowHTTP bool) ([]BearerRealmRule, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	if len(parts) > MaxAllowedBearerRealms {
+		return nil, errors.New("too many allowed bearer realms")
+	}
+	rules := make([]BearerRealmRule, 0, len(parts))
+	for _, entry := range parts {
+		if entry == "" || strings.ContainsAny(entry, " \t\r\n*") {
+			return nil, errors.New("invalid allowed bearer realm entry")
+		}
+		u, err := url.Parse(entry)
+		if err != nil || u.Opaque != "" || u.Host == "" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
+			return nil, errors.New("invalid allowed bearer realm entry")
+		}
+		scheme := strings.ToLower(u.Scheme)
+		if scheme != "http" && scheme != "https" {
+			return nil, errors.New("invalid allowed bearer realm scheme")
+		}
+		if allowHTTP && scheme != "http" {
+			return nil, errors.New("allowed bearer realm must use http when allow-http-registry is set")
+		}
+		if !allowHTTP && scheme != "https" {
+			return nil, errors.New("allowed bearer realm must use https")
+		}
+		if p := u.Port(); p != "" {
+			n, perr := strconv.Atoi(p)
+			if perr != nil || n < 1 || n > 65535 {
+				return nil, errors.New("invalid allowed bearer realm port")
+			}
+		}
+		rules = append(rules, BearerRealmRule{
+			Origin: CanonicalOrigin(u),
+			Path:   u.Path,
+		})
+	}
+	return rules, nil
+}
+
 // ValidWorkerName reports whether name is a lowercase RFC 1035 label of at
 // most 50 characters, matching the Worker CRD metadata.name rule.
 func ValidWorkerName(name string) bool {
@@ -151,14 +249,15 @@ func ValidConfigKey(key string) bool {
 	return configKeyPattern.MatchString(key)
 }
 
-// Compatibility date bounds for the pinned cloudflare/workerd image
-// (workerd 2026-12-17; see docs/walkthrough/block-05-stager.md probes).
-// No wall-clock comparison is performed inside the stager; update
-// DefaultCompatibilityDate and MaxCompatibilityDate when --workerd-image moves.
+// Compatibility date bounds for cmd/stager.
+// Stager acceptance is NOT runtime compatibility: the stager validates
+// YYYY-MM-DD calendar syntax and >= MinCompatibilityDate only (no wall-clock
+// comparison is performed inside the stager). --workerd-image owns both the
+// future-date check (today UTC) and the binary ceiling (2027-01-06 on workerd
+// 2026-12-23), surfacing rejected dates as WorkerdCrashLoop.
 const (
 	MinCompatibilityDate     = "2024-04-03"
 	DefaultCompatibilityDate = "2026-12-17"
-	MaxCompatibilityDate     = "2026-12-31"
 )
 
 // Exit codes emitted by cmd/stager. Codes 1, 2, 137 (OOMKilled), and 143

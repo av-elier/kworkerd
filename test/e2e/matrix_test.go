@@ -2014,7 +2014,7 @@ func TestE2EStagerMismatchAndImagePullBackOff(t *testing.T) {
 	createWorker(t, e, okW)
 	waitWorkerReady(t, e, ns, "ok-stg", 3*time.Minute)
 
-	// (a) Stager contract mismatch (e.g. fe041ca = ContractVersion 3 vs HEAD = 4).
+	// (a) Stager contract mismatch (e.g. fe041ca = ContractVersion 3 vs HEAD = 5).
 	if e.cfg.StagerMismatchImage != "" {
 		dumpManagerLogs(t, e, "stager-before-mismatch-swap")
 		updateManagerDeployment(t, e, func(dep *appsv1.Deployment) {
@@ -2120,7 +2120,7 @@ func TestE2EManagerUpgradeFromPrev(t *testing.T) {
 	createWorker(t, e, upgB)
 	waitWorkerReady(t, e, ns, "upg-b", 3*time.Minute)
 
-	// Upgrade manager + stager back to HEAD (ContractVersion 3 -> 4).
+	// Upgrade manager + stager back to HEAD (ContractVersion 3 -> 5).
 	dumpManagerLogs(t, e, "upgrade-before-head-swap")
 	updateManagerDeployment(t, e, func(dep *appsv1.Deployment) {
 		c := &dep.Spec.Template.Spec.Containers[0]
@@ -2158,6 +2158,30 @@ func TestE2EManagerUpgradeFromPrev(t *testing.T) {
 		t.Fatalf("post-upgrade probes failed: a=%v b=%v", resA2.Succeeded, resB2.Succeeded)
 	}
 	t.Log("manager_upgrade_fe041ca_to_head_ok=yes")
+}
+
+func TestE2EWorkerdCrashLoop(t *testing.T) {
+	e := loadMatrixEnv(t)
+	createS3Store(t, e, "e2e-crash-store", true)
+	ns := e.newNamespace(t, "e2e-crash", true)
+
+	broken := inlineWorker(ns, "crash-wk", "", 1, `import { missing } from "./does-not-exist.js";
+export default { fetch() { return new Response(missing); } };
+`)
+	createWorker(t, e, broken)
+
+	waitWorkerCondition(t, e, ns, "crash-wk", "FleetAvailable", "False", "WorkerdCrashLoop", 2*time.Minute)
+	waitWorkerCondition(t, e, ns, "crash-wk", "Ready", "False", "WorkerdCrashLoop", 30*time.Second)
+	waitWorkerCondition(t, e, ns, "crash-wk", "InputsReady", "True", "", 30*time.Second)
+
+	var got v1alpha1.Worker
+	if err := e.client.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: "crash-wk"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.Phase == nil || *got.Status.Phase != "Degraded" {
+		t.Fatalf("status.phase = %v, want Degraded", got.Status.Phase)
+	}
+	t.Log("workerd_crashloop_ok=yes")
 }
 
 func TestE2EGCSRequiresCloudAccount(t *testing.T) {

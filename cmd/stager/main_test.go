@@ -54,7 +54,7 @@ func TestRunCLI(t *testing.T) {
 		}
 		// Capture process os.Stderr too because flag.FlagSet writes there
 		// unless SetOutput(io.Discard) is called.
-		code, outStr, errStr, procStderr := captureRun(t, []string{"stage", "--contract=4", "--app-dir-size-limit=" + canary})
+		code, outStr, errStr, procStderr := captureRun(t, []string{"stage", "--contract=5", "--app-dir-size-limit=" + canary})
 		if code != stagercontract.ExitUsage {
 			t.Fatalf("invalid flag code=%d, want %d", code, stagercontract.ExitUsage)
 		}
@@ -68,7 +68,7 @@ func TestRunCLI(t *testing.T) {
 	})
 
 	t.Run("missing required flags returns ExitUsage", func(t *testing.T) {
-		code, _, errStr, _ := captureRun(t, []string{"stage", "--contract=4", "--worker-name=hello"})
+		code, _, errStr, _ := captureRun(t, []string{"stage", "--contract=5", "--worker-name=hello"})
 		if code != stagercontract.ExitUsage {
 			t.Fatalf("missing flags code=%d, want %d", code, stagercontract.ExitUsage)
 		}
@@ -111,40 +111,44 @@ func TestRunCLI(t *testing.T) {
 			{name: "trailing alpha", args: withValid("stage", "--contract=4a"), want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
 			{name: "non-ASCII digits", args: withValid("stage", "--contract=٢"), want: stagercontract.ExitUsage, wantMsg: msgInvalidContract, forbid: []string{"٢"}},
 			{name: "overflow", args: withValid("stage", "--contract=99999999999999999999999"), want: stagercontract.ExitUsage, wantMsg: msgInvalidContract, forbid: []string{"99999999999999999999999"}},
-			{name: "duplicate same value", args: withValid("stage", "--contract=4", "--contract=4"), want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
-			{name: "duplicate 4 then 5", args: withValid("stage", "--contract=4", "--contract=5"), want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
-			{name: "duplicate 5 then 4", args: withValid("stage", "--contract=5", "--contract=4"), want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
-			{name: "mixed-form duplicate", args: withValid("stage", "--contract=4", "-contract=5"), want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "duplicate same value", args: withValid("stage", "--contract=5", "--contract=5"), want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "duplicate 5 then 6", args: withValid("stage", "--contract=5", "--contract=6"), want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "duplicate 6 then 5", args: withValid("stage", "--contract=6", "--contract=5"), want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "mixed-form duplicate", args: withValid("stage", "--contract=5", "-contract=6"), want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
 			{name: "trailing bare contract", args: []string{"stage", "--worker-name=hello", "--contract"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
-			{name: "mismatch 3 (old controller)", args: withValid("stage", "--contract=3"), want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"3"}},
-			{name: "mismatch 5", args: withValid("stage", "--contract=5"), want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"5"}},
-			{name: "space-separated mismatch", args: withValid("stage", "--contract", "5"), want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"5"}},
+			{name: "mismatch 4 (old controller)", args: withValid("stage", "--contract=4"), want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"4"}},
+			{name: "mismatch 6", args: withValid("stage", "--contract=6"), want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"6"}},
+			{name: "space-separated mismatch", args: withValid("stage", "--contract", "6"), want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"6"}},
 			{name: "mismatch before unknown flag with canary", args: []string{"stage", "--contract=999", "--future-flag=" + canary}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{canary, "999"}},
 			{name: "mismatch after unknown eq flag", args: []string{"stage", "--future-flag=" + canary, "--contract=999"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{canary, "999"}},
-			{name: "mismatch before bare unknown flag", args: []string{"stage", "--contract=5", "--future-flag"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"5"}},
-			{name: "unknown bare flag stops before contract", args: []string{"stage", "--future-flag", "--contract=5"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
-			{name: "bare bool flag advances to mismatch", args: []string{"stage", "--allow-http-registry", "--contract=5"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"5"}},
-			{name: "oci-ref value flag skips value to mismatch", args: []string{"stage", "--oci-ref", "x", "--contract=5"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"5"}},
-			{name: "oci-ref value flag consumes --contract=5", args: []string{"stage", "--oci-ref", "--contract=5"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
-			{name: "env-overlay-dir value flag skips value to mismatch", args: []string{"stage", "--env-overlay-dir", "x", "--contract=5"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"5"}},
-			{name: "env-refs-dir value flag consumes --contract=5", args: []string{"stage", "--env-refs-dir", "--contract=5"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
-			{name: "mismatch before help returns 20", args: []string{"stage", "--contract=5", "--help"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"5"}},
-			{name: "help before mismatch returns usage", args: []string{"stage", "--help", "--contract=5"}, want: stagercontract.ExitUsage, wantMsg: "--contract=<n>"},
-			{name: "value-flag consumes --contract=5", args: []string{"stage", "--worker-name", "--contract=5"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
-			{name: "space-separated value-flag followed by mismatch", args: []string{"stage", "--worker-name", "hello", "--contract=5"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"5"}},
-			{name: "single-dash value-flag consumes --contract=4", args: []string{"stage", "-source-dir", "--contract=4"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
-			{name: "single-dash value-flag followed by mismatch", args: []string{"stage", "-source-dir", srcDir, "--contract=5"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"5"}},
-			{name: "flag value containing --contract=5", args: []string{"stage", "--source-dir=--contract=5"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
-			{name: "empty flag name --=foo stops before contract", args: []string{"stage", "--=foo", "--contract=5"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
-			{name: "triple-dash ---=foo stops before contract", args: []string{"stage", "---=foo", "--contract=5"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
-			{name: "bare dash stops before contract", args: []string{"stage", "-", "--contract=5"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
-			{name: "unknown eq flag masks later help before mismatch", args: []string{"stage", "--future-flag=x", "--help", "--contract=5"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"5"}},
-			{name: "short -h before mismatch returns usage", args: []string{"stage", "-h", "--contract=5"}, want: stagercontract.ExitUsage, wantMsg: "--contract=<n>"},
-			{name: "help=1 before mismatch returns usage", args: []string{"stage", "--help=1", "--contract=5"}, want: stagercontract.ExitUsage, wantMsg: "--contract=<n>"},
+			{name: "mismatch before bare unknown flag", args: []string{"stage", "--contract=6", "--future-flag"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"6"}},
+			{name: "unknown bare flag stops before contract", args: []string{"stage", "--future-flag", "--contract=6"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "bare bool flag advances to mismatch", args: []string{"stage", "--allow-http-registry", "--contract=6"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"6"}},
+			{name: "oci-ref value flag skips value to mismatch", args: []string{"stage", "--oci-ref", "x", "--contract=6"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"6"}},
+			{name: "oci-ref value flag consumes --contract=6", args: []string{"stage", "--oci-ref", "--contract=6"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "env-overlay-dir value flag skips value to mismatch", args: []string{"stage", "--env-overlay-dir", "x", "--contract=6"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"6"}},
+			{name: "env-refs-dir value flag consumes --contract=6", args: []string{"stage", "--env-refs-dir", "--contract=6"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "registry-ca-file value flag skips value to mismatch", args: []string{"stage", "--registry-ca-file", "/tmp/ca.crt", "--contract=4"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"4"}},
+			{name: "registry-ca-file value flag consumes --contract=4", args: []string{"stage", "--registry-ca-file", "--contract=4"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "allowed-bearer-realms value flag skips value to mismatch", args: []string{"stage", "--allowed-bearer-realms", "https://a.example", "--contract=4"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"4"}},
+			{name: "allowed-bearer-realms value flag consumes --contract=4", args: []string{"stage", "--allowed-bearer-realms", "--contract=4"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "mismatch before help returns 20", args: []string{"stage", "--contract=6", "--help"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"6"}},
+			{name: "help before mismatch returns usage", args: []string{"stage", "--help", "--contract=6"}, want: stagercontract.ExitUsage, wantMsg: "--contract=<n>"},
+			{name: "value-flag consumes --contract=6", args: []string{"stage", "--worker-name", "--contract=6"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "space-separated value-flag followed by mismatch", args: []string{"stage", "--worker-name", "hello", "--contract=6"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"6"}},
+			{name: "single-dash value-flag consumes --contract=5", args: []string{"stage", "-source-dir", "--contract=5"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "single-dash value-flag followed by mismatch", args: []string{"stage", "-source-dir", srcDir, "--contract=6"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"6"}},
+			{name: "flag value containing --contract=6", args: []string{"stage", "--source-dir=--contract=6"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "empty flag name --=foo stops before contract", args: []string{"stage", "--=foo", "--contract=6"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "triple-dash ---=foo stops before contract", args: []string{"stage", "---=foo", "--contract=6"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "bare dash stops before contract", args: []string{"stage", "-", "--contract=6"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "unknown eq flag masks later help before mismatch", args: []string{"stage", "--future-flag=x", "--help", "--contract=6"}, want: stagercontract.ExitContractMismatch, wantMsg: msgUnsupportedContract, forbid: []string{"6"}},
+			{name: "short -h before mismatch returns usage", args: []string{"stage", "-h", "--contract=6"}, want: stagercontract.ExitUsage, wantMsg: "--contract=<n>"},
+			{name: "help=1 before mismatch returns usage", args: []string{"stage", "--help=1", "--contract=6"}, want: stagercontract.ExitUsage, wantMsg: "--contract=<n>"},
 			{name: "help as flag value is not help", args: []string{"stage", "-source-dir", "--help"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
-			{name: "end-of-flags stops before contract", args: []string{"stage", "--", "--contract=5"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
-			{name: "positional stops before contract", args: []string{"stage", "pos", "--contract=5"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
-			{name: "valid single-dash contract", args: withValid("stage", "-contract", "4"), want: stagercontract.ExitOK},
+			{name: "end-of-flags stops before contract", args: []string{"stage", "--", "--contract=6"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "positional stops before contract", args: []string{"stage", "pos", "--contract=6"}, want: stagercontract.ExitUsage, wantMsg: msgInvalidContract},
+			{name: "valid single-dash contract", args: withValid("stage", "-contract", "5"), want: stagercontract.ExitOK},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -175,23 +179,27 @@ func TestRunCLI(t *testing.T) {
 			args []string
 			want int
 		}{
-			{"neither source-dir nor oci-ref", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096"}, stagercontract.ExitUsage},
-			{"both source-dir and oci-ref", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--oci-ref=" + ref, "--tmp-dir=" + tmpDir}, stagercontract.ExitUsage},
-			{"empty oci-ref", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--oci-ref=", "--tmp-dir=" + tmpDir}, stagercontract.ExitUsage},
-			{"duplicate source-dir", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--source-dir=" + srcDir}, stagercontract.ExitUsage},
-			{"duplicate allow-http-registry", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--oci-ref=" + ref, "--tmp-dir=" + tmpDir, "--allow-http-registry=true", "--allow-http-registry=false"}, stagercontract.ExitUsage},
-			{"inline rejects allow-http-registry=false", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--allow-http-registry=false"}, stagercontract.ExitUsage},
-			{"inline rejects sub-path", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--sub-path=dist"}, stagercontract.ExitUsage},
-			{"inline rejects tmp-dir", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--tmp-dir=" + tmpDir}, stagercontract.ExitUsage},
-			{"OCI missing tmp-dir", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--oci-ref=" + ref}, stagercontract.ExitUsage},
-			{"OCI invalid sub-path space exits 2", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--oci-ref=" + ref, "--tmp-dir=" + tmpDir, "--sub-path=a b"}, stagercontract.ExitUsage},
-			{"OCI invalid sub-path traversal exits 2", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--oci-ref=" + ref, "--tmp-dir=" + tmpDir, "--sub-path=../evil"}, stagercontract.ExitUsage},
-			{"OCI invalid ref with canary sanitized", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--oci-ref=" + canary, "--tmp-dir=" + tmpDir}, stagercontract.ExitUsage},
-			{"env-refs-dir without env-overlay-dir", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--env-refs-dir=" + srcDir}, stagercontract.ExitUsage},
-			{"empty env-overlay-dir", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--env-overlay-dir="}, stagercontract.ExitUsage},
-			{"empty env-refs-dir", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--env-overlay-dir=" + srcDir, "--env-refs-dir="}, stagercontract.ExitUsage},
-			{"duplicate env-overlay-dir", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--env-overlay-dir=" + srcDir, "--env-overlay-dir=" + srcDir}, stagercontract.ExitUsage},
-			{"duplicate env-refs-dir", []string{"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--env-overlay-dir=" + srcDir, "--env-refs-dir=" + srcDir, "--env-refs-dir=" + srcDir}, stagercontract.ExitUsage},
+			{"neither source-dir nor oci-ref", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096"}, stagercontract.ExitUsage},
+			{"both source-dir and oci-ref", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--oci-ref=" + ref, "--tmp-dir=" + tmpDir}, stagercontract.ExitUsage},
+			{"empty oci-ref", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--oci-ref=", "--tmp-dir=" + tmpDir}, stagercontract.ExitUsage},
+			{"duplicate source-dir", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--source-dir=" + srcDir}, stagercontract.ExitUsage},
+			{"duplicate allow-http-registry", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--oci-ref=" + ref, "--tmp-dir=" + tmpDir, "--allow-http-registry=true", "--allow-http-registry=false"}, stagercontract.ExitUsage},
+			{"inline rejects allow-http-registry=false", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--allow-http-registry=false"}, stagercontract.ExitUsage},
+			{"inline rejects sub-path", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--sub-path=dist"}, stagercontract.ExitUsage},
+			{"inline rejects tmp-dir", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--tmp-dir=" + tmpDir}, stagercontract.ExitUsage},
+			{"inline rejects registry-ca-file", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--registry-ca-file=/tmp/ca.crt"}, stagercontract.ExitUsage},
+			{"inline rejects allowed-bearer-realms", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--allowed-bearer-realms=https://a.example"}, stagercontract.ExitUsage},
+			{"OCI rejects empty registry-ca-file", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--oci-ref=" + ref, "--tmp-dir=" + tmpDir, "--registry-ca-file="}, stagercontract.ExitUsage},
+			{"OCI rejects empty allowed-bearer-realms", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--oci-ref=" + ref, "--tmp-dir=" + tmpDir, "--allowed-bearer-realms="}, stagercontract.ExitUsage},
+			{"OCI missing tmp-dir", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--oci-ref=" + ref}, stagercontract.ExitUsage},
+			{"OCI invalid sub-path space exits 2", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--oci-ref=" + ref, "--tmp-dir=" + tmpDir, "--sub-path=a b"}, stagercontract.ExitUsage},
+			{"OCI invalid sub-path traversal exits 2", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--oci-ref=" + ref, "--tmp-dir=" + tmpDir, "--sub-path=../evil"}, stagercontract.ExitUsage},
+			{"OCI invalid ref with canary sanitized", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--oci-ref=" + canary, "--tmp-dir=" + tmpDir}, stagercontract.ExitUsage},
+			{"env-refs-dir without env-overlay-dir", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--env-refs-dir=" + srcDir}, stagercontract.ExitUsage},
+			{"empty env-overlay-dir", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--env-overlay-dir="}, stagercontract.ExitUsage},
+			{"empty env-refs-dir", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--env-overlay-dir=" + srcDir, "--env-refs-dir="}, stagercontract.ExitUsage},
+			{"duplicate env-overlay-dir", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--env-overlay-dir=" + srcDir, "--env-overlay-dir=" + srcDir}, stagercontract.ExitUsage},
+			{"duplicate env-refs-dir", []string{"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir, "--app-dir-size-limit=4096", "--source-dir=" + srcDir, "--env-overlay-dir=" + srcDir, "--env-refs-dir=" + srcDir, "--env-refs-dir=" + srcDir}, stagercontract.ExitUsage},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -217,7 +225,7 @@ func TestRunCLI(t *testing.T) {
 		}
 		var out, errBuf bytes.Buffer
 		code := run([]string{
-			"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir,
+			"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir,
 			"--source-dir=" + srcDir, "--app-dir-size-limit=4096",
 		}, &out, &errBuf)
 		if code != stagercontract.ExitOK {
@@ -235,7 +243,7 @@ func TestRunCLI(t *testing.T) {
 		out.Reset()
 		errBuf.Reset()
 		code = run([]string{
-			"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir,
+			"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir,
 			"--source-dir=" + srcDir, "--env-overlay-dir=" + ovDir, "--app-dir-size-limit=4096",
 		}, &out, &errBuf)
 		if code != stagercontract.ExitOK {
@@ -254,7 +262,7 @@ func TestRunCLI(t *testing.T) {
 		out.Reset()
 		errBuf.Reset()
 		code = run([]string{
-			"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir,
+			"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir,
 			"--source-dir=" + srcDir, "--app-dir-size-limit=4096",
 		}, &out, &errBuf)
 		if code != stagercontract.ExitWranglerJsonInvalid {
@@ -271,7 +279,7 @@ func TestRunCLI(t *testing.T) {
 		out.Reset()
 		errBuf.Reset()
 		code = run([]string{
-			"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir,
+			"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir,
 			"--source-dir=" + srcDir, "--app-dir-size-limit=4096",
 		}, &out, &errBuf)
 		if code != stagercontract.ExitBindingNameConflict {
@@ -288,7 +296,7 @@ func TestRunCLI(t *testing.T) {
 		out.Reset()
 		errBuf.Reset()
 		code = run([]string{
-			"stage", "--contract=4", "--worker-name=hello", "--app-dir=" + appDir,
+			"stage", "--contract=5", "--worker-name=hello", "--app-dir=" + appDir,
 			"--source-dir=" + srcDir, "--app-dir-size-limit=5",
 		}, &out, &errBuf)
 		if code != stagercontract.ExitBundleTooLarge {
@@ -309,7 +317,7 @@ func TestRunCLI(t *testing.T) {
 		for _, dup := range []string{"--worker-name=b", "--app-dir=/other", "--app-dir-size-limit=2048"} {
 			var out, errBuf bytes.Buffer
 			code := run([]string{
-				"stage", "--contract=4", "--worker-name=a", "--app-dir=" + t.TempDir(),
+				"stage", "--contract=5", "--worker-name=a", "--app-dir=" + t.TempDir(),
 				"--source-dir=" + t.TempDir(), "--app-dir-size-limit=1024", dup,
 			}, &out, &errBuf)
 			if code != stagercontract.ExitUsage {

@@ -27,8 +27,8 @@ Kubernetes-native operator for running [`cloudflare/workerd`](https://github.com
 ```bash
 # Render install.yaml with your cluster API-server IPv4 CIDR (no :dev leaks):
 make install-yaml \
-  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:<MANAGER_DIGEST>" \
-  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:<STAGER_DIGEST>" \
+  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:6f192d0447fbfe8b69d0a8f9ebe03226aae6790c4c93ba1f8f8fb3e696bdad10" \
+  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:a991dbefb1cb31b94db3e8c6d8e23c08318ef9cd4f7baad28644d77f2e1b3c8f" \
   API_CIDR="<API_SERVER_IPV4_CIDR>" \
   OUTPUT_DIR=./dist
 
@@ -72,8 +72,7 @@ jobs:
   release:
     if: "!contains(github.event.head_commit.message, '[pin]')" # skip the workflow's own pin commit
     permissions: { contents: write, packages: write }
-    # Pin to the published v0.1.0 release commit SHA once the public remote/tag exists.
-    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@main
+    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@73f193ffd9fe779693cdd3bf73b76f3ce9e0b52c # v0.1.0
     with:
       image: ghcr.io/acme/agents-app
       build: npm ci && npx esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js && cp wrangler.json dist/
@@ -127,7 +126,7 @@ spec:
 | [api/kworkerd.io/v1alpha1/kworkerd.io_workers.yaml](api/kworkerd.io/v1alpha1/kworkerd.io_workers.yaml) | Slim namespaced `Worker` (`wk`) CRD (`source`, `storage`, `env`, `runtime`, `/scale`, `/status`) |
 | [api/v1alpha1/](api/v1alpha1/) | Go types of the `v1alpha1` API; their markers generate the two CRDs and their deepcopy code (`make manifests`, `make generate`) |
 | [cmd/manager/](cmd/manager/) | The controller manager: flags, `/healthz`, `/readyz`, `/metrics`, JSON logs, and the HMAC key (`internal/manager`, `internal/hmackey`) |
-| [cmd/stager/](cmd/stager/) | The distroless bundle stager init container (`stage` and `purge` subcommands, `--contract=4`, inline `wrangler.jsonc` validation, `vars` overlay, digest-pinned OCI/ORAS staging, bounded S3/GCS prefix purge; `internal/stager`, `internal/stagercontract`, `internal/objstore`) |
+| [cmd/stager/](cmd/stager/) | The distroless bundle stager init container (`stage` and `purge` subcommands, `--contract=5`, inline `wrangler.jsonc` validation, `vars` overlay, digest-pinned OCI/ORAS staging incl. `zstd`/custom CA/allowlisted Bearer realms, batched S3/concurrent GCS prefix purge; `internal/stager`, `internal/stagercontract`, `internal/objstore`) |
 | [config/manager/](config/manager/) | Kustomize base of the manager: the `kworkerd-system` and `kworkerd-controller` namespaces, the service account, the `Deployment`, and its `NetworkPolicy`; a release overlay pins the images by digest |
 | [config/rbac/](config/rbac/) | The RBAC of the manager: `role.yaml` (generated from `internal/controller/rbac.go`: the `ClusterRole`, and the leader-election `Role` in `kworkerd-controller`; redundant `kworkerd-system` Role removed in Step 9.1 `#13`) and the bindings; `config/` composes both bases |
 | [config/monitoring/](config/monitoring/) | Opt-in `PrometheusRule` (`config/monitoring/prometheusrule.yaml`) using real emitted controller-runtime, leader-election, and `kube-state-metrics` metrics |
@@ -163,7 +162,7 @@ The demo installs `config/crd` and `config/` with `examples/clusterstore-s3.yaml
 
 ## Project Stage
 
-`kworkerd` is ready locally for **`v0.1.0` publication** along the archived `v0.1.0` roadmap ([docs/archive/roadmap-v0.1.0.md](docs/archive/roadmap-v0.1.0.md)): Blocks 1–8 and local Block 9 deliverables (`govulncheck` exit `0` on `go1.26.12` + `x/net@v0.65.0`, cross-arch `Containerfile`, RBAC cleanup `#13`, `hack/render-install.sh`, `config/monitoring/prometheusrule.yaml`, `.github/workflows/{release,pages}.yml`, `#22` pre-teardown e2e logs, live Step 9.3 `install.yaml` + benchmark + `kind` + `Calico v3.33.1` verification, full docs suite, and `docs/site/` landing page + interactive visualizations) are complete. Pushing a Git remote, executing remote GitHub Actions CI (`race`, `gitleaks`, `trivy`, `kind-e2e` on Docker Engine), publishing the first `v0.1.0` tag/GHCR images, pinning `@main` → `v0.1.0` SHA, testing real `gs://` GCS, and verifying EKS/GKE Workload Identity (R7) remain tracked as pending external setup in [docs/production-readiness.md](docs/production-readiness.md); post-`v0.1.0` day-2 maturity work (`v0.2.0` → `v1.0.0` / `v1beta1`, Blocks 10–14) is tracked in [docs/roadmap.md](docs/roadmap.md) based on [docs/audit-completeness.md](docs/audit-completeness.md).
+`kworkerd` **`v0.1.0` is published** at [`github.com/av-elier/kworkerd/releases/tag/v0.1.0`](https://github.com/av-elier/kworkerd/releases/tag/v0.1.0) (`73f193f`): all 10 GitHub Actions CI jobs (`lint`, `security` incl. `gitleaks`/`govulncheck`/`actionlint`/`trivy`, `coverage`, `race`, `verify`, `build`, `image`, `test 1.28.3 & 1.35.0`, and `kind-e2e` on Docker Engine `ubuntu-24.04`), signed multi-arch public GHCR images (`release.yml` with Cosign, SLSA provenance, SPDX SBOMs, `install.yaml`, and `SHA256SUMS.txt`), and GitHub Pages (`https://av-elier.github.io/kworkerd/`) are live and green. Testing a live caller repo run of `release-oci-bundle.yml`, real `gs://` GCS, and EKS/GKE Workload Identity (`R7`) remain tracked in [docs/production-readiness.md](docs/production-readiness.md); post-`v0.1.0` day-2 maturity work (`v0.2.0` → `v1.0.0` / `v1beta1`, Blocks 10–14) is tracked in [docs/roadmap.md](docs/roadmap.md) based on [docs/audit-completeness.md](docs/audit-completeness.md).
 
 ## License
 

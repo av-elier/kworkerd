@@ -59,3 +59,18 @@ func TestOutcome(t *testing.T) {
 		t.Errorf("RequeueAfter: %+v", result)
 	}
 }
+
+func TestControllerOptionsWithConcurrency(t *testing.T) {
+	if got := ControllerOptions().MaxConcurrentReconciles; got != 1 {
+		t.Fatalf("ControllerOptions().MaxConcurrentReconciles = %d, want 1", got)
+	}
+	if got := ControllerOptionsWithConcurrency(0).MaxConcurrentReconciles; got != 1 {
+		t.Fatalf("concurrency=0 defaulted to %d, want 1", got)
+	}
+	if got := ControllerOptionsWithConcurrency(-5).MaxConcurrentReconciles; got != 1 {
+		t.Fatalf("concurrency=-5 defaulted to %d, want 1", got)
+	}
+	if got := ControllerOptionsWithConcurrency(4).MaxConcurrentReconciles; got != 4 {
+		t.Fatalf("concurrency=4 got %d, want 4", got)
+	}
+}

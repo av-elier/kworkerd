@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/av-elier/kworkerd/api/v1alpha1"
@@ -523,41 +524,57 @@ func TestProjectionAgainstTheAPIServer(t *testing.T) {
 		}
 		create(t, foreign)
 		worker := &v1alpha1.Worker{
-			ObjectMeta: metav1.ObjectMeta{Name: envtest.UniqueName("pwk") + "-x", Namespace: "api-projection"},
+			ObjectMeta: metav1.ObjectMeta{Name: foreign.Name[:len(foreign.Name)-len("-store-creds")], Namespace: "api-projection"},
 			Spec: v1alpha1.WorkerSpec{
 				Source:  v1alpha1.WorkerSource{Inline: &v1alpha1.WorkerSourceInline{Code: "export default { fetch() { return new Response('ok') } }"}},
 				Storage: &v1alpha1.WorkerStorage{StoreRef: ptr.To(store.Name)},
 			},
 		}
-		// The Worker takes the name of the foreign Secret.
-		worker.Name = foreign.Name[:len(foreign.Name)-len("-store-creds")]
 		if err := direct.Create(t.Context(), worker); err != nil {
 			t.Fatal(err)
 		}
 		reconcileWorker(worker)
+		ready := condition(worker, controller.CondReady)
+		if ready == nil || ready.Status != controller.False || ready.Reason != controller.ReasonForeignObject {
+			t.Fatalf("the Ready is %+v, want False/ForeignObject", ready)
+		}
 		secret, err := readSecret(worker)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(secret.Data) != 1 || string(secret.Data["credentials"]) == "" {
-			t.Fatalf("the Secret holds %v, want the key of the projection alone", secret.Data)
+		if string(secret.Data["other"]) != "x" || string(secret.Data["db-password"]) != "hunter2" || len(secret.OwnerReferences) != 0 {
+			t.Fatalf("foreign Secret modified: data=%v owners=%v", secret.Data, secret.OwnerReferences)
 		}
-		if secret.Labels["other-tool"] != "yes" || secret.Labels[controller.ComponentLabel] != "store-creds" {
-			t.Fatalf("the labels are %v, want those of the other tool kept and ours added", secret.Labels)
+		if secret.Labels["other-tool"] != "yes" || secret.Labels[controller.ManagedByLabel] != "" {
+			t.Fatalf("foreign Secret labels modified: %v", secret.Labels)
+		}
+		// Once the operator deletes the foreign Secret, the next reconcile creates ours.
+		if err := direct.Delete(t.Context(), foreign); err != nil {
+			t.Fatal(err)
+		}
+		reconcileWorker(worker)
+		created, err := readSecret(worker)
+		if err != nil || len(created.Data) != 1 || string(created.Data["credentials"]) == "" {
+			t.Fatalf("after removal projection is %v (%v), want credentials only", created.Data, err)
 		}
 	})
 
 	for _, tc := range []struct {
 		name   string
 		mutate func(*corev1.Secret)
-		reason string
-		cause  string
 	}{
-		{"a Secret of the type tls", func(s *corev1.Secret) { s.Type = corev1.SecretTypeTLS }, controller.ReasonImmutableField, "is immutable or of another type"},
-		{"an immutable Secret", func(s *corev1.Secret) { s.Immutable = ptr.To(true) }, controller.ReasonImmutableField, "is immutable or of another type"},
+		{"a Secret of the type tls", func(s *corev1.Secret) { s.Type = corev1.SecretTypeTLS }},
+		{"an immutable Secret", func(s *corev1.Secret) { s.Immutable = ptr.To(true) }},
 		{"a Secret owned by another object", func(s *corev1.Secret) {
 			s.OwnerReferences = []metav1.OwnerReference{{APIVersion: "kworkerd.io/v1alpha1", Kind: "Worker", Name: "another", UID: "uid-another", Controller: ptr.To(true)}}
-		}, controller.ReasonForeignObject, "is owned by another controller"},
+		}},
+		{"a labeled-but-unowned Secret", func(s *corev1.Secret) {
+			s.Labels = map[string]string{
+				controller.ManagedByLabel: controller.ManagedByValue,
+				controller.NameLabel:      strings.TrimSuffix(s.Name, "-store-creds"),
+				controller.ComponentLabel: controller.ComponentStoreCreds,
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newStore(source(nil), nil, nil)
@@ -581,11 +598,15 @@ func TestProjectionAgainstTheAPIServer(t *testing.T) {
 				t.Fatalf("a Worker whose projection is refused for good is looked at again in %s, want the interval", result.RequeueAfter)
 			}
 			ready := condition(worker, controller.CondReady)
-			if ready == nil || ready.Status != controller.False || ready.Reason != tc.reason {
-				t.Fatalf("the Ready is %+v, want False/%s", ready, tc.reason)
+			if ready == nil || ready.Status != controller.False || ready.Reason != controller.ReasonForeignObject {
+				t.Fatalf("the Ready is %+v, want False/%s", ready, controller.ReasonForeignObject)
 			}
-			if want := fmt.Sprintf("the Secret api-projection/%s-store-creds, under the name of a projection, %s and cannot be replaced: remove or rename it", name, tc.cause); ready.Message != want {
+			if want := fmt.Sprintf("the Secret api-projection/%s-store-creds, under the name of a projection, is not managed by this Worker and cannot be replaced: remove or rename it", name); ready.Message != want {
 				t.Fatalf("the message is %q, want %q", ready.Message, want)
+			}
+			held, err := readSecret(worker)
+			if err != nil || len(held.Data) == 0 || len(held.OwnerReferences) != len(foreign.OwnerReferences) {
+				t.Fatalf("foreign Secret modified: err=%v data=%v owners=%v", err, held.Data, held.OwnerReferences)
 			}
 			// The message is fixed: a second reconcile writes nothing.
 			version := readWorker(worker).ResourceVersion
@@ -602,8 +623,60 @@ func TestProjectionAgainstTheAPIServer(t *testing.T) {
 			if secret, err := readSecret(worker); err != nil || len(secret.Data) != 1 {
 				t.Fatalf("after the object went the projection is %v (%v)", secret.Data, err)
 			}
-			if ready := condition(worker, controller.CondReady); ready == nil || ready.Reason == tc.reason {
-				t.Fatalf("the Ready still says %s", tc.reason)
+			if ready := condition(worker, controller.CondReady); ready == nil || ready.Reason == controller.ReasonForeignObject {
+				t.Fatalf("the Ready still says %s", controller.ReasonForeignObject)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(*corev1.Secret)
+	}{
+		{"a managed immutable Secret reports ImmutableFieldMismatch", func(s *corev1.Secret) {
+			s.Immutable = ptr.To(true)
+			s.Data = map[string][]byte{"credentials": []byte("stale")}
+		}},
+		{"a managed wrong-type Secret reports ImmutableFieldMismatch", func(s *corev1.Secret) {
+			s.Type = corev1.SecretTypeTLS
+			s.Data = map[string][]byte{"tls.crt": []byte("c"), "tls.key": []byte("k")}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newStore(source(nil), nil, nil)
+			name := envtest.UniqueName("pwk")
+			worker := &v1alpha1.Worker{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "api-projection"},
+				Spec: v1alpha1.WorkerSpec{
+					Source:  v1alpha1.WorkerSource{Inline: &v1alpha1.WorkerSourceInline{Code: "export default { fetch() { return new Response('ok') } }"}},
+					Storage: &v1alpha1.WorkerStorage{StoreRef: ptr.To(store.Name)},
+				},
+			}
+			create(t, worker)
+			managed := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      name + "-store-creds",
+					Namespace: "api-projection",
+					Labels: map[string]string{
+						controller.ManagedByLabel: controller.ManagedByValue,
+						controller.NameLabel:      name,
+						controller.ComponentLabel: controller.ComponentStoreCreds,
+					},
+					OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(worker, v1alpha1.GroupVersion.WithKind("Worker"))},
+				},
+			}
+			tc.mutate(managed)
+			create(t, managed)
+			result := reconcileWorker(worker)
+			if result.RequeueAfter != 60*time.Second {
+				t.Fatalf("expected requeue interval 60s, got %s", result.RequeueAfter)
+			}
+			ready := condition(worker, controller.CondReady)
+			if ready == nil || ready.Status != controller.False || ready.Reason != controller.ReasonImmutableField {
+				t.Fatalf("the Ready is %+v, want False/%s", ready, controller.ReasonImmutableField)
+			}
+			if want := fmt.Sprintf("the Secret api-projection/%s-store-creds, under the name of a projection, is immutable or of another type and cannot be replaced: remove or rename it", name); ready.Message != want {
+				t.Fatalf("the message is %q, want %q", ready.Message, want)
 			}
 		})
 	}
@@ -653,10 +726,10 @@ func TestProjectionAgainstTheAPIServer(t *testing.T) {
 		if err != nil || len(configMap.Data) != 1 || configMap.Data["ca.crt"] != pemValue {
 			t.Fatalf("the ConfigMap holds %v (%v), want the PEM", configMap.Data, err)
 		}
-		// The requeue brings the Worker back to the ConfigMap a tenant
-		// deleted, with no event on anything.
-		if result := reconcileWorker(worker); result.RequeueAfter != 60*time.Second {
-			t.Fatalf("a Worker of a store with a CA bundle asks to be looked at again in %s, want the interval", result.RequeueAfter)
+		// Healthy Worker returns RequeueAfter == 0 (owned-ConfigMap watch wakes
+		// deletion immediately without a 60s poll).
+		if result := reconcileWorker(worker); result.RequeueAfter != 0 {
+			t.Fatalf("healthy Worker RequeueAfter = %s, want 0", result.RequeueAfter)
 		}
 		if err := direct.Delete(t.Context(), configMap); err != nil {
 			t.Fatal(err)
@@ -679,18 +752,28 @@ func TestProjectionAgainstTheAPIServer(t *testing.T) {
 	t.Run("a ConfigMap of another tool under the reserved name", func(t *testing.T) {
 		pemValue := string(projectionPEM(t))
 		for _, tc := range []struct {
-			name   string
-			data   map[string]string
-			binary map[string][]byte
+			name    string
+			data    map[string]string
+			binary  map[string][]byte
+			labeled bool
 		}{
-			{"other keys", map[string]string{"other": "kept by the apply"}, map[string][]byte{"bin": []byte("b")}},
-			{"the key of the projection in binaryData", nil, map[string][]byte{"ca.crt": []byte("binary")}},
+			{"other keys", map[string]string{"other": "kept"}, map[string][]byte{"bin": []byte("b")}, false},
+			{"the key of the projection in binaryData", nil, map[string][]byte{"ca.crt": []byte("binary")}, false},
+			{"labeled-but-unowned ConfigMap", map[string]string{"other": "kept"}, nil, true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				store := newStore(source(nil), bundle(pemValue), nil)
 				name := envtest.UniqueName("pwk")
+				var labels map[string]string
+				if tc.labeled {
+					labels = map[string]string{
+						controller.ManagedByLabel: controller.ManagedByValue,
+						controller.NameLabel:      name,
+						controller.ComponentLabel: controller.ComponentStoreCA,
+					}
+				}
 				create(t, &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{Name: name + "-store-ca", Namespace: "api-projection"},
+					ObjectMeta: metav1.ObjectMeta{Name: name + "-store-ca", Namespace: "api-projection", Labels: labels},
 					Data:       tc.data, BinaryData: tc.binary,
 				})
 				worker := &v1alpha1.Worker{
@@ -702,17 +785,176 @@ func TestProjectionAgainstTheAPIServer(t *testing.T) {
 				}
 				create(t, worker)
 				reconcileWorker(worker)
+				ready := condition(worker, controller.CondReady)
+				if ready == nil || ready.Status != controller.False || ready.Reason != controller.ReasonForeignObject {
+					t.Fatalf("the Ready is %+v, want False/ForeignObject", ready)
+				}
 				held, err := readConfigMap(worker)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(held.Data) != 1 || held.Data["ca.crt"] != pemValue || len(held.BinaryData) != 0 {
-					t.Fatalf("the ConfigMap holds %v and %v, want the PEM under ca.crt and nothing else", held.Data, held.BinaryData)
+				if len(held.Data) != len(tc.data) || len(held.BinaryData) != len(tc.binary) || len(held.OwnerReferences) != 0 {
+					t.Fatalf("foreign ConfigMap modified: data=%v bin=%v owners=%v", held.Data, held.BinaryData, held.OwnerReferences)
 				}
-				if owner := metav1.GetControllerOf(held); owner == nil || owner.UID != worker.UID {
-					t.Fatalf("the controller owner of the ConfigMap is %+v, want the Worker", owner)
+				// Preflight checks store-ca before writing store-creds.
+				if _, err := readSecret(worker); !apierrors.IsNotFound(err) {
+					t.Fatalf("store-creds written prematurely when store-ca is foreign: err=%v", err)
 				}
 			})
+		}
+	})
+
+	t.Run("managed projection patches preserve user labels/annotations, heal empty maps and binaryData", func(t *testing.T) {
+		pemValue := string(projectionPEM(t))
+		store := newStore(source(nil), bundle(pemValue), nil)
+		name := envtest.UniqueName("pwk")
+		worker := &v1alpha1.Worker{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "api-projection"},
+			Spec: v1alpha1.WorkerSpec{
+				Source:  v1alpha1.WorkerSource{Inline: &v1alpha1.WorkerSourceInline{Code: "export default { fetch() { return new Response('ok') } }"}},
+				Storage: &v1alpha1.WorkerStorage{StoreRef: ptr.To(store.Name)},
+			},
+		}
+		create(t, worker)
+		ownerRef := *metav1.NewControllerRef(worker, v1alpha1.GroupVersion.WithKind("Worker"))
+		// Empty managed Secret (no /data, no /metadata/annotations) plus user label.
+		create(t, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name + "-store-creds",
+				Namespace: "api-projection",
+				Labels: map[string]string{
+					controller.ManagedByLabel: controller.ManagedByValue,
+					controller.NameLabel:      name,
+					controller.ComponentLabel: controller.ComponentStoreCreds,
+					"user-label":              "keep-me",
+				},
+				OwnerReferences: []metav1.OwnerReference{ownerRef},
+			},
+		})
+		// Managed ConfigMap with colliding binaryData["ca.crt"] and user annotation.
+		create(t, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name + "-store-ca",
+				Namespace: "api-projection",
+				Labels: map[string]string{
+					controller.ManagedByLabel: controller.ManagedByValue,
+					controller.NameLabel:      name,
+					controller.ComponentLabel: controller.ComponentStoreCA,
+				},
+				Annotations:     map[string]string{"user-ann": "keep-ann"},
+				OwnerReferences: []metav1.OwnerReference{ownerRef},
+			},
+			BinaryData: map[string][]byte{"ca.crt": []byte("binary"), "extra": []byte("x")},
+		})
+		// First direct Reconcile heals ConfigMap /binaryData and returns ConflictWait;
+		// next reconcile writes clean /data and preserves user labels/annotations.
+		res, err := workers.Reconcile(t.Context(), reconcile.Request{NamespacedName: ctrlclient.ObjectKeyFromObject(worker)})
+		if err != nil || res.RequeueAfter != controller.ConflictWait {
+			t.Fatalf("expected ConflictWait after binaryData heal, got res=%+v err=%v", res, err)
+		}
+		if healed, gerr := readConfigMap(worker); gerr != nil || len(healed.BinaryData) != 0 {
+			t.Fatalf("expected binaryData removed after heal reconcile, got err=%v bin=%v", gerr, healed.BinaryData)
+		}
+		reconcileWorker(worker)
+		sec, err := readSecret(worker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sec.Labels["user-label"] != "keep-me" || len(sec.Data) != 1 || string(sec.Data["credentials"]) == "" || sec.Annotations[controller.ProjectionRevisionAnnotation] == "" {
+			t.Fatalf("managed Secret patch wrong: labels=%v anns=%v dataKeys=%d", sec.Labels, sec.Annotations, len(sec.Data))
+		}
+		cm, err := readConfigMap(worker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cm.Annotations["user-ann"] != "keep-ann" || cm.Annotations[controller.ProjectionRevisionAnnotation] == "" || cm.Data["ca.crt"] != pemValue || len(cm.BinaryData) != 0 {
+			t.Fatalf("managed ConfigMap heal/patch wrong: anns=%v data=%v bin=%v", cm.Annotations, cm.Data, cm.BinaryData)
+		}
+	})
+
+	t.Run("AlreadyExists and UID/RV race never overwrite foreign projection", func(t *testing.T) {
+		store := newStore(source(nil), nil, nil)
+		// 1. Create AlreadyExists race.
+		name1 := envtest.UniqueName("pwk")
+		w1 := &v1alpha1.Worker{
+			ObjectMeta: metav1.ObjectMeta{Name: name1, Namespace: "api-projection"},
+			Spec: v1alpha1.WorkerSpec{
+				Source:  v1alpha1.WorkerSource{Inline: &v1alpha1.WorkerSourceInline{Code: "export default { fetch() { return new Response('ok') } }"}},
+				Storage: &v1alpha1.WorkerStorage{StoreRef: ptr.To(store.Name)},
+			},
+		}
+		create(t, w1)
+		injected := false
+		ic1 := newInterceptedDirect(t, interceptor.Funcs{
+			Create: func(ctx context.Context, client ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+				if sec, ok := obj.(*corev1.Secret); ok && sec.Name == name1+"-store-creds" && !injected {
+					injected = true
+					foreign := &corev1.Secret{
+						ObjectMeta: metav1.ObjectMeta{Name: sec.Name, Namespace: sec.Namespace},
+						Data:       map[string][]byte{"user": []byte("keep")},
+					}
+					if err := direct.Create(ctx, foreign); err != nil {
+						return err
+					}
+				}
+				return client.Create(ctx, obj, opts...)
+			},
+		})
+		r1 := controller.NewWorkerReconciler(direct, ic1, nil, controller.ProjectionOptions{
+			CredentialsNamespace: apiCredentialsNamespace, Interval: 60 * time.Second,
+		}, testRuntimeOptions)
+		if res, err := r1.Reconcile(t.Context(), reconcile.Request{NamespacedName: ctrlclient.ObjectKeyFromObject(w1)}); err != nil || res.RequeueAfter != controller.ConflictWait {
+			t.Fatalf("expected ConflictWait on AlreadyExists race, got res=%+v err=%v", res, err)
+		}
+		reconcileWorker(w1)
+		if ready := condition(w1, controller.CondReady); ready == nil || ready.Reason != controller.ReasonForeignObject {
+			t.Fatalf("expected ForeignObject after AlreadyExists race, got %+v", ready)
+		}
+		if held, err := readSecret(w1); err != nil || string(held.Data["user"]) != "keep" {
+			t.Fatalf("raced foreign Secret corrupted: err=%v data=%v", err, held.Data)
+		}
+
+		// 2. Managed Secret replaced with foreign Secret between classifyMeta and Patch.
+		name2 := envtest.UniqueName("pwk")
+		w2 := &v1alpha1.Worker{
+			ObjectMeta: metav1.ObjectMeta{Name: name2, Namespace: "api-projection"},
+			Spec: v1alpha1.WorkerSpec{
+				Source:  v1alpha1.WorkerSource{Inline: &v1alpha1.WorkerSourceInline{Code: "export default { fetch() { return new Response('ok') } }"}},
+				Storage: &v1alpha1.WorkerStorage{StoreRef: ptr.To(store.Name)},
+			},
+		}
+		create(t, w2)
+		reconcileWorker(w2)
+		swapped := false
+		ic2 := newInterceptedDirect(t, interceptor.Funcs{
+			Patch: func(ctx context.Context, client ctrlclient.WithWatch, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.PatchOption) error {
+				if sec, ok := obj.(*corev1.Secret); ok && sec.Name == name2+"-store-creds" && patch.Type() == types.JSONPatchType && !swapped {
+					swapped = true
+					if err := direct.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: sec.Name, Namespace: sec.Namespace}}); err != nil {
+						return err
+					}
+					if err := direct.Create(ctx, &corev1.Secret{
+						ObjectMeta: metav1.ObjectMeta{Name: sec.Name, Namespace: sec.Namespace},
+						Data:       map[string][]byte{"user": []byte("swapped")},
+					}); err != nil {
+						return err
+					}
+				}
+				return client.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		r2 := controller.NewWorkerReconciler(direct, ic2, nil, controller.ProjectionOptions{
+			CredentialsNamespace: apiCredentialsNamespace, Interval: 60 * time.Second,
+		}, testRuntimeOptions)
+		if res, err := r2.Reconcile(t.Context(), reconcile.Request{NamespacedName: ctrlclient.ObjectKeyFromObject(w2)}); err != nil || res.RequeueAfter != controller.ConflictWait {
+			t.Fatalf("expected ConflictWait on UID/RV mismatch race, got res=%+v err=%v", res, err)
+		}
+		reconcileWorker(w2)
+		if ready := condition(w2, controller.CondReady); ready == nil || ready.Reason != controller.ReasonForeignObject {
+			t.Fatalf("expected ForeignObject after UID/RV race, got %+v", ready)
+		}
+		if held, err := readSecret(w2); err != nil || string(held.Data["user"]) != "swapped" {
+			t.Fatalf("replacement foreign Secret corrupted: err=%v data=%v", err, held.Data)
 		}
 	})
 

@@ -1,14 +1,20 @@
 package controller
 
 import (
+	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"fmt"
 	"sort"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	apitypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/av-elier/kworkerd/api/v1alpha1"
 )
@@ -42,6 +48,73 @@ func StoreCredsName(worker *v1alpha1.Worker) string {
 // Worker.
 func StoreCAName(worker *v1alpha1.Worker) string {
 	return worker.GetName() + "-" + ComponentStoreCA
+}
+
+// RegistryCAName returns the name of the ConfigMap projecting the operator
+// OCI registry CA bundle into an OCI Worker's namespace.
+func RegistryCAName(worker *v1alpha1.Worker) string {
+	return worker.GetName() + "-" + ComponentRegistryCA
+}
+
+// ParseRegistryCAConfigMap parses "<namespace>/<name>" and validates both
+// components against Kubernetes DNS-1123 rules.
+func ParseRegistryCAConfigMap(ref string) (ns, name string, err error) {
+	ns, name, ok := strings.Cut(ref, "/")
+	if !ok || strings.Contains(name, "/") {
+		return "", "", fmt.Errorf("must be <namespace>/<name>")
+	}
+	if len(validation.IsDNS1123Label(ns)) > 0 {
+		return "", "", fmt.Errorf("invalid namespace %q", ns)
+	}
+	if len(validation.IsDNS1123Subdomain(name)) > 0 {
+		return "", "", fmt.Errorf("invalid ConfigMap name %q", name)
+	}
+	return ns, name, nil
+}
+
+// readRegistryCA reads and PEM-validates the operator registry CA ConfigMap.
+// invalidMsg is non-empty for permanent configuration errors surfaced as
+// FleetAvailable=False/InvalidResources; err is reserved for transient API failures.
+func readRegistryCA(ctx context.Context, direct ctrlclient.Reader, ns, name, key string) (pemData []byte, ver sourceVersion, invalidMsg string, err error) {
+	if key == "" {
+		key = CAKey
+	}
+	cm := &corev1.ConfigMap{}
+	if gerr := direct.Get(ctx, apitypes.NamespacedName{Namespace: ns, Name: name}, cm); gerr != nil {
+		if apierrors.IsNotFound(gerr) {
+			return nil, sourceVersion{}, fmt.Sprintf("registry CA ConfigMap %s/%s does not exist", ns, name), nil
+		}
+		return nil, sourceVersion{}, "", fmt.Errorf("reading registry CA ConfigMap %s/%s: %w", ns, name, gerr)
+	}
+	val, found := cm.Data[key]
+	if !found {
+		raw, inBin := cm.BinaryData[key]
+		val, found = string(raw), inBin
+	}
+	ver = sourceVersion{uid: cm.GetUID(), version: cm.GetResourceVersion()}
+	if !found || len(val) == 0 || len(val) > (1<<20) {
+		return nil, ver, fmt.Sprintf("registry CA ConfigMap %s/%s key %s is missing, empty, or exceeds 1 MiB", ns, name, key), nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(val)) {
+		return nil, ver, fmt.Sprintf("registry CA ConfigMap %s/%s key %s holds no valid PEM certificate", ns, name, key), nil
+	}
+	return []byte(val), ver, "", nil
+}
+
+// ProjectedRegistryCAConfigMap returns the ConfigMap projecting the operator
+// registry CA bundle into an OCI Worker's namespace under CAKey.
+func ProjectedRegistryCAConfigMap(worker *v1alpha1.Worker, pem []byte, src sourceVersion, scheme *runtime.Scheme) (*corev1.ConfigMap, error) {
+	object := &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: worker.GetNamespace(), Name: RegistryCAName(worker)},
+		Data:       map[string]string{CAKey: string(pem)},
+	}
+	if err := own(object, worker, ComponentRegistryCA, scheme); err != nil {
+		return nil, err
+	}
+	setRevision(object, hashFields([]string{"registry-ca", string(src.uid), src.version}))
+	return object, nil
 }
 
 // credentialFile returns the content of the file of the credentials of

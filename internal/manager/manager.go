@@ -228,6 +228,12 @@ func (m *Manager) logOptions(logger logr.Logger, plain *slog.Logger) {
 		"disableManagedNetworkPolicy", o.DisableManagedNetworkPolicy,
 		"allowHTTPBucketEndpoints", o.AllowHTTPBucketEndpoints,
 		"allowHTTPRegistry", o.AllowHTTPRegistry,
+		"purgeDeadline", o.PurgeDeadline.String(),
+		"registryCAConfigMap", o.RegistryCAConfigMap,
+		"registryCAKey", o.RegistryCAKey,
+		"allowedBearerRealms", o.AllowedBearerRealms,
+		"workerConcurrency", o.WorkerConcurrency,
+		"storeConcurrency", o.StoreConcurrency,
 	)
 	if o.DisableManagedNetworkPolicy {
 		plain.Warn("--disable-managed-network-policy is set: managed NetworkPolicy isolation for cluster RPC port 7000 is disabled and left to the operator")

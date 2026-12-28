@@ -30,24 +30,30 @@ func TestRunPurgeCLI(t *testing.T) {
 			forbid  []string
 		}{
 			{"missing contract", []string{"purge", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1"}, stagercontract.ExitUsage, msgInvalidContract, nil},
-			{"old contract 3", []string{"purge", "--contract=3"}, stagercontract.ExitContractMismatch, msgUnsupportedContract, []string{"3"}},
-			{"future contract 5", []string{"purge", "--contract=5"}, stagercontract.ExitContractMismatch, msgUnsupportedContract, []string{"5"}},
-			{"duplicate contract", []string{"purge", "--contract=4", "--contract=4"}, stagercontract.ExitUsage, msgInvalidContract, nil},
+			{"old contract 4", []string{"purge", "--contract=4"}, stagercontract.ExitContractMismatch, msgUnsupportedContract, []string{"4"}},
+			{"future contract 6", []string{"purge", "--contract=6"}, stagercontract.ExitContractMismatch, msgUnsupportedContract, []string{"6"}},
+			{"duplicate contract", []string{"purge", "--contract=5", "--contract=5"}, stagercontract.ExitUsage, msgInvalidContract, nil},
 			{"help returns usage", []string{"purge", "--help"}, stagercontract.ExitUsage, "usage: stager purge", nil},
-			{"unknown eq flag before mismatch", []string{"purge", "--future=" + canary, "--contract=3"}, stagercontract.ExitContractMismatch, msgUnsupportedContract, []string{canary}},
-			{"bool flag advances to mismatch", []string{"purge", "--allow-http-bucket-endpoints", "--contract=3"}, stagercontract.ExitContractMismatch, msgUnsupportedContract, nil},
-			{"value flag skips value to mismatch", []string{"purge", "--bucket-prefix", "x", "--contract=3"}, stagercontract.ExitContractMismatch, msgUnsupportedContract, nil},
-			{"value flag consumes --contract=3", []string{"purge", "--bucket-prefix", "--contract=3"}, stagercontract.ExitUsage, msgInvalidContract, nil},
-			{"duplicate bucket-prefix", []string{"purge", "--contract=4", "--bucket-prefix=s3://mybucket/ns/w1/", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1"}, stagercontract.ExitUsage, "invalid purge flags", nil},
-			{"empty optional endpoint", []string{"purge", "--contract=4", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--endpoint="}, stagercontract.ExitUsage, "empty optional purge flag", nil},
-			{"positional arg rejected", []string{"purge", "--contract=4", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "extra"}, stagercontract.ExitUsage, "unexpected positional", nil},
-			{"gs rejects endpoint", []string{"purge", "--contract=4", "--bucket-prefix=gs://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--endpoint=https://example.com"}, stagercontract.ExitUsage, "gs://", nil},
-			{"gs rejects region", []string{"purge", "--contract=4", "--bucket-prefix=gs://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--region=us-east1"}, stagercontract.ExitUsage, "gs://", nil},
-			{"gs rejects ca-file", []string{"purge", "--contract=4", "--bucket-prefix=gs://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--ca-file=/tmp/ca.pem"}, stagercontract.ExitUsage, "gs://", nil},
-			{"gs rejects allow-http-bucket-endpoints=false", []string{"purge", "--contract=4", "--bucket-prefix=gs://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--allow-http-bucket-endpoints=false"}, stagercontract.ExitUsage, "gs://", nil},
-			{"page-size 0", []string{"purge", "--contract=4", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--page-size=0"}, stagercontract.ExitUsage, "invalid --page-size", nil},
-			{"page-size 1001", []string{"purge", "--contract=4", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--page-size=1001"}, stagercontract.ExitUsage, "invalid --page-size", nil},
-			{"invalid prefix cross-ns canary", []string{"purge", "--contract=4", "--bucket-prefix=s3://mybucket/bad-ns/w1/" + canary, "--worker-namespace=ns", "--worker-name=w1"}, stagercontract.ExitUsage, "invalid purge prefix", []string{canary}},
+			{"unknown eq flag before mismatch", []string{"purge", "--future=" + canary, "--contract=4"}, stagercontract.ExitContractMismatch, msgUnsupportedContract, []string{canary}},
+			{"bool flag advances to mismatch", []string{"purge", "--allow-http-bucket-endpoints", "--contract=4"}, stagercontract.ExitContractMismatch, msgUnsupportedContract, nil},
+			{"value flag skips value to mismatch", []string{"purge", "--bucket-prefix", "x", "--contract=4"}, stagercontract.ExitContractMismatch, msgUnsupportedContract, nil},
+			{"value flag consumes --contract=4", []string{"purge", "--bucket-prefix", "--contract=4"}, stagercontract.ExitUsage, msgInvalidContract, nil},
+			{"purge-deadline value flag skips value to mismatch", []string{"purge", "--purge-deadline", "2m", "--contract=4"}, stagercontract.ExitContractMismatch, msgUnsupportedContract, nil},
+			{"purge-deadline value flag consumes --contract=4", []string{"purge", "--purge-deadline", "--contract=4"}, stagercontract.ExitUsage, msgInvalidContract, nil},
+			{"duplicate bucket-prefix", []string{"purge", "--contract=5", "--bucket-prefix=s3://mybucket/ns/w1/", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1"}, stagercontract.ExitUsage, "invalid purge flags", nil},
+			{"empty optional endpoint", []string{"purge", "--contract=5", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--endpoint="}, stagercontract.ExitUsage, "empty optional purge flag", nil},
+			{"empty optional purge-deadline", []string{"purge", "--contract=5", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--purge-deadline="}, stagercontract.ExitUsage, "empty optional purge flag", nil},
+			{"invalid purge-deadline short", []string{"purge", "--contract=5", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--purge-deadline=14s"}, stagercontract.ExitUsage, "invalid --purge-deadline", nil},
+			{"invalid purge-deadline long", []string{"purge", "--contract=5", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--purge-deadline=61m"}, stagercontract.ExitUsage, "invalid --purge-deadline", nil},
+			{"invalid purge-deadline garbage", []string{"purge", "--contract=5", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--purge-deadline=" + canary}, stagercontract.ExitUsage, "invalid --purge-deadline", []string{canary}},
+			{"positional arg rejected", []string{"purge", "--contract=5", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "extra"}, stagercontract.ExitUsage, "unexpected positional", nil},
+			{"gs rejects endpoint", []string{"purge", "--contract=5", "--bucket-prefix=gs://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--endpoint=https://example.com"}, stagercontract.ExitUsage, "gs://", nil},
+			{"gs rejects region", []string{"purge", "--contract=5", "--bucket-prefix=gs://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--region=us-east1"}, stagercontract.ExitUsage, "gs://", nil},
+			{"gs rejects ca-file", []string{"purge", "--contract=5", "--bucket-prefix=gs://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--ca-file=/tmp/ca.pem"}, stagercontract.ExitUsage, "gs://", nil},
+			{"gs rejects allow-http-bucket-endpoints=false", []string{"purge", "--contract=5", "--bucket-prefix=gs://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--allow-http-bucket-endpoints=false"}, stagercontract.ExitUsage, "gs://", nil},
+			{"page-size 0", []string{"purge", "--contract=5", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--page-size=0"}, stagercontract.ExitUsage, "invalid --page-size", nil},
+			{"page-size 1001", []string{"purge", "--contract=5", "--bucket-prefix=s3://mybucket/ns/w1/", "--worker-namespace=ns", "--worker-name=w1", "--page-size=1001"}, stagercontract.ExitUsage, "invalid --page-size", nil},
+			{"invalid prefix cross-ns canary", []string{"purge", "--contract=5", "--bucket-prefix=s3://mybucket/bad-ns/w1/" + canary, "--worker-namespace=ns", "--worker-name=w1"}, stagercontract.ExitUsage, "invalid purge prefix", []string{canary}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -85,18 +91,25 @@ func TestRunPurgeCLI(t *testing.T) {
 				_, _ = fmt.Fprintf(w, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>ns/w1/k3</Key></Contents></ListBucketResult>`)
 				return
 			}
-			w.WriteHeader(http.StatusNoContent)
+			if r.Method == http.MethodPost && r.URL.Query().Has("delete") {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`<DeleteResult/>`))
+				return
+			}
+			w.WriteHeader(http.StatusMethodNotAllowed)
 		}))
 		t.Cleanup(srv.Close)
 
 		code, outStr, errStr, procStr := captureRun(t, []string{
-			"purge", "--contract=4",
+			"purge", "--contract=5",
 			"--bucket-prefix=s3://mybucket/ns/w1/",
 			"--worker-namespace=ns", "--worker-name=w1",
 			"--endpoint=" + srv.URL,
 			"--creds-file=" + credsPath,
 			"--allow-http-bucket-endpoints=true",
 			"--page-size=2",
+			"--purge-deadline=2m",
 		})
 		if code != stagercontract.ExitOK {
 			t.Fatalf("S3 purge code=%d stderr=%q", code, errStr)
@@ -159,7 +172,7 @@ func TestRunPurgeCLI(t *testing.T) {
 			t.Fatal(err)
 		}
 		code, outStr, errStr, procStr := captureRun(t, []string{
-			"purge", "--contract=4", "--bucket-prefix=gs://mybucket/ns/w1/",
+			"purge", "--contract=5", "--bucket-prefix=gs://mybucket/ns/w1/",
 			"--worker-namespace=ns", "--worker-name=w1", "--creds-file=" + saPath,
 		})
 		if code != stagercontract.ExitOK || outStr != "purged bucket=mybucket deleted=1 pages=1\n" {
@@ -171,7 +184,7 @@ func TestRunPurgeCLI(t *testing.T) {
 
 		// Ambient metadata path (no --creds-file).
 		code, outStr, errStr, procStr = captureRun(t, []string{
-			"purge", "--contract=4", "--bucket-prefix=gs://mybucket/ns/w1/",
+			"purge", "--contract=5", "--bucket-prefix=gs://mybucket/ns/w1/",
 			"--worker-namespace=ns", "--worker-name=w1",
 		})
 		if code != stagercontract.ExitOK || outStr != "purged bucket=mybucket deleted=1 pages=1\n" {

@@ -42,6 +42,19 @@ func TestValidateNamesTheFlag(t *testing.T) {
 		{"--store-probe-interval", func(o *Options) { o.StoreProbeInterval = -time.Second }},
 		{"--store-probe-interval", func(o *Options) { o.StoreProbeInterval = time.Second }},
 		{"--store-probe-interval", func(o *Options) { o.StoreProbeInterval = 4 * time.Second }},
+		{"--purge-deadline", func(o *Options) { o.PurgeDeadline = 0 }},
+		{"--purge-deadline", func(o *Options) { o.PurgeDeadline = 14 * time.Second }},
+		{"--purge-deadline", func(o *Options) { o.PurgeDeadline = time.Hour + time.Second }},
+		{"--registry-ca-configmap", func(o *Options) { o.RegistryCAConfigMap = "no-slash" }},
+		{"--registry-ca-configmap", func(o *Options) { o.RegistryCAConfigMap = "ns/a/b" }},
+		{"--registry-ca-configmap", func(o *Options) { o.RegistryCAConfigMap = "BAD_NS/cm" }},
+		{"--registry-ca-key", func(o *Options) { o.RegistryCAKey = "../bad" }},
+		{"--allowed-bearer-realms", func(o *Options) { o.AllowedBearerRealms = "http://insecure.example/tok" }},
+		{"--allowed-bearer-realms", func(o *Options) { o.AllowedBearerRealms = "https://*.example/tok" }},
+		{"--worker-concurrency", func(o *Options) { o.WorkerConcurrency = 0 }},
+		{"--worker-concurrency", func(o *Options) { o.WorkerConcurrency = 65 }},
+		{"--store-concurrency", func(o *Options) { o.StoreConcurrency = 0 }},
+		{"--store-concurrency", func(o *Options) { o.StoreConcurrency = 65 }},
 		{"--pprof-bind-address", func(o *Options) { o.PprofBindAddress = "0.0.0.0:6060" }},
 		{"--pprof-bind-address", func(o *Options) { o.PprofBindAddress = "example.com:6060" }},
 		{"--pprof-bind-address", func(o *Options) { o.PprofBindAddress = ":6060" }},
@@ -130,6 +143,15 @@ func TestDefaultOptions(t *testing.T) {
 	o := DefaultOptions()
 	if o.StoreProbeInterval != 60*time.Second {
 		t.Errorf("the default of the probe interval changed: %s", o.StoreProbeInterval)
+	}
+	if o.PurgeDeadline != 4*time.Minute+30*time.Second {
+		t.Errorf("the default of the purge deadline changed: %s", o.PurgeDeadline)
+	}
+	if o.RegistryCAKey != "ca.crt" {
+		t.Errorf("the default of registry CA key changed: %q", o.RegistryCAKey)
+	}
+	if o.WorkerConcurrency != 4 || o.StoreConcurrency != 4 {
+		t.Errorf("default concurrencies = (%d, %d), want (4, 4)", o.WorkerConcurrency, o.StoreConcurrency)
 	}
 	if o.LeaderElect != true || o.LeaderLeaseDuration != 15*time.Second || o.LeaderRenewDeadline != 10*time.Second || o.LeaderRetryPeriod != 2*time.Second {
 		t.Errorf("the defaults of the lease changed: %+v", o)

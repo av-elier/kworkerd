@@ -31,8 +31,20 @@ func main() {
 		"development only: permit http:// bucket endpoints")
 	flag.BoolVar(&opts.AllowHTTPRegistry, "allow-http-registry", false,
 		"development only: force plain http:// for all OCI registry pulls (HTTPS registries are not contacted while set)")
+	flag.StringVar(&opts.RegistryCAConfigMap, "registry-ca-configmap", "",
+		"optional <namespace>/<name> of a ConfigMap holding a PEM CA bundle for OCI registry pulls")
+	flag.StringVar(&opts.RegistryCAKey, "registry-ca-key", opts.RegistryCAKey,
+		"ConfigMap key holding the OCI registry PEM CA bundle")
+	flag.StringVar(&opts.AllowedBearerRealms, "allowed-bearer-realms", "",
+		"optional comma-separated list of allowed cross-origin OCI Bearer token realms (scheme://host[:port][/path])")
+	flag.IntVar(&opts.WorkerConcurrency, "worker-concurrency", opts.WorkerConcurrency,
+		"number of concurrent Worker reconciles (1..64)")
+	flag.IntVar(&opts.StoreConcurrency, "store-concurrency", opts.StoreConcurrency,
+		"number of concurrent ClusterStore reconciles (1..64)")
 	flag.DurationVar(&opts.StoreProbeInterval, "store-probe-interval", opts.StoreProbeInterval,
 		"how often a ClusterStore with static credentials is probed again; 0 turns the periodic probe off")
+	flag.DurationVar(&opts.PurgeDeadline, "purge-deadline", opts.PurgeDeadline,
+		"timeout passed to the purge Job stager (15s..1h); Job activeDeadlineSeconds adds 30s headroom")
 	flag.BoolVar(&opts.LeaderElect, "leader-elect", true,
 		"elect a leader through a Lease before the controllers run")
 	flag.DurationVar(&opts.LeaderLeaseDuration, "leader-lease-duration", opts.LeaderLeaseDuration,
@@ -76,6 +88,12 @@ func main() {
 			DisableManagedNetworkPolicy: opts.DisableManagedNetworkPolicy,
 			AllowHTTPRegistry:           opts.AllowHTTPRegistry,
 			AllowHTTPBucketEndpoints:    opts.AllowHTTPBucketEndpoints,
+			PurgeDeadline:               opts.PurgeDeadline,
+			RegistryCAConfigMap:         opts.RegistryCAConfigMap,
+			RegistryCAKey:               opts.RegistryCAKey,
+			AllowedBearerRealms:         opts.AllowedBearerRealms,
+			WorkerConcurrency:           opts.WorkerConcurrency,
+			StoreConcurrency:            opts.StoreConcurrency,
 		})
 	}); err != nil {
 		fmt.Fprintln(os.Stderr, "kworkerd-manager:", err)

@@ -209,6 +209,10 @@ func TestEvaluateFleetPriorityAndSurge(t *testing.T) {
 		{name: "stalled keeps FleetAvailable=RolloutStalled even with mapped inputsReason", w: w2, d: dep(2, 2, 2, 1, 1, 1, 1, stalled), pf: podFailure{fleetReason: ReasonStagingFailed, inputsReason: ReasonWranglerJsonInvalid}, wantStatus: False, wantReason: ReasonRolloutStalled},
 		{name: "StagerContractMismatch beats RolloutStalled", w: w2, d: dep(2, 2, 2, 1, 1, 1, 1, stalled), pf: podFailure{fleetReason: ReasonStagerContractMismatch, fleetMsg: "mismatch"}, wantStatus: False, wantReason: ReasonStagerContractMismatch},
 		{name: "DigestMismatch beats RolloutStalled", w: w2, d: dep(2, 2, 2, 1, 1, 1, 1, stalled), pf: podFailure{fleetReason: ReasonDigestMismatch, fleetMsg: "digest"}, wantStatus: False, wantReason: ReasonDigestMismatch},
+		{name: "ContainerOOMKilled beats RolloutStalled", w: w2, d: dep(2, 2, 2, 1, 1, 1, 1, stalled), pf: podFailure{fleetReason: ReasonContainerOOMKilled, fleetMsg: "oom"}, wantStatus: False, wantReason: ReasonContainerOOMKilled},
+		{name: "WorkerdCrashLoop beats RolloutStalled", w: w2, d: dep(2, 2, 2, 1, 1, 1, 1, stalled), pf: podFailure{fleetReason: ReasonWorkerdCrashLoop, fleetMsg: "crash"}, wantStatus: False, wantReason: ReasonWorkerdCrashLoop},
+		{name: "replicas 0 beats ContainerOOMKilled", w: w0, d: dep(1, 1, 0, 0, 0, 0, 0), pf: podFailure{fleetReason: ReasonContainerOOMKilled, fleetMsg: "oom"}, wantStatus: False, wantReason: ReasonScaledToZero, wantPhase: PhaseSuspended},
+		{name: "replicas 0 beats WorkerdCrashLoop", w: w0, d: dep(1, 1, 0, 0, 0, 0, 0), pf: podFailure{fleetReason: ReasonWorkerdCrashLoop, fleetMsg: "crash"}, wantStatus: False, wantReason: ReasonScaledToZero, wantPhase: PhaseSuspended},
 		{name: "stale stalled ignored on newer gen", w: w2, d: dep(3, 2, 2, 1, 1, 1, 1, stalled), wantStatus: Unknown, wantReason: ReasonReconciling},
 		{name: "StagingFailed", w: w2, d: dep(1, 1, 2, 1, 1, 1, 1), pf: podFailure{fleetReason: ReasonStagingFailed, fleetMsg: "stage failed"}, wantStatus: False, wantReason: ReasonStagingFailed},
 		{name: "ImagePullBackOff", w: w2, d: dep(1, 1, 2, 1, 1, 1, 1), pf: podFailure{fleetReason: ReasonImagePullBackOff, fleetMsg: "pull backoff"}, wantStatus: False, wantReason: ReasonImagePullBackOff},
@@ -512,6 +516,139 @@ func TestClassifyPodFailureAndSanitizeCache(t *testing.T) {
 			wantReason: ReasonImagePullBackOff,
 			wantSubstr: "InvalidImageName",
 		},
+		{
+			name: "workerd explicit OOMKilled terminated",
+			pod: corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "p1"},
+				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+					Name:  WorkerdContainerName,
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled", Message: canary}},
+				}}},
+			},
+			wantReason: ReasonContainerOOMKilled,
+			wantSubstr: "OOMKilled (exit 137)",
+		},
+		{
+			name: "workerd CrashLoopBackOff with last OOMKilled",
+			pod: corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "p1"},
+				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+					Name:                 WorkerdContainerName,
+					State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: canary}},
+					LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled", Message: canary}},
+				}}},
+			},
+			wantReason: ReasonContainerOOMKilled,
+			wantSubstr: "CrashLoopBackOff",
+		},
+		{
+			name: "workerd bare exit 137 without OOMKilled reason is WorkerdCrashLoop",
+			pod: corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "p1"},
+				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+					Name:  WorkerdContainerName,
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "Error", Message: canary}},
+				}}},
+			},
+			wantReason: ReasonWorkerdCrashLoop,
+			wantSubstr: "code 137",
+		},
+		{
+			name: "workerd CrashLoopBackOff with exit 1",
+			pod: corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "p1"},
+				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+					Name:                 WorkerdContainerName,
+					State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: canary}},
+					LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Message: canary}},
+				}}},
+			},
+			wantReason: ReasonWorkerdCrashLoop,
+			wantSubstr: "exit 1, CrashLoopBackOff",
+		},
+		{
+			name: "workerd CrashLoopBackOff without LastTerminationState",
+			pod: corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "p1"},
+				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+					Name:  WorkerdContainerName,
+					State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: canary}},
+				}}},
+			},
+			wantReason: ReasonWorkerdCrashLoop,
+			wantSubstr: "in CrashLoopBackOff",
+		},
+		{
+			name: "recovered Ready workerd ignores stale OOMKilled LastTerminationState",
+			pod: corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "p1"},
+				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+					Name:                 WorkerdContainerName,
+					Ready:                true,
+					State:                corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+					LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled", Message: canary}},
+				}}},
+			},
+		},
+		{
+			name: "cleanly terminated exit 0 workerd ignores stale LastTerminationState",
+			pod: corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "p1"},
+				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+					Name:                 WorkerdContainerName,
+					State:                corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}},
+					LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}},
+				}}},
+			},
+		},
+		{
+			name: "sidecar crash is ignored",
+			pod: corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "p1"},
+				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+					Name:  "sidecar",
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}},
+				}}},
+			},
+		},
+		{
+			name: "earlier sidecar ImagePullBackOff does not mask workerd crash",
+			pod: corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "p1"},
+				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
+					{
+						Name:  "sidecar",
+						State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: canary}},
+					},
+					{
+						Name:  WorkerdContainerName,
+						State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Message: canary}},
+					},
+				}},
+			},
+			wantReason: ReasonWorkerdCrashLoop,
+			wantSubstr: "code 1",
+		},
+		{
+			name: "earlier sidecar ImagePullBackOff does not mask workerd OOMKilled",
+			pod: corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "p1"},
+				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
+					{
+						Name:  "sidecar",
+						State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: canary}},
+					},
+					{
+						Name:                 WorkerdContainerName,
+						Ready:                false,
+						State:                corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+						LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled", Message: canary}},
+					},
+				}},
+			},
+			wantReason: ReasonContainerOOMKilled,
+			wantSubstr: "OOMKilled",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -546,6 +683,11 @@ func TestClassifyPodFailureAndSanitizeCache(t *testing.T) {
 			}},
 			ContainerStatuses: []corev1.ContainerStatus{{
 				Name:                 "workerd",
+				Ready:                true,
+				State:                corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Now()}},
+				LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled", Message: canary}},
+			}, {
+				Name:                 "other",
 				State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: canary, Message: canary}},
 				LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: canary, Message: canary}},
 			}},
@@ -563,7 +705,11 @@ func TestClassifyPodFailureAndSanitizeCache(t *testing.T) {
 		initCS.LastTerminationState.Terminated.Reason != "" || initCS.LastTerminationState.Terminated.Message != "" {
 		t.Fatalf("cache transform kept unsanitized init terminated state: %+v", initCS)
 	}
-	if appCS := cleaned.Status.ContainerStatuses[0]; appCS.State.Waiting.Reason != "" || appCS.State.Waiting.Message != "" ||
+	if wCS := cleaned.Status.ContainerStatuses[0]; !wCS.Ready || wCS.State.Running == nil || !wCS.State.Running.StartedAt.IsZero() ||
+		wCS.LastTerminationState.Terminated.Reason != "OOMKilled" || wCS.LastTerminationState.Terminated.Message != "" {
+		t.Fatalf("cache transform mishandled workerd Ready/Running/OOMKilled: %+v", wCS)
+	}
+	if appCS := cleaned.Status.ContainerStatuses[1]; appCS.State.Waiting.Reason != "" || appCS.State.Waiting.Message != "" ||
 		appCS.LastTerminationState.Terminated.Reason != "" || appCS.LastTerminationState.Terminated.Message != "" {
 		t.Fatalf("cache transform kept unsanitized container state: %+v", appCS)
 	}
@@ -610,6 +756,32 @@ func TestPodReachesWorkerPredicate(t *testing.T) {
 	appChanged.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "workerd", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ErrImagePull"}}}}
 	if !pred.Update(event.UpdateEvent{ObjectOld: managed, ObjectNew: appChanged}) {
 		t.Fatal("containerStatus change should enqueue")
+	}
+	unreadyPod := managed.DeepCopy()
+	unreadyPod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "workerd", Ready: false, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}
+	readyPod := unreadyPod.DeepCopy()
+	readyPod.Status.ContainerStatuses[0].Ready = true
+	if !pred.Update(event.UpdateEvent{ObjectOld: unreadyPod, ObjectNew: readyPod}) {
+		t.Fatal("Ready transition should enqueue")
+	}
+	waitToRun := managed.DeepCopy()
+	waitToRun.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "workerd", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}
+	if !pred.Update(event.UpdateEvent{ObjectOld: managed, ObjectNew: waitToRun}) {
+		t.Fatal("State.Running transition should enqueue")
+	}
+	termErr := managed.DeepCopy()
+	termErr.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "workerd", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "Error"}}}}
+	termOOM := termErr.DeepCopy()
+	termOOM.Status.ContainerStatuses[0].State.Terminated.Reason = "OOMKilled"
+	if !pred.Update(event.UpdateEvent{ObjectOld: termErr, ObjectNew: termOOM}) {
+		t.Fatal("Terminated.Reason -> OOMKilled transition should enqueue")
+	}
+	termLastErr := managed.DeepCopy()
+	termLastErr.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "workerd", LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "Error"}}}}
+	termLastOOM := termLastErr.DeepCopy()
+	termLastOOM.Status.ContainerStatuses[0].LastTerminationState.Terminated.Reason = "OOMKilled"
+	if !pred.Update(event.UpdateEvent{ObjectOld: termLastErr, ObjectNew: termLastOOM}) {
+		t.Fatal("LastTerminationState.Terminated.Reason -> OOMKilled transition should enqueue")
 	}
 	deleting := managed.DeepCopy()
 	now := metav1.Now()
@@ -741,6 +913,47 @@ func TestInspectPodsTierPrecedence(t *testing.T) {
 		}
 		if stageOK || pf.fleetReason != ReasonStagingFailed || !strings.Contains(pf.fleetMsg, "b-gen") {
 			t.Fatalf("got (%+v, stageOK=%v), want StagingFailed on b-gen and stageOK=false", pf, stageOK)
+		}
+	})
+
+	t.Run("OOMKilled beats WorkerdCrashLoop and ImagePullBackOff across pods", func(t *testing.T) {
+		pullPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace:       worker.Namespace,
+				Name:            "a-pull",
+				Labels:          podLabels(worker),
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))},
+			},
+			Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+				Name:  WorkerdContainerName,
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}},
+			}}},
+		}
+		crashPod := makePod("b-crash", 0)
+		crashPod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name:  WorkerdContainerName,
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}},
+		}}
+		oomPod := makePod("c-oom", 0)
+		oomPod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name:  WorkerdContainerName,
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled"}},
+		}}
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(rs, pullPod, crashPod, oomPod).Build()
+		pf, stageOK, err := inspectPods(t.Context(), cl, worker, dep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !stageOK || pf.fleetReason != ReasonContainerOOMKilled || !strings.Contains(pf.fleetMsg, "c-oom") {
+			t.Fatalf("got (%+v, stageOK=%v), want ContainerOOMKilled on c-oom and stageOK=true", pf, stageOK)
+		}
+		clNoOOM := fake.NewClientBuilder().WithScheme(scheme).WithObjects(rs, pullPod, crashPod).Build()
+		pf2, stageOK2, err := inspectPods(t.Context(), clNoOOM, worker, dep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !stageOK2 || pf2.fleetReason != ReasonWorkerdCrashLoop || !strings.Contains(pf2.fleetMsg, "b-crash") {
+			t.Fatalf("got (%+v, stageOK=%v), want WorkerdCrashLoop on b-crash and stageOK=true", pf2, stageOK2)
 		}
 	})
 

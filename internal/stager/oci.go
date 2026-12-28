@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -29,10 +32,11 @@ import (
 )
 
 const (
-	MaxManifestSize   = 4 << 20 // 4 MiB
-	MaxIndexEntries   = 64
-	MaxLayers         = 64
-	MaxOCIConfigBytes = 1 << 20 // 1 MiB
+	MaxManifestSize       = 4 << 20 // 4 MiB
+	MaxIndexEntries       = 64
+	MaxLayers             = 64
+	MaxOCIConfigBytes     = 1 << 20 // 1 MiB
+	maxRegistryCAFileByte = 1 << 20 // 1 MiB
 
 	ociPullTimeout         = 2 * time.Minute
 	ociTLSHandshakeTimeout = 15 * time.Second
@@ -68,14 +72,17 @@ var (
 		v1.MediaTypeImageManifest: true,
 		mediaTypeDockerManifest:   true,
 	}
-	allowedLayerMediaTypes = map[string]bool{
-		mediaTypeKworkerdBundleGzip: true,
-		v1.MediaTypeImageLayerGzip:  true,
-		mediaTypeDockerLayerGzip:    true,
-		v1.MediaTypeImageLayer:      false, // raw tar (gzip=false)
-		mediaTypeDockerLayerTar:     false, // raw tar (gzip=false)
+	allowedLayerMediaTypes = map[string]layerCompression{
+		mediaTypeKworkerdBundleGzip: compressGzip,
+		v1.MediaTypeImageLayerGzip:  compressGzip,
+		mediaTypeDockerLayerGzip:    compressGzip,
+		v1.MediaTypeImageLayerZstd:  compressZstd,
+		v1.MediaTypeImageLayer:      compressNone,
+		mediaTypeDockerLayerTar:     compressNone,
 	}
 )
+
+var registrySystemCertPool = x509.SystemCertPool
 
 // newTransportFn is swapped in unit tests to inject httptest.NewTLSServer's CA
 // without ever enabling InsecureSkipVerify in production.
@@ -89,18 +96,20 @@ var newTransportFn = func() http.RoundTripper {
 // OCIOptions configures digest-pinned OCI/ORAS staging into AppDir using
 // TmpDir (a separate disk-backed emptyDir) for verify-before-extract buffering.
 type OCIOptions struct {
-	WorkerName        string
-	AppDir            string
-	TmpDir            string
-	Reference         string
-	SubPath           string
-	PullSecretsDir    string
-	EnvOverlayDir     string
-	EnvRefsDir        string
-	AppDirSizeLimit   int64
-	AllowHTTPRegistry bool
-	PlatformOS        string
-	PlatformArch      string
+	WorkerName          string
+	AppDir              string
+	TmpDir              string
+	Reference           string
+	SubPath             string
+	PullSecretsDir      string
+	EnvOverlayDir       string
+	EnvRefsDir          string
+	AppDirSizeLimit     int64
+	AllowHTTPRegistry   bool
+	RegistryCAFile      string
+	AllowedBearerRealms string
+	PlatformOS          string
+	PlatformArch        string
 }
 
 // StageOCI pulls a digest-pinned OCI image or ORAS artifact, verifies every
@@ -159,16 +168,33 @@ func StageOCI(ctx context.Context, opts OCIOptions) (Result, error) {
 		return Result{}, err
 	}
 
+	extraRealms, err := stagercontract.ParseAllowedBearerRealms(opts.AllowedBearerRealms, opts.AllowHTTPRegistry)
+	if err != nil {
+		return Result{}, &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "invalid allowed-bearer-realms"}
+	}
+	var registryRoots *x509.CertPool
+	if opts.RegistryCAFile != "" {
+		registryRoots, err = loadRegistryCAPool(opts.RegistryCAFile)
+		if err != nil {
+			return Result{}, err
+		}
+	}
+
 	overlay, err := loadEnvOverlay(opts.EnvOverlayDir)
 	if err != nil {
 		return Result{}, err
 	}
-	pullCreds, err := loadPullSecrets(opts.PullSecretsDir)
+	targetHost := parsedRef.Host()
+	if !opts.AllowHTTPRegistry && normalizeLookupHost(targetHost, false) == "registry-1.docker.io" {
+		targetHost = "registry-1.docker.io"
+	}
+	targetLookupKey := normalizeLookupHost(targetHost, opts.AllowHTTPRegistry)
+	pullCreds, err := loadPullSecrets(opts.PullSecretsDir, targetLookupKey)
 	if err != nil {
 		return Result{}, err
 	}
 
-	repo, err := newOCIRepository(parsedRef, pullCreds, opts.AllowHTTPRegistry)
+	repo, err := newOCIRepositoryWithOptions(parsedRef, pullCreds, opts.AllowHTTPRegistry, registryRoots, extraRealms)
 	if err != nil {
 		return Result{}, err
 	}
@@ -195,7 +221,7 @@ func StageOCI(ctx context.Context, opts OCIOptions) (Result, error) {
 
 	exState := &extractState{limit: opts.AppDirSizeLimit}
 	for _, layer := range manifest.Layers {
-		isGzip := allowedLayerMediaTypes[layer.MediaType]
+		comp := allowedLayerMediaTypes[layer.MediaType]
 		if layer.Size > opts.AppDirSizeLimit {
 			return Result{}, bundleTooLargeErr()
 		}
@@ -204,7 +230,7 @@ func StageOCI(ctx context.Context, opts OCIOptions) (Result, error) {
 			_ = tmpRoot.Remove(blobName)
 			return Result{}, err
 		}
-		extractErr := extractLayer(tmpRoot, blobName, isGzip, stageRoot, exState)
+		extractErr := extractLayer(tmpRoot, blobName, comp, stageRoot, exState)
 		_ = tmpRoot.Remove(blobName)
 		if extractErr != nil {
 			return Result{}, extractErr
@@ -298,14 +324,50 @@ func validateSubPathFlag(raw string) (string, error) {
 			return "", &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "invalid sub-path"}
 		}
 	}
-	clean, err := validateBundleRelPath(raw, false)
+	clean, err := validateBundleRelPath(raw, false, "")
 	if err != nil {
 		return "", &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "invalid sub-path"}
 	}
 	return clean, nil
 }
 
+func loadRegistryCAPool(caFile string) (*x509.CertPool, error) {
+	dir, base := filepath.Split(caFile)
+	if base == "" || base == "." || base == ".." {
+		return nil, failedErr("registry CA file path is invalid")
+	}
+	dir = filepath.Clean(dir)
+	if dir == "" {
+		dir = "."
+	}
+	root, err := openPinnedNonSymlinkRoot(dir, "registry-ca")
+	if err != nil {
+		return nil, failedErr("registry CA bundle directory is inaccessible")
+	}
+	defer func() { _ = root.Close() }()
+	info, err := root.Lstat(base)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, failedErr("registry CA bundle must be a regular non-symlink file")
+	}
+	data, err := readRegularBounded(root, base, maxRegistryCAFileByte, "registry-ca")
+	if err != nil {
+		return nil, failedErr("registry CA bundle could not be read safely")
+	}
+	pool, err := registrySystemCertPool()
+	if err != nil || pool == nil {
+		return nil, failedErr("failed to load system certificate pool")
+	}
+	if !pool.AppendCertsFromPEM(data) {
+		return nil, failedErr("registry CA bundle contained no valid PEM certificates")
+	}
+	return pool, nil
+}
+
 func newOCIRepository(ref registry.Reference, pullCreds map[string]auth.Credential, allowHTTP bool) (*remote.Repository, error) {
+	return newOCIRepositoryWithOptions(ref, pullCreds, allowHTTP, nil, nil)
+}
+
+func newOCIRepositoryWithOptions(ref registry.Reference, pullCreds map[string]auth.Credential, allowHTTP bool, roots *x509.CertPool, extraRealms []stagercontract.BearerRealmRule) (*remote.Repository, error) {
 	host := ref.Host()
 	if !allowHTTP {
 		if normalizeLookupHost(host, false) == "registry-1.docker.io" {
@@ -327,10 +389,28 @@ func newOCIRepository(ref registry.Reference, pullCreds map[string]auth.Credenti
 	}
 	registryOrigin := canonicalOrigin(originURL)
 	base := newTransportFn()
+	if roots != nil {
+		tr, ok := base.(*http.Transport)
+		if !ok {
+			return nil, failedErr("registry transport does not support custom CA roots")
+		}
+		cloned := tr.Clone()
+		var tlsCfg *tls.Config
+		if cloned.TLSClientConfig != nil {
+			tlsCfg = cloned.TLSClientConfig.Clone()
+		} else {
+			tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		tlsCfg.RootCAs = roots
+		tlsCfg.MinVersion = tls.VersionTLS12
+		cloned.TLSClientConfig = tlsCfg
+		base = cloned
+	}
 	guard := &originGuardTransport{
 		base:           base,
 		registryOrigin: registryOrigin,
 		allowHTTP:      allowHTTP,
+		extraRealms:    extraRealms,
 	}
 	httpClient := &http.Client{
 		Transport:     guard,
@@ -604,7 +684,7 @@ func validateMainExists(bundleRoot *os.Root, cfg map[string]any) error {
 	if !ok || mainPath == "" {
 		return invalidWranglerErr("wrangler.json main is required")
 	}
-	cleanMain, err := validateBundleRelPath(mainPath, true)
+	cleanMain, err := validateBundleRelPath(mainPath, true, "main")
 	if err != nil {
 		return err
 	}

@@ -9,8 +9,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,11 +21,13 @@ import (
 	nodev1 "k8s.io/api/node/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	apitypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/av-elier/kworkerd/api/v1alpha1"
@@ -153,8 +157,8 @@ func TestDeploymentCreateIdempotentAndRestrictedPSS(t *testing.T) {
 	w := createTestWorker(t, direct, ns, "wk", store.Name, nil)
 
 	res, out := reconcileDepWorker(t, r, w)
-	if res.RequeueAfter != 5*time.Second {
-		t.Fatalf("RequeueAfter = %v, want 5s", res.RequeueAfter)
+	if res.RequeueAfter != 0 {
+		t.Fatalf("RequeueAfter = %v, want 0", res.RequeueAfter)
 	}
 	expectFleetCond(t, out, controller.CondClusterKeyReady, controller.True, "")
 	expectFleetCond(t, out, controller.CondFleetAvailable, controller.Unknown, controller.ReasonReconciling)
@@ -1184,6 +1188,13 @@ func TestSecretsStoreEnvLifecycle(t *testing.T) {
 	if w.Status.Phase == nil || *w.Status.Phase != controller.PhaseDegraded {
 		t.Fatalf("expected Phase=Degraded at replicas=0 with BindingNameConflict, got %v", w.Status.Phase)
 	}
+	if err := direct.Get(t.Context(), apitypes.NamespacedName{Namespace: ns, Name: w.Name}, dep); err != nil {
+		t.Fatal(err)
+	}
+	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0 {
+		t.Fatalf("expected Deployment scaled to 0 on BindingNameConflict with replicas=0, got %v", dep.Spec.Replicas)
+	}
+	depRV = dep.ResourceVersion
 
 	// Missing keyless optional: false Secret -> ReferenceNotFound; missing keyed Secret -> ReferenceNotFound.
 	for _, ref := range []v1alpha1.SecretsStoreKeyRef{
@@ -1197,8 +1208,8 @@ func TestSecretsStoreEnvLifecycle(t *testing.T) {
 		}
 		_, w = reconcileDepWorker(t, r, w)
 		expectFleetCond(t, w, controller.CondInputsReady, controller.False, controller.ReasonReferenceNotFound)
-		if err := direct.Get(t.Context(), apitypes.NamespacedName{Namespace: ns, Name: w.Name}, dep); err != nil || dep.ResourceVersion != depRV {
-			t.Fatalf("Deployment modified on ReferenceNotFound: err=%v rv=%s->%s", err, depRV, dep.ResourceVersion)
+		if err := direct.Get(t.Context(), apitypes.NamespacedName{Namespace: ns, Name: w.Name}, dep); err != nil || dep.ResourceVersion != depRV || dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0 {
+			t.Fatalf("already-scaled Deployment modified on ReferenceNotFound: err=%v rv=%s->%s reps=%v", err, depRV, dep.ResourceVersion, dep.Spec.Replicas)
 		}
 	}
 
@@ -1600,6 +1611,390 @@ func TestWorkerRefsEnvtest(t *testing.T) {
 	})
 }
 
+func newInterceptedDirect(t *testing.T, funcs interceptor.Funcs) ctrlclient.Client {
+	t.Helper()
+	ww, err := ctrlclient.NewWithWatch(harness.Config, ctrlclient.Options{Scheme: direct.Scheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return interceptor.NewClient(ww, funcs)
+}
+
+func TestFirstBindPinPersistedBeforeChildren(t *testing.T) {
+	ns := harness.NewNamespace(t)
+	store := newStaticStoreForDeployment(t, direct, envtest.UniqueName("fb-store"), "s3://fb-bucket", nil, nil)
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_ = direct.DeleteAllOf(ctx, &v1alpha1.Worker{}, ctrlclient.InNamespace(ns))
+		_ = direct.DeleteAllOf(ctx, &appsv1.Deployment{}, ctrlclient.InNamespace(ns))
+		_ = direct.DeleteAllOf(ctx, &corev1.Service{}, ctrlclient.InNamespace(ns))
+		_ = direct.DeleteAllOf(ctx, &corev1.Secret{}, ctrlclient.InNamespace(ns))
+		_ = direct.DeleteAllOf(ctx, &corev1.ConfigMap{}, ctrlclient.InNamespace(ns))
+	})
+
+	t.Run("status patch failure creates zero children", func(t *testing.T) {
+		w := createTestWorker(t, direct, ns, "wk-fb-fail", store.Name, nil)
+		failClient := newInterceptedDirect(t, interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, client ctrlclient.Client, subResourceName string, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.SubResourcePatchOption) error {
+				if subResourceName == "status" {
+					if _, isW := obj.(*v1alpha1.Worker); isW {
+						return errors.New("injected status write failure")
+					}
+				}
+				return client.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
+			},
+		})
+		r := controller.NewWorkerReconciler(failClient, direct, nil, controller.ProjectionOptions{
+			CredentialsNamespace: apiCredentialsNamespace,
+			Interval:             60 * time.Second,
+		}, testRuntimeOptions)
+		if _, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: ctrlclient.ObjectKeyFromObject(w)}); err == nil {
+			t.Fatal("expected Reconcile error on status write failure")
+		}
+		if err := direct.Get(t.Context(), apitypes.NamespacedName{Namespace: ns, Name: controller.ClusterKeyName(w)}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("expected no cluster-key Secret after failed pin write, got err=%v", err)
+		}
+		if err := direct.Get(t.Context(), ctrlclient.ObjectKeyFromObject(w), &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("expected no Deployment after failed pin write, got err=%v", err)
+		}
+		if err := direct.Get(t.Context(), ctrlclient.ObjectKeyFromObject(w), &corev1.Service{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("expected no Service after failed pin write, got err=%v", err)
+		}
+	})
+
+	t.Run("happy first bind persists pin with nil observedGeneration before children", func(t *testing.T) {
+		w := createTestWorker(t, direct, ns, "wk-fb-ok", store.Name, nil)
+		var mu sync.Mutex
+		var events []string
+		var firstPinObsGen *int64
+		sawFirstPin := false
+		track := newInterceptedDirect(t, interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, client ctrlclient.Client, subResourceName string, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.SubResourcePatchOption) error {
+				if subResourceName == "status" {
+					if wk, ok := obj.(*v1alpha1.Worker); ok {
+						mu.Lock()
+						if !sawFirstPin && wk.Status.StoreName != nil && *wk.Status.StoreName == store.Name && wk.Status.BucketPrefix != nil && *wk.Status.BucketPrefix != "" {
+							sawFirstPin = true
+							firstPinObsGen = wk.Status.ObservedGeneration
+							events = append(events, "pin")
+						}
+						mu.Unlock()
+					}
+				}
+				return client.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
+			},
+			Create: func(ctx context.Context, client ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+				if _, isDep := obj.(*appsv1.Deployment); isDep {
+					mu.Lock()
+					events = append(events, "create-dep")
+					mu.Unlock()
+				}
+				if sec, isSec := obj.(*corev1.Secret); isSec && sec.Name == controller.ClusterKeyName(w) {
+					mu.Lock()
+					events = append(events, "create-key")
+					mu.Unlock()
+				}
+				return client.Create(ctx, obj, opts...)
+			},
+			Patch: func(ctx context.Context, client ctrlclient.WithWatch, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.PatchOption) error {
+				if _, isDep := obj.(*appsv1.Deployment); isDep && patch.Type() == apitypes.ApplyPatchType {
+					mu.Lock()
+					events = append(events, "apply-dep")
+					mu.Unlock()
+				}
+				return client.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		r := controller.NewWorkerReconciler(track, track, nil, controller.ProjectionOptions{
+			CredentialsNamespace: apiCredentialsNamespace,
+			Interval:             60 * time.Second,
+		}, testRuntimeOptions)
+		if _, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: ctrlclient.ObjectKeyFromObject(w)}); err != nil {
+			t.Fatalf("unexpected Reconcile error: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !sawFirstPin || firstPinObsGen != nil {
+			t.Fatalf("expected intermediate pin write with observedGeneration==nil, got saw=%v obsGen=%v", sawFirstPin, firstPinObsGen)
+		}
+		if len(events) < 3 || events[0] != "pin" {
+			t.Fatalf("expected pin before create-key/apply-dep, got %v", events)
+		}
+	})
+
+	t.Run("store deleted right after pin routes to unbound with zero children", func(t *testing.T) {
+		ephem := newStaticStoreForDeployment(t, direct, envtest.UniqueName("fb-ephem"), "s3://fb-ephem", nil, nil)
+		w := createTestWorker(t, direct, ns, "wk-fb-gone", ephem.Name, nil)
+		deleted := false
+		ic := newInterceptedDirect(t, interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, client ctrlclient.Client, subResourceName string, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.SubResourcePatchOption) error {
+				err := client.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
+				if err == nil && !deleted && subResourceName == "status" {
+					if wk, ok := obj.(*v1alpha1.Worker); ok && wk.Status.StoreName != nil && *wk.Status.StoreName == ephem.Name {
+						deleted = true
+						st := &v1alpha1.ClusterStore{}
+						if gerr := direct.Get(ctx, apitypes.NamespacedName{Name: ephem.Name}, st); gerr == nil {
+							st.Finalizers = nil
+							_ = direct.Update(ctx, st)
+							_ = direct.Delete(ctx, st)
+						}
+					}
+				}
+				return err
+			},
+		})
+		r := controller.NewWorkerReconciler(ic, direct, nil, controller.ProjectionOptions{
+			CredentialsNamespace: apiCredentialsNamespace,
+			Interval:             60 * time.Second,
+		}, testRuntimeOptions)
+		_, out := reconcileDepWorker(t, r, w)
+		expectFleetCond(t, out, controller.CondStoreReady, controller.False, controller.ReasonStoreNotFound)
+		if err := direct.Get(t.Context(), ctrlclient.ObjectKeyFromObject(w), &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("expected no Deployment when store deleted after pin, got err=%v", err)
+		}
+		if err := direct.Get(t.Context(), apitypes.NamespacedName{Namespace: ns, Name: controller.ClusterKeyName(w)}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("expected no cluster-key Secret when store deleted after pin, got err=%v", err)
+		}
+	})
+}
+
+func TestScaleDownIfSuspended(t *testing.T) {
+	ns := harness.NewNamespace(t)
+	store := newStaticStoreForDeployment(t, direct, envtest.UniqueName("sd-store"), "s3://sd-bucket", nil, nil)
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_ = direct.DeleteAllOf(ctx, &v1alpha1.Worker{}, ctrlclient.InNamespace(ns))
+		_ = direct.DeleteAllOf(ctx, &appsv1.Deployment{}, ctrlclient.InNamespace(ns))
+		_ = direct.DeleteAllOf(ctx, &corev1.Service{}, ctrlclient.InNamespace(ns))
+		_ = direct.DeleteAllOf(ctx, &corev1.Secret{}, ctrlclient.InNamespace(ns))
+		_ = direct.DeleteAllOf(ctx, &corev1.ConfigMap{}, ctrlclient.InNamespace(ns))
+	})
+	r := controller.NewWorkerReconciler(direct, direct, nil, controller.ProjectionOptions{
+		CredentialsNamespace: apiCredentialsNamespace,
+		Interval:             60 * time.Second,
+	}, testRuntimeOptions)
+
+	setReplicasZero := func(w *v1alpha1.Worker, mutate func(*v1alpha1.Worker)) *v1alpha1.Worker {
+		t.Helper()
+		fresh := &v1alpha1.Worker{}
+		if err := direct.Get(t.Context(), ctrlclient.ObjectKeyFromObject(w), fresh); err != nil {
+			t.Fatal(err)
+		}
+		p := ctrlclient.MergeFrom(fresh.DeepCopy())
+		if fresh.Spec.Runtime == nil {
+			fresh.Spec.Runtime = &v1alpha1.WorkerRuntime{}
+		}
+		fresh.Spec.Runtime.Replicas = ptr.To[int32](0)
+		if mutate != nil {
+			mutate(fresh)
+		}
+		if err := direct.Patch(t.Context(), fresh, p); err != nil {
+			t.Fatal(err)
+		}
+		return fresh
+	}
+	depOf := func(w *v1alpha1.Worker) *appsv1.Deployment {
+		t.Helper()
+		d := &appsv1.Deployment{}
+		if err := direct.Get(t.Context(), ctrlclient.ObjectKeyFromObject(w), d); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	pauseDep := func(w *v1alpha1.Worker) {
+		t.Helper()
+		d := depOf(w)
+		p := ctrlclient.MergeFrom(d.DeepCopy())
+		d.Spec.Replicas = ptr.To[int32](2)
+		d.Spec.Paused = true
+		if err := direct.Patch(t.Context(), d, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("ClusterKeyMissing scales paused Deployment to 0 and keeps Degraded", func(t *testing.T) {
+		w := createTestWorker(t, direct, ns, "wk-sd-key", store.Name, nil)
+		_, w = reconcileDepWorker(t, r, w)
+		pauseDep(w)
+		if err := direct.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: controller.ClusterKeyName(w)}}); err != nil {
+			t.Fatal(err)
+		}
+		w = setReplicasZero(w, nil)
+		_, w = reconcileDepWorker(t, r, w)
+		expectFleetCond(t, w, controller.CondClusterKeyReady, controller.False, controller.ReasonClusterKeyMissing)
+		d := depOf(w)
+		if d.Spec.Replicas == nil || *d.Spec.Replicas != 0 || d.Spec.Paused {
+			t.Fatalf("expected replicas=0 paused=false, got replicas=%v paused=%v", d.Spec.Replicas, d.Spec.Paused)
+		}
+	})
+
+	t.Run("StoreReady=False scales Deployment to 0 and keeps StoreReady condition", func(t *testing.T) {
+		badStore := newStaticStoreForDeployment(t, direct, envtest.UniqueName("sd-bad"), "s3://sd-bad", nil, nil)
+		setStoreReady(t, direct, badStore)
+		w := createTestWorker(t, direct, ns, "wk-sd-store", badStore.Name, nil)
+		_, w = reconcileDepWorker(t, r, w)
+		pauseDep(w)
+		st := &v1alpha1.ClusterStore{}
+		if err := direct.Get(t.Context(), apitypes.NamespacedName{Name: badStore.Name}, st); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := controller.WriteStatus(t.Context(), direct, st, true, func(status controller.StatusNext) {
+			controller.SetCondition(status.Conditions, controller.NewCondition(controller.CondBucketReachable, controller.False, controller.ReasonBucketUnreachable, "down"), st.GetGeneration(), time.Now())
+			controller.SetCondition(status.Conditions, controller.NewCondition(controller.CondReady, controller.False, controller.ReasonBucketUnreachable, "down"), st.GetGeneration(), time.Now())
+		}); err != nil {
+			t.Fatal(err)
+		}
+		w = setReplicasZero(w, nil)
+		_, w = reconcileDepWorker(t, r, w)
+		expectFleetCond(t, w, controller.CondStoreReady, controller.False, controller.ReasonBucketUnreachable)
+		d := depOf(w)
+		if d.Spec.Replicas == nil || *d.Spec.Replicas != 0 || d.Spec.Paused {
+			t.Fatalf("expected replicas=0 paused=false, got replicas=%v paused=%v", d.Spec.Replicas, d.Spec.Paused)
+		}
+	})
+
+	t.Run("RuntimeClassNotFound and Deployment applyFresh refusal scale to 0", func(t *testing.T) {
+		w := createTestWorker(t, direct, ns, "wk-sd-rc", store.Name, nil)
+		_, w = reconcileDepWorker(t, r, w)
+		pauseDep(w)
+		w = setReplicasZero(w, func(wk *v1alpha1.Worker) {
+			wk.Spec.Runtime.RuntimeClassName = ptr.To("missing-rc")
+		})
+		_, w = reconcileDepWorker(t, r, w)
+		expectFleetCond(t, w, controller.CondFleetAvailable, controller.False, controller.ReasonRuntimeClassNotFound)
+		d := depOf(w)
+		if d.Spec.Replicas == nil || *d.Spec.Replicas != 0 || d.Spec.Paused {
+			t.Fatalf("expected replicas=0 paused=false, got replicas=%v paused=%v", d.Spec.Replicas, d.Spec.Paused)
+		}
+
+		// Force Deployment applyFresh failure via immutable field error interceptor.
+		w2 := createTestWorker(t, direct, ns, "wk-sd-depfail", store.Name, nil)
+		_, w2 = reconcileDepWorker(t, r, w2)
+		pauseDep(w2)
+		w2 = setReplicasZero(w2, nil)
+		depPatchCalls := 0
+		ic := newInterceptedDirect(t, interceptor.Funcs{
+			Patch: func(ctx context.Context, client ctrlclient.WithWatch, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.PatchOption) error {
+				if _, isDep := obj.(*appsv1.Deployment); isDep && patch.Type() == apitypes.ApplyPatchType {
+					depPatchCalls++
+					return apierrors.NewInvalid(
+						schema.GroupKind{Group: "apps", Kind: "Deployment"},
+						obj.GetName(),
+						field.ErrorList{field.Invalid(field.NewPath("spec", "selector"), "bad", "field is immutable")},
+					)
+				}
+				return client.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		rFail := controller.NewWorkerReconciler(direct, ic, nil, controller.ProjectionOptions{
+			CredentialsNamespace: apiCredentialsNamespace,
+			Interval:             60 * time.Second,
+		}, testRuntimeOptions)
+		_, w2 = reconcileDepWorker(t, rFail, w2)
+		if depPatchCalls == 0 {
+			t.Fatal("expected applyFresh patch to be intercepted")
+		}
+		expectFleetCond(t, w2, controller.CondFleetAvailable, controller.False, controller.ReasonImmutableField)
+		d2 := depOf(w2)
+		if d2.Spec.Replicas == nil || *d2.Spec.Replicas != 0 || d2.Spec.Paused {
+			t.Fatalf("expected replicas=0 paused=false on Deployment applyFresh failure, got replicas=%v paused=%v", d2.Spec.Replicas, d2.Spec.Paused)
+		}
+	})
+
+	t.Run("labeled-unowned and foreign Deployments are untouched", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			labels map[string]string
+		}{
+			{"labeled-unowned", map[string]string{
+				controller.ManagedByLabel: controller.ManagedByValue,
+				controller.NameLabel:      "wk-sd-unowned",
+				controller.ComponentLabel: controller.ComponentWorkerd,
+			}},
+			{"foreign", map[string]string{"app": "other"}},
+		} {
+			w := createTestWorker(t, direct, ns, map[string]string{"labeled-unowned": "wk-sd-unowned", "foreign": "wk-sd-foreign"}[tc.name], store.Name, func(wk *v1alpha1.Worker) {
+				// Trigger an early non-apply exit (RuntimeClassNotFound) so
+				// scaleDownIfSuspended itself is exercised without applyFresh.
+				wk.Spec.Runtime = &v1alpha1.WorkerRuntime{
+					Replicas:         ptr.To[int32](0),
+					RuntimeClassName: ptr.To("missing-rc"),
+				}
+			})
+			dep := &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: w.Name, Labels: tc.labels},
+				Spec: appsv1.DeploymentSpec{
+					Replicas: ptr.To[int32](2),
+					Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": w.Name}},
+					Template: corev1.PodTemplateSpec{
+						ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": w.Name}},
+						Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "busybox"}}},
+					},
+				},
+			}
+			if err := direct.Create(t.Context(), dep); err != nil {
+				t.Fatal(err)
+			}
+			origRV := dep.ResourceVersion
+			_, _ = reconcileDepWorker(t, r, w)
+			got := depOf(w)
+			if got.ResourceVersion != origRV || got.Spec.Replicas == nil || *got.Spec.Replicas != 2 {
+				t.Fatalf("%s Deployment touched: rv=%s->%s replicas=%v", tc.name, origRV, got.ResourceVersion, got.Spec.Replicas)
+			}
+		}
+	})
+
+	t.Run("UID mismatch race aborts scale-to-zero patch without touching replacement", func(t *testing.T) {
+		w := createTestWorker(t, direct, ns, "wk-sd-uidrace", store.Name, nil)
+		_, w = reconcileDepWorker(t, r, w)
+		pauseDep(w)
+		w = setReplicasZero(w, func(wk *v1alpha1.Worker) {
+			wk.Spec.Runtime.RuntimeClassName = ptr.To("missing-rc")
+		})
+		swapped := false
+		ic := newInterceptedDirect(t, interceptor.Funcs{
+			Patch: func(ctx context.Context, client ctrlclient.WithWatch, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.PatchOption) error {
+				if _, isDep := obj.(*appsv1.Deployment); isDep && patch.Type() == apitypes.JSONPatchType && !swapped {
+					swapped = true
+					if err := direct.Delete(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: w.Name}}); err != nil {
+						return err
+					}
+					repl := &appsv1.Deployment{
+						ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: w.Name, Labels: map[string]string{"app": "replacement"}},
+						Spec: appsv1.DeploymentSpec{
+							Replicas: ptr.To[int32](3),
+							Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "replacement"}},
+							Template: corev1.PodTemplateSpec{
+								ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "replacement"}},
+								Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "busybox"}}},
+							},
+						},
+					}
+					if err := direct.Create(ctx, repl); err != nil {
+						return err
+					}
+				}
+				return client.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		rRace := controller.NewWorkerReconciler(direct, ic, nil, controller.ProjectionOptions{
+			CredentialsNamespace: apiCredentialsNamespace,
+			Interval:             60 * time.Second,
+		}, testRuntimeOptions)
+		res, err := rRace.Reconcile(t.Context(), reconcile.Request{NamespacedName: ctrlclient.ObjectKeyFromObject(w)})
+		if err != nil {
+			t.Fatalf("expected ConflictWait retry without error, got %v", err)
+		}
+		if res.RequeueAfter != controller.ConflictWait {
+			t.Fatalf("expected ConflictWait (%s), got %s", controller.ConflictWait, res.RequeueAfter)
+		}
+		got := depOf(w)
+		if got.Labels["app"] != "replacement" || got.Spec.Replicas == nil || *got.Spec.Replicas != 3 {
+			t.Fatalf("replacement Deployment was modified: labels=%v replicas=%v", got.Labels, got.Spec.Replicas)
+		}
+	})
+}
+
 func testCAForStoreProbe(t *testing.T) string {
 	t.Helper()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -1619,4 +2014,183 @@ func testCAForStoreProbe(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func TestRegistryCAProjectionLifecycle(t *testing.T) {
+	ns := harness.NewNamespace(t)
+	caNS := harness.NewNamespace(t)
+	store := newStaticStoreForDeployment(t, direct, envtest.UniqueName("regca-store"), "s3://regca-bucket", nil, nil)
+	t.Cleanup(func() {
+		ctx := context.Background()
+		_ = direct.DeleteAllOf(ctx, &v1alpha1.Worker{}, ctrlclient.InNamespace(ns))
+		_ = direct.DeleteAllOf(ctx, &appsv1.Deployment{}, ctrlclient.InNamespace(ns))
+		_ = direct.DeleteAllOf(ctx, &corev1.Service{}, ctrlclient.InNamespace(ns))
+		_ = direct.DeleteAllOf(ctx, &corev1.ConfigMap{}, ctrlclient.InNamespace(ns))
+		_ = direct.DeleteAllOf(ctx, &corev1.Secret{}, ctrlclient.InNamespace(ns))
+	})
+
+	pemData := testCAForStoreProbe(t)
+	caCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: caNS, Name: "reg-ca"},
+		Data:       map[string]string{"ca.crt": pemData},
+	}
+	if err := direct.Create(t.Context(), caCM); err != nil {
+		t.Fatal(err)
+	}
+	rt := testRuntimeOptions
+	rt.RegistryCAConfigMap = caNS + "/reg-ca"
+	rt.RegistryCAKey = "ca.crt"
+	rt.AllowedBearerRealms = "https://auth.corp.example/jwt/auth"
+	r := controller.NewWorkerReconciler(direct, direct, nil, controller.ProjectionOptions{
+		CredentialsNamespace: apiCredentialsNamespace,
+		Interval:             60 * time.Second,
+	}, rt)
+
+	ociRef := "reg.corp.example/org/app@sha256:" + strings.Repeat("c", 64)
+	w := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "wk-regca"},
+		Spec: v1alpha1.WorkerSpec{
+			Storage: &v1alpha1.WorkerStorage{StoreRef: ptr.To(store.Name)},
+			Source:  v1alpha1.WorkerSource{OCI: &v1alpha1.WorkerSourceOCI{Reference: ociRef}},
+		},
+	}
+	if err := direct.Create(t.Context(), w); err != nil {
+		t.Fatal(err)
+	}
+
+	// (1) OCI Worker gets <w>-registry-ca mounted on stage ONLY (never workerd / SSL_CERT_FILE).
+	_, w = reconcileDepWorker(t, r, w)
+	projKey := apitypes.NamespacedName{Namespace: ns, Name: controller.RegistryCAName(w)}
+	proj := &corev1.ConfigMap{}
+	if err := direct.Get(t.Context(), projKey, proj); err != nil {
+		t.Fatalf("expected <w>-registry-ca projected: %v", err)
+	}
+	if proj.Data[controller.CAKey] != pemData {
+		t.Fatalf("projected CA mismatch")
+	}
+	dep := &appsv1.Deployment{}
+	if err := direct.Get(t.Context(), apitypes.NamespacedName{Namespace: ns, Name: w.Name}, dep); err != nil {
+		t.Fatal(err)
+	}
+	stage := dep.Spec.Template.Spec.InitContainers[0]
+	workerd := dep.Spec.Template.Spec.Containers[0]
+	if !strings.Contains(strings.Join(stage.Args, " "), "--registry-ca-file="+controller.RegistryCAMountPath+"/"+controller.CAKey) ||
+		!strings.Contains(strings.Join(stage.Args, " "), "--allowed-bearer-realms=https://auth.corp.example/jwt/auth") {
+		t.Fatalf("stage args missing registry CA or realm flag: %v", stage.Args)
+	}
+	for _, m := range workerd.VolumeMounts {
+		if m.Name == "registry-ca" {
+			t.Fatal("workerd must NEVER mount registry-ca")
+		}
+	}
+	for _, e := range append(stage.Env, workerd.Env...) {
+		if e.Name == "SSL_CERT_FILE" {
+			t.Fatal("SSL_CERT_FILE must NOT be set for --registry-ca-configmap")
+		}
+	}
+
+	// (1b) Rotating the source ConfigMap updates projected <w>-registry-ca.
+	pemData2 := testCAForStoreProbe(t)
+	baseCM := caCM.DeepCopy()
+	caCM.Data["ca.crt"] = pemData2
+	if err := direct.Patch(t.Context(), caCM, ctrlclient.MergeFrom(baseCM)); err != nil {
+		t.Fatal(err)
+	}
+	_, w = reconcileDepWorker(t, r, w)
+	if err := direct.Get(t.Context(), projKey, proj); err != nil || proj.Data[controller.CAKey] != pemData2 {
+		t.Fatalf("projected CA did not rotate: err=%v matched=%v", err, proj.Data[controller.CAKey] == pemData2)
+	}
+
+	// (2) Switching OCI -> inline cleans up managed <w>-registry-ca.
+	baseW := w.DeepCopy()
+	w.Spec.Source = v1alpha1.WorkerSource{Inline: &v1alpha1.WorkerSourceInline{Code: "export default {};"}}
+	if err := direct.Patch(t.Context(), w, ctrlclient.MergeFrom(baseW)); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = reconcileDepWorker(t, r, w)
+	if err := direct.Get(t.Context(), projKey, &corev1.ConfigMap{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected <w>-registry-ca cleaned up on inline switch: %v", err)
+	}
+
+	// (3) Foreign ConfigMap under <w>-registry-ca -> ForeignObject, untouched.
+	wFor := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "wk-regca-for"},
+		Spec: v1alpha1.WorkerSpec{
+			Storage: &v1alpha1.WorkerStorage{StoreRef: ptr.To(store.Name)},
+			Source:  v1alpha1.WorkerSource{OCI: &v1alpha1.WorkerSourceOCI{Reference: ociRef}},
+		},
+	}
+	if err := direct.Create(t.Context(), wFor); err != nil {
+		t.Fatal(err)
+	}
+	fCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: controller.RegistryCAName(wFor), Labels: map[string]string{"owner": "user"}},
+		Data:       map[string]string{"keep": "yes"},
+	}
+	if err := direct.Create(t.Context(), fCM); err != nil {
+		t.Fatal(err)
+	}
+	_, wFor = reconcileDepWorker(t, r, wFor)
+	expectFleetCond(t, wFor, controller.CondReady, controller.False, controller.ReasonForeignObject)
+	gotFCM := &corev1.ConfigMap{}
+	if err := direct.Get(t.Context(), ctrlclient.ObjectKeyFromObject(fCM), gotFCM); err != nil || gotFCM.Data["keep"] != "yes" {
+		t.Fatalf("foreign <w>-registry-ca modified: err=%v data=%v", err, gotFCM.Data)
+	}
+	if err := direct.Get(t.Context(), apitypes.NamespacedName{Namespace: ns, Name: wFor.Name}, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("Deployment must NOT be created when <w>-registry-ca is foreign, got err=%v", err)
+	}
+
+	// (4) Missing or invalid PEM source ConfigMap -> FleetAvailable=False/InvalidResources.
+	badRT := rt
+	badRT.RegistryCAConfigMap = caNS + "/does-not-exist"
+	badR := controller.NewWorkerReconciler(direct, direct, nil, controller.ProjectionOptions{
+		CredentialsNamespace: apiCredentialsNamespace,
+		Interval:             60 * time.Second,
+	}, badRT)
+	wMiss := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "wk-regca-miss"},
+		Spec: v1alpha1.WorkerSpec{
+			Storage: &v1alpha1.WorkerStorage{StoreRef: ptr.To(store.Name)},
+			Source:  v1alpha1.WorkerSource{OCI: &v1alpha1.WorkerSourceOCI{Reference: ociRef}},
+		},
+	}
+	if err := direct.Create(t.Context(), wMiss); err != nil {
+		t.Fatal(err)
+	}
+	_, wMiss = reconcileDepWorker(t, badR, wMiss)
+	expectFleetCond(t, wMiss, controller.CondFleetAvailable, controller.False, controller.ReasonInvalidResources)
+
+	// (5) unbound() (pinned store deleted) cleans up managed <w>-registry-ca.
+	ephemStore := newStaticStoreForDeployment(t, direct, envtest.UniqueName("regca-ephem"), "s3://regca-ephem", nil, nil)
+	wUnb := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "wk-regca-unb"},
+		Spec: v1alpha1.WorkerSpec{
+			Storage: &v1alpha1.WorkerStorage{StoreRef: ptr.To(ephemStore.Name)},
+			Source:  v1alpha1.WorkerSource{OCI: &v1alpha1.WorkerSourceOCI{Reference: ociRef}},
+		},
+	}
+	if err := direct.Create(t.Context(), wUnb); err != nil {
+		t.Fatal(err)
+	}
+	_, wUnb = reconcileDepWorker(t, r, wUnb)
+	unbProjKey := apitypes.NamespacedName{Namespace: ns, Name: controller.RegistryCAName(wUnb)}
+	if err := direct.Get(t.Context(), unbProjKey, &corev1.ConfigMap{}); err != nil {
+		t.Fatalf("expected <w>-registry-ca created before unbound: %v", err)
+	}
+	if err := direct.Get(t.Context(), ctrlclient.ObjectKeyFromObject(ephemStore), ephemStore); err != nil {
+		t.Fatal(err)
+	}
+	baseS := ephemStore.DeepCopy()
+	ephemStore.Finalizers = nil
+	if err := direct.Patch(t.Context(), ephemStore, ctrlclient.MergeFrom(baseS)); err != nil {
+		t.Fatal(err)
+	}
+	if err := direct.Delete(t.Context(), ephemStore); err != nil {
+		t.Fatal(err)
+	}
+	_, wUnb = reconcileDepWorker(t, r, wUnb)
+	expectFleetCond(t, wUnb, controller.CondStoreReady, controller.False, controller.ReasonStoreNotFound)
+	if err := direct.Get(t.Context(), unbProjKey, &corev1.ConfigMap{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected <w>-registry-ca cleaned up on unbound: %v", err)
+	}
 }

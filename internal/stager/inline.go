@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"regexp"
 	"time"
 
@@ -53,7 +54,8 @@ type Result struct {
 // symlinks via Lstat, validates through ValidateAndNormalizeConfig, checks
 // total logical bytes against opts.AppDirSizeLimit, and atomically stages
 // index.js and canonical wrangler.json into opts.AppDir. Every returned error
-// is a *stagercontract.StagerError with a fixed constant message.
+// is a *stagercontract.StagerError carrying a fixed constant message (or, for
+// ValidateAndNormalizeConfig, a closed-allowlist key or field name only).
 func StageInline(opts InlineOptions) (Result, error) {
 	if !stagercontract.ValidWorkerName(opts.WorkerName) {
 		return Result{}, &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "invalid worker name"}
@@ -129,6 +131,8 @@ func StageInline(opts InlineOptions) (Result, error) {
 // openNonSymlinkDirRoot verifies dir exists as a non-symlink directory and
 // opens it as a kernel-confined os.Root.
 func openNonSymlinkDirRoot(dir, label string) (*os.Root, error) {
+	// Clean trailing separators so POSIX lstat never dereferences a symlink directory.
+	dir = filepath.Clean(dir)
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return nil, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: label + " is not accessible"}
@@ -322,7 +326,7 @@ func validCompatibilityDate(s string) bool {
 	if _, err := time.Parse("2006-01-02", s); err != nil {
 		return false
 	}
-	return s >= stagercontract.MinCompatibilityDate && s <= stagercontract.MaxCompatibilityDate
+	return s >= stagercontract.MinCompatibilityDate
 }
 
 func encodeCanonicalJSON(cfg map[string]any) ([]byte, error) {

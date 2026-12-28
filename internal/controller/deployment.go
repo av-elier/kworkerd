@@ -1,24 +1,20 @@
 package controller
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	apitypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
-	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	"github.com/av-elier/kworkerd/api/v1alpha1"
 	"github.com/av-elier/kworkerd/internal/stagercontract"
@@ -57,6 +53,7 @@ const (
 	// #nosec G101 -- container mount path constant, not a credential.
 	GCPCredsMountPath    = "/var/run/kworkerd/gcp"
 	CABundleMountPath    = "/var/run/kworkerd/ca"
+	RegistryCAMountPath  = "/var/run/kworkerd/registry-ca"
 	GCPCredsFileName     = "credentials.json"
 	EnvOverlayFileName   = "overlay.json"
 	WorkerdContainerName = "workerd"
@@ -102,6 +99,12 @@ type RuntimeOptions struct {
 	DisableManagedNetworkPolicy bool
 	AllowHTTPRegistry           bool
 	AllowHTTPBucketEndpoints    bool
+	PurgeDeadline               time.Duration
+	RegistryCAConfigMap         string
+	RegistryCAKey               string
+	AllowedBearerRealms         string
+	WorkerConcurrency           int
+	StoreConcurrency            int
 }
 
 // SourceConfigMapName returns the name of the inline source ConfigMap.
@@ -765,6 +768,26 @@ func BuildDeployment(worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, buck
 		if opts.AllowHTTPRegistry {
 			stageArgs = append(stageArgs, "--"+stagercontract.FlagAllowHTTPRegistry+"=true")
 		}
+		if opts.RegistryCAConfigMap != "" {
+			volumes = append(volumes, corev1.Volume{
+				Name: "registry-ca",
+				VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: RegistryCAName(worker)},
+						Items:                []corev1.KeyToPath{{Key: CAKey, Path: CAKey}},
+					},
+				},
+			})
+			stageMounts = append(stageMounts, corev1.VolumeMount{
+				Name:      "registry-ca",
+				MountPath: RegistryCAMountPath,
+				ReadOnly:  true,
+			})
+			stageArgs = append(stageArgs, "--"+stagercontract.FlagRegistryCAFile+"="+RegistryCAMountPath+"/"+CAKey)
+		}
+		if opts.AllowedBearerRealms != "" {
+			stageArgs = append(stageArgs, "--"+stagercontract.FlagAllowedBearerRealms+"="+opts.AllowedBearerRealms)
+		}
 	}
 	if res.envOverlayJSON != "" {
 		volumes = append(volumes, corev1.Volume{
@@ -1036,50 +1059,6 @@ func BuildDeployment(worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, buck
 		return nil, err
 	}
 	return dep, nil
-}
-
-// applyFresh classifies via direct (avoiding stale-cache TOCTOU) and applies
-// a fresh object with Server-Side Apply under FieldManager. On a Foreign
-// object, a concurrent ownerReferences race, or an immutable field error, it
-// returns a terminal FleetAvailable=False condition with no error.
-func applyFresh(ctx context.Context, direct ctrlclient.Client, scheme *runtime.Scheme, owner ctrlclient.Object, desired ctrlclient.Object) (ctrlclient.Object, *v1alpha1.Condition, error) {
-	state, foreignErr, err := Classify(ctx, direct, scheme, owner, desired)
-	if err != nil {
-		return nil, nil, err
-	}
-	if state == Foreign {
-		return nil, conditionPointer(NewCondition(CondFleetAvailable, False, ReasonForeignObject, foreignErr.Error())), nil
-	}
-	applied := desired.DeepCopyObject().(ctrlclient.Object)
-	if gvk, err := apiutil.GVKForObject(desired, scheme); err == nil {
-		applied.GetObjectKind().SetGroupVersionKind(gvk)
-	}
-	applied.SetManagedFields(nil)
-	body, err := json.Marshal(applied)
-	if err != nil {
-		return nil, nil, fmt.Errorf("encoding %s/%s: %w", desired.GetNamespace(), desired.GetName(), err)
-	}
-	// Go's omitempty drops empty ServiceAccountName; explicitly send null so
-	// fresh SSA clears a previously set serviceAccountName on Deployment.
-	if dep, ok := desired.(*appsv1.Deployment); ok && dep.Spec.Template.Spec.ServiceAccountName == "" {
-		body, err = setNullServiceAccount(body)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-	if err := direct.Patch(ctx, applied, ctrlclient.RawPatch(apitypes.ApplyPatchType, body), ctrlclient.FieldOwner(FieldManager), ctrlclient.ForceOwnership); err != nil {
-		kind := desired.GetObjectKind().GroupVersionKind().Kind
-		if apierrors.IsInvalid(err) && strings.Contains(err.Error(), "ownerReferences") {
-			return nil, conditionPointer(NewCondition(CondFleetAvailable, False, ReasonForeignObject,
-				fmt.Sprintf("%s %s in %s is owned by another controller", kind, desired.GetName(), desired.GetNamespace()))), nil
-		}
-		if IsImmutableFieldError(err) {
-			return nil, conditionPointer(NewCondition(CondFleetAvailable, False, ReasonImmutableField,
-				fmt.Sprintf("%s %s in %s differs in an immutable field: remove or recreate it", kind, desired.GetName(), desired.GetNamespace()))), nil
-		}
-		return nil, nil, fmt.Errorf("applying %s %s/%s: %w", kind, desired.GetNamespace(), desired.GetName(), err)
-	}
-	return applied, nil, nil
 }
 
 func keyMappingsToPaths(keys []v1alpha1.KeyMapping) []corev1.KeyToPath {

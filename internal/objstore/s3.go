@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	// #nosec G501 -- AWS S3 DeleteObjects mandates Content-MD5 for request integrity, not cryptography.
+	"crypto/md5"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -24,13 +27,18 @@ const (
 	// DefaultPurgePageSize and MaxPurgePageSize bound list pagination.
 	DefaultPurgePageSize = 1000
 	MaxPurgePageSize     = 1000
+	// MaxDeleteBatchSize and MaxDeleteBodyBytes bound a single S3 DeleteObjects POST.
+	MaxDeleteBatchSize = 1000
+	MaxDeleteBodyBytes = 4 << 20
+	// DefaultGCSDeleteConcurrency bounds concurrent GCS object DELETE calls per page.
+	DefaultGCSDeleteConcurrency = 16
 	// MaxPurgePages caps total list requests per purge run.
 	MaxPurgePages = 10000
 	// MaxEmptyPages caps consecutive empty pages returned with a continuation token.
 	MaxEmptyPages = 16
 	// MaxContinuationTokenBytes bounds pagination tokens.
 	MaxContinuationTokenBytes = 4096
-	// MaxListBodyBytes bounds a single ListObjectsV2 XML or GCS JSON response body.
+	// MaxListBodyBytes bounds a single ListObjectsV2 XML, DeleteResult XML, or GCS JSON response body.
 	MaxListBodyBytes int64 = 16 << 20
 
 	purgeRequestTimeout    = 15 * time.Second
@@ -321,12 +329,34 @@ func directNoProxyClient(base *http.Client, timeout time.Duration) *http.Client 
 	return c
 }
 
-// purgeHTTPClient clones base (or builds a default client) with a 15s timeout
-// and CheckRedirect returning errRedirectRefused.
+// purgeHTTPClient clones base (or builds a default client) with a 15s timeout,
+// MaxIdleConnsPerHost >= DefaultGCSDeleteConcurrency (when backed by
+// *http.Transport), and CheckRedirect returning errRedirectRefused.
 func purgeHTTPClient(base *http.Client) *http.Client {
 	c := &http.Client{}
 	if base != nil {
 		*c = *base
+	}
+	if base != nil && base.Transport != nil {
+		if existing, ok := base.Transport.(*http.Transport); ok {
+			tr := existing.Clone()
+			if tr.MaxIdleConnsPerHost < DefaultGCSDeleteConcurrency {
+				tr.MaxIdleConnsPerHost = DefaultGCSDeleteConcurrency
+			}
+			if tr.MaxIdleConns > 0 && tr.MaxIdleConns < DefaultGCSDeleteConcurrency {
+				tr.MaxIdleConns = DefaultGCSDeleteConcurrency
+			}
+			c.Transport = tr
+		}
+	} else {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		if tr.MaxIdleConnsPerHost < DefaultGCSDeleteConcurrency {
+			tr.MaxIdleConnsPerHost = DefaultGCSDeleteConcurrency
+		}
+		if tr.MaxIdleConns > 0 && tr.MaxIdleConns < DefaultGCSDeleteConcurrency {
+			tr.MaxIdleConns = DefaultGCSDeleteConcurrency
+		}
+		c.Transport = tr
 	}
 	c.Timeout = purgeRequestTimeout
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return errRedirectRefused }
@@ -476,12 +506,70 @@ type listObjectsV2Response struct {
 	} `xml:"Contents"`
 }
 
+type deleteObjectsResponse struct {
+	XMLName xml.Name   `xml:"DeleteResult"`
+	Errors  []struct{} `xml:"Error"`
+}
+
+type deleteObjectBatch struct {
+	keys []string
+	body []byte
+}
+
+func chunkS3DeleteBatches(keys []string, maxKeys, maxBytes int) ([]deleteObjectBatch, error) {
+	const (
+		xmlHeader = `<Delete><Quiet>true</Quiet>`
+		xmlFooter = `</Delete>`
+	)
+	var batches []deleteObjectBatch
+	var buf bytes.Buffer
+	var elem bytes.Buffer
+	var curKeys []string
+
+	reset := func() {
+		buf.Reset()
+		buf.WriteString(xmlHeader)
+		curKeys = nil
+	}
+	flush := func() {
+		if len(curKeys) == 0 {
+			return
+		}
+		buf.WriteString(xmlFooter)
+		body := make([]byte, buf.Len())
+		copy(body, buf.Bytes())
+		batches = append(batches, deleteObjectBatch{keys: curKeys, body: body})
+		reset()
+	}
+
+	reset()
+	for _, key := range keys {
+		elem.Reset()
+		elem.WriteString(`<Object><Key>`)
+		if err := xml.EscapeText(&elem, []byte(key)); err != nil {
+			return nil, &PurgeError{Step: "delete batch", Status: "could not encode key"}
+		}
+		elem.WriteString(`</Key></Object>`)
+		if len(xmlHeader)+elem.Len()+len(xmlFooter) > maxBytes {
+			return nil, &PurgeError{Step: "delete batch", Status: "key exceeded request size limit"}
+		}
+		if len(curKeys) >= maxKeys || buf.Len()+elem.Len()+len(xmlFooter) > maxBytes {
+			flush()
+		}
+		buf.Write(elem.Bytes())
+		curKeys = append(curKeys, key)
+	}
+	flush()
+	return batches, nil
+}
+
 // PurgeS3 deletes every object under fullPrefix using paginated ListObjectsV2
-// and individual DELETE requests. fullPrefix is the complete prefix (it must
-// already include any cluster base prefix; target.Base is not prepended).
-// Every key in a page is checked against fullPrefix before any DELETE on that
-// page is issued. If a later page fails validation, earlier valid keys under
-// fullPrefix are already deleted, while zero out-of-prefix keys are ever deleted.
+// and batched S3 DeleteObjects (POST /?delete=) requests. fullPrefix is the
+// complete prefix (it must already include any cluster base prefix; target.Base
+// is not prepended). Every key in a page is checked against fullPrefix before
+// any delete batch on that page is constructed or sent. If a later page fails
+// validation, earlier valid keys under fullPrefix are already deleted, while
+// zero out-of-prefix keys are ever deleted.
 func PurgeS3(ctx context.Context, target *BucketTarget, creds Credentials, fullPrefix string, pageSize int) (PurgeResult, error) {
 	if target == nil || target.Bucket == "" || target.Host == "" || (target.Scheme != "http" && target.Scheme != "https") {
 		return PurgeResult{}, &PurgeError{Step: "target", Status: "is invalid"}
@@ -539,25 +627,54 @@ func PurgeS3(ctx context.Context, target *BucketTarget, creds Credentials, fullP
 		return parsed, nil
 	}
 
-	deleteKey := func(key string) error {
-		resp, err := target.doRaw(ctx, client, http.MethodDelete, key, nil, accessKey, secretKey, sessionToken, nil, nil)
+	deleteBatch := func(batch deleteObjectBatch) (int, error) {
+		// #nosec G401 -- AWS S3 DeleteObjects requires base64 MD5 in Content-MD5 for request integrity.
+		sum := md5.Sum(batch.body)
+		headers := map[string]string{
+			"Content-Type": "application/xml",
+			"Content-MD5":  base64.StdEncoding.EncodeToString(sum[:]),
+		}
+		resp, err := target.doRaw(ctx, client, http.MethodPost, "", url.Values{"delete": {""}}, accessKey, secretKey, sessionToken, headers, batch.body)
 		if err != nil {
 			if resp != nil && resp.Body != nil {
 				_ = resp.Body.Close()
 			}
 			if errors.Is(err, errRedirectRefused) {
-				return &PurgeError{Step: "delete", Status: "refused redirect"}
+				return 0, &PurgeError{Step: "delete batch", Status: "refused redirect"}
 			}
-			return &PurgeError{Step: "delete", Status: "request failed"}
+			return 0, &PurgeError{Step: "delete batch", Status: "request failed"}
 		}
 		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			return &PurgeError{Step: "delete", Status: "refused redirect"}
+			return 0, &PurgeError{Step: "delete batch", Status: "refused redirect"}
 		}
-		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
-			return purgeStatusError("delete", resp.StatusCode)
+		if resp.StatusCode != http.StatusOK {
+			return 0, purgeStatusError("delete batch", resp.StatusCode)
 		}
-		return nil
+		data, err := io.ReadAll(io.LimitReader(resp.Body, MaxListBodyBytes+1))
+		if err != nil {
+			return 0, &PurgeError{Step: "delete batch", Status: "read failed"}
+		}
+		if int64(len(data)) > MaxListBodyBytes {
+			return 0, &PurgeError{Step: "delete batch", Status: "response exceeded limit"}
+		}
+		var parsed deleteObjectsResponse
+		if err := xml.Unmarshal(data, &parsed); err != nil {
+			return 0, &PurgeError{Step: "delete batch", Status: "response XML was invalid"}
+		}
+		if len(parsed.Errors) > 0 {
+			okCount := len(batch.keys) - len(parsed.Errors)
+			if okCount < 0 {
+				okCount = 0
+			}
+			return okCount, &PurgeError{Step: "delete batch", Status: fmt.Sprintf("%d object(s) failed", len(parsed.Errors))}
+		}
+		return len(batch.keys), nil
+	}
+
+	maxBatch := pageSize
+	if maxBatch > MaxDeleteBatchSize {
+		maxBatch = MaxDeleteBatchSize
 	}
 
 	var res PurgeResult
@@ -574,7 +691,7 @@ func PurgeS3(ctx context.Context, target *BucketTarget, creds Credentials, fullP
 		}
 		res.Pages++
 
-		// Validate every key in the page before issuing any DELETE on that page.
+		// Validate every key in the page before constructing or sending any batch.
 		keys := make([]string, 0, len(page.Contents))
 		for _, item := range page.Contents {
 			if !strings.HasPrefix(item.Key, fullPrefix) {
@@ -582,11 +699,18 @@ func PurgeS3(ctx context.Context, target *BucketTarget, creds Credentials, fullP
 			}
 			keys = append(keys, item.Key)
 		}
-		for _, key := range keys {
-			if err := deleteKey(key); err != nil {
+		if len(keys) > 0 {
+			batches, err := chunkS3DeleteBatches(keys, maxBatch, MaxDeleteBodyBytes)
+			if err != nil {
 				return res, err
 			}
-			res.Deleted++
+			for _, batch := range batches {
+				deleted, err := deleteBatch(batch)
+				res.Deleted += deleted
+				if err != nil {
+					return res, err
+				}
+			}
 		}
 		if !page.IsTruncated {
 			return res, nil

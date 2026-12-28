@@ -16,7 +16,7 @@ import (
 type jsonPatchOperation struct {
 	Op    string          `json:"op"`
 	Path  string          `json:"path"`
-	Value json.RawMessage `json:"value"`
+	Value json.RawMessage `json:"value,omitempty"`
 }
 
 // claimPatch returns the JSON patch that claims a store as it was read:

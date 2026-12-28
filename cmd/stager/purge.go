@@ -23,9 +23,8 @@ func cloneDefaultTransportWithRoots(roots *x509.CertPool) *http.Transport {
 }
 
 const (
-	defaultPurgeDeadline = 4*time.Minute + 30*time.Second
-	defaultS3Region      = "us-east-1"
-	defaultGCSBaseURL    = "https://storage.googleapis.com"
+	defaultS3Region   = "us-east-1"
+	defaultGCSBaseURL = "https://storage.googleapis.com"
 )
 
 // Unexported test-only overrides so cmd/stager/main_test.go exercises GCS
@@ -47,6 +46,7 @@ var (
 		stagercontract.FlagCredsFile:       true,
 		stagercontract.FlagCAFile:          true,
 		stagercontract.FlagPageSize:        true,
+		stagercontract.FlagPurgeDeadline:   true,
 	}
 	purgeBoolFlags = map[string]bool{
 		stagercontract.FlagAllowHTTPBucket: true,
@@ -64,7 +64,7 @@ func runPurge(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(io.Discard)
 
 	var contract int
-	var bucketPrefix, workerNS, workerName, endpoint, region, credsFile, caFile onceStringFlag
+	var bucketPrefix, workerNS, workerName, endpoint, region, credsFile, caFile, purgeDeadlineStr onceStringFlag
 	var pageSize onceInt64Flag
 	var allowHTTPBucket onceBoolFlag
 
@@ -77,11 +77,12 @@ func runPurge(args []string, stdout, stderr io.Writer) int {
 	fs.Var(&credsFile, stagercontract.FlagCredsFile, "optional credentials file path")
 	fs.Var(&caFile, stagercontract.FlagCAFile, "optional PEM CA bundle file path")
 	fs.Var(&pageSize, stagercontract.FlagPageSize, "optional list page size (1..1000)")
+	fs.Var(&purgeDeadlineStr, stagercontract.FlagPurgeDeadline, "optional purge deadline duration (15s..1h)")
 	fs.Var(&allowHTTPBucket, stagercontract.FlagAllowHTTPBucket, "allow plain HTTP S3 endpoints (dev only)")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			_, _ = fmt.Fprintln(stderr, "usage: stager purge --contract=<n> --bucket-prefix=<uri/> --worker-namespace=<ns> --worker-name=<name> [--endpoint=<url>] [--region=<region>] [--creds-file=<path>] [--ca-file=<path>] [--allow-http-bucket-endpoints] [--page-size=<1..1000>]")
+			_, _ = fmt.Fprintln(stderr, "usage: stager purge --contract=<n> --bucket-prefix=<uri/> --worker-namespace=<ns> --worker-name=<name> [--endpoint=<url>] [--region=<region>] [--creds-file=<path>] [--ca-file=<path>] [--allow-http-bucket-endpoints] [--page-size=<1..1000>] [--purge-deadline=<15s..1h>]")
 			return stagercontract.ExitUsage
 		}
 		_, _ = fmt.Fprintln(stderr, "kworkerd-stager: invalid purge flags")
@@ -108,7 +109,8 @@ func runPurge(args []string, stdout, stderr io.Writer) int {
 	if (endpoint.set && endpoint.val == "") ||
 		(region.set && region.val == "") ||
 		(credsFile.set && credsFile.val == "") ||
-		(caFile.set && caFile.val == "") {
+		(caFile.set && caFile.val == "") ||
+		(purgeDeadlineStr.set && purgeDeadlineStr.val == "") {
 		_, _ = fmt.Fprintln(stderr, "kworkerd-stager: empty optional purge flag")
 		return stagercontract.ExitUsage
 	}
@@ -120,6 +122,15 @@ func runPurge(args []string, stdout, stderr io.Writer) int {
 		}
 		ps = int(pageSize.val)
 	}
+	deadline := stagercontract.DefaultPurgeDeadline
+	if purgeDeadlineStr.set {
+		d, err := time.ParseDuration(purgeDeadlineStr.val)
+		if err != nil || d < stagercontract.MinPurgeDeadline || d > stagercontract.MaxPurgeDeadline {
+			_, _ = fmt.Fprintln(stderr, "kworkerd-stager: invalid --purge-deadline")
+			return stagercontract.ExitUsage
+		}
+		deadline = d
+	}
 
 	scheme, bucket, fullPrefix, err := stagercontract.ValidatePurgePrefix(bucketPrefix.val, workerNS.val, workerName.val)
 	if err != nil {
@@ -127,7 +138,7 @@ func runPurge(args []string, stdout, stderr io.Writer) int {
 		return stagercontract.ExitUsage
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), defaultPurgeDeadline)
+	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
 
 	var res objstore.PurgeResult
@@ -210,6 +221,7 @@ func executePurgeS3(ctx context.Context, bucket, fullPrefix, endpoint, region, c
 
 func executePurgeGCS(ctx context.Context, bucket, fullPrefix, credsFile string, pageSize int) (objstore.PurgeResult, error) {
 	var tokenFn func(context.Context) (string, error)
+	var invalidateFn func()
 	if credsFile != "" {
 		sa, err := objstore.ParseServiceAccountFile(credsFile)
 		if err != nil {
@@ -219,15 +231,19 @@ func executePurgeGCS(ctx context.Context, bucket, fullPrefix, credsFile string, 
 		tokenFn = func(ctx context.Context) (string, error) {
 			return cache.Token(ctx, sa)
 		}
+		invalidateFn = func() {
+			cache.Invalidate(sa)
+		}
 	} else {
 		tokenFn = func(ctx context.Context) (string, error) {
 			return objstore.LoadGCPMetadataToken(ctx, nil, gcpMetadataURL)
 		}
 	}
 	target := &objstore.GCSTarget{
-		BaseURL: strings.TrimRight(gcsBaseURL, "/"),
-		Bucket:  bucket,
-		Token:   tokenFn,
+		BaseURL:         strings.TrimRight(gcsBaseURL, "/"),
+		Bucket:          bucket,
+		Token:           tokenFn,
+		InvalidateToken: invalidateFn,
 	}
 	res, err := objstore.PurgeGCS(ctx, target, fullPrefix, pageSize)
 	if err != nil {

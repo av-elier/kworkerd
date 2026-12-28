@@ -589,6 +589,7 @@ func TestPurgeHappyPathAndJobContract(t *testing.T) {
 		"--" + stagercontract.FlagBucketPrefix + "=" + *w.Status.BucketPrefix,
 		"--" + stagercontract.FlagWorkerNamespace + "=" + ns,
 		"--" + stagercontract.FlagWorkerName + "=" + w.Name,
+		"--" + stagercontract.FlagPurgeDeadline + "=" + stagercontract.DefaultPurgeDeadline.String(),
 		"--" + stagercontract.FlagEndpoint + "=https://s3.example.test:9000",
 		"--" + stagercontract.FlagRegion + "=eu-central-1",
 		"--" + stagercontract.FlagCAFile + "=" + controller.CABundleMountPath + "/" + controller.CAKey,
@@ -597,6 +598,21 @@ func TestPurgeHappyPathAndJobContract(t *testing.T) {
 		if !argEqual(ctr.Args, want) {
 			t.Fatalf("missing arg %q in %v", want, ctr.Args)
 		}
+	}
+	if job.Spec.ActiveDeadlineSeconds == nil || *job.Spec.ActiveDeadlineSeconds != controller.PurgeJobActiveDeadlineSeconds {
+		t.Fatalf("default ActiveDeadlineSeconds = %v, want %d", job.Spec.ActiveDeadlineSeconds, controller.PurgeJobActiveDeadlineSeconds)
+	}
+	customRT := testRuntimeOptions
+	customRT.PurgeDeadline = 2 * time.Minute
+	customJob, customErr := controller.BuildPurgeJob(w, store, *w.Status.BucketPrefix, customRT, direct.Scheme())
+	if customErr != nil {
+		t.Fatalf("BuildPurgeJob custom deadline: %v", customErr)
+	}
+	if customJob.Spec.ActiveDeadlineSeconds == nil || *customJob.Spec.ActiveDeadlineSeconds != 150 {
+		t.Fatalf("custom ActiveDeadlineSeconds = %v, want 150", customJob.Spec.ActiveDeadlineSeconds)
+	}
+	if !argEqual(customJob.Spec.Template.Spec.Containers[0].Args, "--"+stagercontract.FlagPurgeDeadline+"=2m0s") {
+		t.Fatalf("custom purge args missing --purge-deadline=2m0s: %v", customJob.Spec.Template.Spec.Containers[0].Args)
 	}
 	if argPresent(ctr.Args, "--"+stagercontract.FlagAllowHTTPBucket) {
 		t.Fatalf("unexpected allow-http arg in %v", ctr.Args)

@@ -11,14 +11,30 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/klauspost/compress/zstd"
+
 	"github.com/av-elier/kworkerd/internal/stagercontract"
 )
+
+type layerCompression int
+
+const (
+	compressNone layerCompression = iota
+	compressGzip
+	compressZstd
+)
+
+type funcCloser func() error
+
+func (f funcCloser) Close() error { return f() }
 
 const (
 	MaxArchiveEntries = 10000
 	MaxArchiveDepth   = 100
 	whiteoutPrefix    = ".wh."
 	whiteoutOpaque    = ".wh..wh..opq"
+	maxZstdMemory     = 32 << 20
+	maxZstdWindow     = 32 << 20
 )
 
 // extractState tracks monotonic resource usage across all layers of one bundle.
@@ -77,9 +93,9 @@ type layerPlan struct {
 //   - Pass 2 applies whiteouts recursively against lower-layer entries in
 //     stageRoot, then re-reads the blob and extracts only non-whiteout dirs
 //     (0755) and regular files (0644).
-func extractLayer(tmpRoot *os.Root, blobName string, isGzip bool, stageRoot *os.Root, st *extractState) error {
+func extractLayer(tmpRoot *os.Root, blobName string, comp layerCompression, stageRoot *os.Root, st *extractState) error {
 	// Pass 1: validate & collect whiteouts without touching stageRoot.
-	plan, pass1Bytes, err := scanLayerBlob(tmpRoot, blobName, isGzip, st)
+	plan, pass1Bytes, err := scanLayerBlob(tmpRoot, blobName, comp, st)
 	if err != nil {
 		return err
 	}
@@ -104,41 +120,58 @@ func extractLayer(tmpRoot *os.Root, blobName string, isGzip bool, stageRoot *os.
 	}
 
 	// Pass 2b: extract non-whiteout directories and regular files.
-	return applyLayerBlob(tmpRoot, blobName, isGzip, stageRoot, st, pass1Bytes)
+	return applyLayerBlob(tmpRoot, blobName, comp, stageRoot, st, pass1Bytes)
 }
 
-func openLayerReader(tmpRoot *os.Root, blobName string, isGzip bool, remaining int64) (*os.File, io.Closer, *countingStream, *tar.Reader, error) {
+func openLayerReader(tmpRoot *os.Root, blobName string, comp layerCompression, remaining int64) (*os.File, io.Closer, *countingStream, *tar.Reader, error) {
 	f, err := tmpRoot.Open(blobName)
 	if err != nil {
 		return nil, nil, nil, nil, failedErr("failed to open verified layer blob")
 	}
 	var src io.Reader = f
-	var gzCloser io.Closer
-	if isGzip {
+	var decompCloser io.Closer
+	switch comp {
+	case compressGzip:
 		gz, err := gzip.NewReader(f)
 		if err != nil {
 			_ = f.Close()
 			return nil, nil, nil, nil, failedErr("layer blob is not valid gzip")
 		}
 		src = gz
-		gzCloser = gz
+		decompCloser = gz
+	case compressZstd:
+		dec, err := zstd.NewReader(f,
+			zstd.WithDecoderLowmem(true),
+			zstd.WithDecoderConcurrency(1),
+			zstd.WithDecoderMaxMemory(maxZstdMemory),
+			zstd.WithDecoderMaxWindow(maxZstdWindow),
+		)
+		if err != nil {
+			_ = f.Close()
+			return nil, nil, nil, nil, failedErr("layer blob is not valid zstd")
+		}
+		src = dec
+		decompCloser = funcCloser(func() error {
+			dec.Close()
+			return nil
+		})
 	}
 	cs := &countingStream{r: src, remaining: remaining}
-	return f, gzCloser, cs, tar.NewReader(cs), nil
+	return f, decompCloser, cs, tar.NewReader(cs), nil
 }
 
-func scanLayerBlob(tmpRoot *os.Root, blobName string, isGzip bool, st *extractState) (layerPlan, int64, error) {
+func scanLayerBlob(tmpRoot *os.Root, blobName string, comp layerCompression, st *extractState) (layerPlan, int64, error) {
 	remaining := st.limit - st.totalDecompressed
 	if remaining < 0 {
 		return layerPlan{}, 0, bundleTooLargeErr()
 	}
-	f, gzCloser, cs, tr, err := openLayerReader(tmpRoot, blobName, isGzip, remaining)
+	f, decompCloser, cs, tr, err := openLayerReader(tmpRoot, blobName, comp, remaining)
 	if err != nil {
 		return layerPlan{}, 0, err
 	}
 	defer func() {
-		if gzCloser != nil {
-			_ = gzCloser.Close()
+		if decompCloser != nil {
+			_ = decompCloser.Close()
 		}
 		_ = f.Close()
 	}()
@@ -252,16 +285,16 @@ func scanLayerBlob(tmpRoot *os.Root, blobName string, isGzip bool, st *extractSt
 	return plan, cs.read, nil
 }
 
-func applyLayerBlob(tmpRoot *os.Root, blobName string, isGzip bool, stageRoot *os.Root, st *extractState, pass1Bytes int64) error {
+func applyLayerBlob(tmpRoot *os.Root, blobName string, comp layerCompression, stageRoot *os.Root, st *extractState, pass1Bytes int64) error {
 	// Pass 1 already verified totalDecompressed <= st.limit; bound replay strictly
 	// to pass1Bytes while enforcing st.totalWritten monotonically.
-	f, gzCloser, cs, tr, err := openLayerReader(tmpRoot, blobName, isGzip, pass1Bytes)
+	f, decompCloser, cs, tr, err := openLayerReader(tmpRoot, blobName, comp, pass1Bytes)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if gzCloser != nil {
-			_ = gzCloser.Close()
+		if decompCloser != nil {
+			_ = decompCloser.Close()
 		}
 		_ = f.Close()
 	}()
@@ -351,7 +384,7 @@ func validateTarEntryPath(raw string, isDir bool) (clean string, isRootNoop bool
 			return "", true, nil
 		}
 	}
-	clean, err = validateBundleRelPath(s, false)
+	clean, err = validateBundleRelPath(s, false, "")
 	if err != nil {
 		return "", false, failedErr("tar entry contains invalid path")
 	}

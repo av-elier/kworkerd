@@ -188,14 +188,15 @@ func TestManagerPodWatchAndZeroOTLPSecretReads(t *testing.T) {
 		return c.Get(t.Context(), ociKey, ociDep) == nil
 	})
 
-	// RefCache strips values from ns/otel-headers, and zero direct GETs hit
-	// cluster-key or store-creds Secrets in ns.
-	cached := &corev1.Secret{}
+	// RefCache strips annotations/managedFields from ns/otel-headers via
+	// PartialObjectMetadata, and zero direct GETs hit cluster-key Secrets in ns.
+	cached := &metav1.PartialObjectMetadata{}
+	cached.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
 	eventually(t, "ns/otel-headers in RefCache stripped", func() bool {
 		if err := ctrl.sources.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: "otel-headers"}, cached); err != nil {
 			return false
 		}
-		return len(cached.Data) == 0 && len(cached.StringData) == 0 && len(cached.Annotations) == 0 && len(cached.ManagedFields) == 0
+		return len(cached.Annotations) == 0 && len(cached.ManagedFields) == 0
 	})
 	for _, fullName := range ctrl.sourceCounter.secretGetNames() {
 		// store-creds is checked once by deleteManagedResult/classifyLive on

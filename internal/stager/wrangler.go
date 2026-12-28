@@ -1,8 +1,10 @@
 package stager
 
 import (
+	"fmt"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/av-elier/kworkerd/internal/stagercontract"
@@ -55,6 +57,60 @@ var (
 		"logpush":            {},
 	}
 
+	// knownUnsupportedWranglerKeys is a closed allowlist of public non-secret
+	// Wrangler/Cloudflare top-level keys that the stager may safely name in
+	// stderr when rejecting a config. Unknown or secret-like key names fall
+	// back to a generic fixed message so canaries and secrets never leak.
+	knownUnsupportedWranglerKeys = map[string]struct{}{
+		"rules":                     {},
+		"limits":                    {},
+		"dev":                       {},
+		"placement":                 {},
+		"build":                     {},
+		"find_additional_modules":   {},
+		"tsconfig":                  {},
+		"minify":                    {},
+		"env":                       {},
+		"define":                    {},
+		"ai":                        {},
+		"containers":                {},
+		"services":                  {},
+		"worker_loaders":            {},
+		"zone_id":                   {},
+		"secrets":                   {},
+		"hyperdrive":                {},
+		"mtls_certificates":         {},
+		"browser":                   {},
+		"vectorize":                 {},
+		"analytics_engine_datasets": {},
+		"dispatch_namespaces":       {},
+		"send_email":                {},
+		"images":                    {},
+		"pipelines":                 {},
+		"vpc_services":              {},
+		"alias":                     {},
+		"base_dir":                  {},
+		"keep_vars":                 {},
+		"jsx_factory":               {},
+		"jsx_fragment":              {},
+		"legacy_env":                {},
+		"node_compat":               {},
+		"preserve_file_names":       {},
+		"site":                      {},
+		"text_blobs":                {},
+		"wasm_modules":              {},
+		"data_blobs":                {},
+		"tail_consumers":            {},
+		"unsafe":                    {},
+		"version_metadata":          {},
+		"cloudchamber":              {},
+		"jurisdiction":              {},
+		"compatibility_flag":        {},
+		"main_module":               {},
+		"workers_dev_domain":        {},
+		"custom_domains":            {},
+	}
+
 	forbiddenEncodedPathTokens = []string{
 		"%2e", "%2f", "%5c", "%00",
 		"%252e", "%252f", "%255c", "%2500",
@@ -65,7 +121,10 @@ var (
 // keys (exit 11 for direct children of top-level vars, exit 10 otherwise),
 // enforces the top-level allowlist, validates triggers, main, assets, and vars
 // binding names, applies inline or OCI field rules, and returns canonical JSON.
-// All returned errors are *stagercontract.StagerError with fixed messages.
+// All returned errors are *stagercontract.StagerError carrying fixed messages,
+// except unsupported top-level keys in knownUnsupportedWranglerKeys (sorted
+// deterministically) and known relative-path field names ("main",
+// "assets.directory"). Unknown keys and raw values are never echoed.
 func ValidateAndNormalizeConfig(raw []byte, opts ConfigOptions) ([]byte, map[string]any, error) {
 	if !stagercontract.ValidWorkerName(opts.WorkerName) {
 		return nil, nil, &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "invalid worker name"}
@@ -81,10 +140,24 @@ func ValidateAndNormalizeConfig(raw []byte, opts ConfigOptions) ([]byte, map[str
 	if _, err := checkNoDuplicateKeys(stripped); err != nil {
 		return nil, nil, err
 	}
+	var knownBad []string
+	hasUnknownBad := false
 	for k := range cfg {
-		if _, ok := allowedTopLevelKeys[k]; !ok {
-			return nil, nil, invalidWranglerErr("wrangler.json contains unsupported top-level key")
+		if _, ok := allowedTopLevelKeys[k]; ok {
+			continue
 		}
+		if _, known := knownUnsupportedWranglerKeys[k]; known {
+			knownBad = append(knownBad, k)
+		} else {
+			hasUnknownBad = true
+		}
+	}
+	if len(knownBad) > 0 {
+		sort.Strings(knownBad)
+		return nil, nil, invalidWranglerErr(fmt.Sprintf("wrangler.json contains unsupported top-level key %q", knownBad[0]))
+	}
+	if hasUnknownBad {
+		return nil, nil, invalidWranglerErr("wrangler.json contains unsupported top-level key")
 	}
 	if err := validateTriggers(cfg); err != nil {
 		return nil, nil, err
@@ -106,7 +179,7 @@ func ValidateAndNormalizeConfig(raw []byte, opts ConfigOptions) ([]byte, map[str
 		if rawDate, present := cfg["compatibility_date"]; !present {
 			cfg["compatibility_date"] = stagercontract.DefaultCompatibilityDate
 		} else if dateStr, ok := rawDate.(string); !ok || !validCompatibilityDate(dateStr) {
-			return nil, nil, invalidWranglerErr("wrangler.json compatibility_date is invalid or out of supported range")
+			return nil, nil, invalidWranglerErr("wrangler.json compatibility_date is invalid or earlier than supported minimum")
 		}
 	} else {
 		nb, ok := cfg["no_bundle"].(bool)
@@ -118,7 +191,7 @@ func ValidateAndNormalizeConfig(raw []byte, opts ConfigOptions) ([]byte, map[str
 			return nil, nil, invalidWranglerErr("wrangler.json compatibility_date is required")
 		}
 		if dateStr, ok := rawDate.(string); !ok || !validCompatibilityDate(dateStr) {
-			return nil, nil, invalidWranglerErr("wrangler.json compatibility_date is invalid or out of supported range")
+			return nil, nil, invalidWranglerErr("wrangler.json compatibility_date is invalid or earlier than supported minimum")
 		}
 	}
 
@@ -172,7 +245,7 @@ func validateMainField(cfg map[string]any, required bool) error {
 	if !ok {
 		return invalidWranglerErr("wrangler.json main must be a string")
 	}
-	if _, err := validateBundleRelPath(s, true); err != nil {
+	if _, err := validateBundleRelPath(s, true, "main"); err != nil {
 		return err
 	}
 	return nil
@@ -198,7 +271,7 @@ func validateAssetsField(cfg map[string]any, inline bool) error {
 	if !ok {
 		return invalidWranglerErr("wrangler.json assets.directory must be a string")
 	}
-	if _, err := validateBundleRelPath(dirStr, true); err != nil {
+	if _, err := validateBundleRelPath(dirStr, true, "assets.directory"); err != nil {
 		return err
 	}
 	return nil
@@ -229,17 +302,23 @@ func validateVarsField(cfg map[string]any) error {
 // assets.directory), at most one leading "./" is stripped before all other
 // checks; bare ".", "./", and "./." are always rejected so wrangler.json can
 // never be exposed as a static asset. No percent-decoding is performed.
-func validateBundleRelPath(raw string, allowDotPrefix bool) (string, error) {
+// When fieldName is non-empty, it is included in the fixed error message
+// without ever echoing raw.
+func validateBundleRelPath(raw string, allowDotPrefix bool, fieldName string) (string, error) {
+	msg := "wrangler.json contains invalid relative path"
+	if fieldName != "" {
+		msg = fmt.Sprintf("wrangler.json contains invalid relative path in %s", fieldName)
+	}
 	s := raw
 	if allowDotPrefix {
 		s = strings.TrimPrefix(s, "./")
 	}
 	if s == "" {
-		return "", invalidWranglerErr("wrangler.json contains invalid relative path")
+		return "", invalidWranglerErr(msg)
 	}
 	for i := 0; i < len(s); i++ {
 		if s[i] < 0x20 || s[i] == 0x7f {
-			return "", invalidWranglerErr("wrangler.json contains invalid relative path")
+			return "", invalidWranglerErr(msg)
 		}
 	}
 	if strings.ContainsRune(s, '\\') ||
@@ -247,17 +326,17 @@ func validateBundleRelPath(raw string, allowDotPrefix bool) (string, error) {
 		strings.HasSuffix(s, "/") ||
 		strings.Contains(s, "//") ||
 		drivePrefixPattern.MatchString(s) {
-		return "", invalidWranglerErr("wrangler.json contains invalid relative path")
+		return "", invalidWranglerErr(msg)
 	}
 	lower := strings.ToLower(s)
 	for _, tok := range forbiddenEncodedPathTokens {
 		if strings.Contains(lower, tok) {
-			return "", invalidWranglerErr("wrangler.json contains invalid relative path")
+			return "", invalidWranglerErr(msg)
 		}
 	}
 	for _, seg := range strings.Split(s, "/") {
 		if seg == "" || seg == "." || seg == ".." {
-			return "", invalidWranglerErr("wrangler.json contains invalid relative path")
+			return "", invalidWranglerErr(msg)
 		}
 	}
 	return s, nil
@@ -284,7 +363,7 @@ func ValidateAssetsDir(root *os.Root, cfg map[string]any) error {
 	if !ok {
 		return invalidWranglerErr("wrangler.json assets.directory must be a string")
 	}
-	cleanDir, err := validateBundleRelPath(dirStr, true)
+	cleanDir, err := validateBundleRelPath(dirStr, true, "assets.directory")
 	if err != nil {
 		return err
 	}

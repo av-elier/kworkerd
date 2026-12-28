@@ -2,7 +2,9 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -262,25 +264,27 @@ func (r *WorkerReconciler) reconcileDeletion(ctx context.Context, worker *v1alph
 		}
 	}
 
-	// Read-only Step E validation before writing any projection: check both
-	// projection names for foreign objects, imagePullSecrets, and WI ServiceAccount.
+	// Read-only Step E metadata preflight before writing any projection: use
+	// PartialObjectMetadata so Secret values are never decoded, and keep the
+	// snapshots to pass directly into applySecretProjection/applyConfigMapProjection.
+	var secSnap, caSnap projectionSnapshot
 	if store.Spec.CredentialsSecretRef != nil {
-		probe := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: worker.GetNamespace(), Name: StoreCredsName(worker)}}
-		state, liveObj, _, err := classifyLive(ctx, r.direct, scheme, worker, probe)
+		var err error
+		secSnap, err = classifyMeta(ctx, r.direct, worker, "Secret", worker.GetNamespace(), StoreCredsName(worker))
 		if err != nil {
 			return reconcile.Result{}, err
 		}
-		if state != Missing && (state != Managed || !metav1.IsControlledBy(liveObj, worker)) {
+		if secSnap.state != Missing && (secSnap.state != Managed || !secSnap.controlled) {
 			return r.purgeFailed(ctx, worker, "foreign Secret occupies store credentials projection name; remove it or set kworkerd.io/skip-purge-on-delete=true", r.projectionDelay())
 		}
 	}
 	if useCA {
-		probe := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: worker.GetNamespace(), Name: StoreCAName(worker)}}
-		state, liveObj, _, err := classifyLive(ctx, r.direct, scheme, worker, probe)
+		var err error
+		caSnap, err = classifyMeta(ctx, r.direct, worker, "ConfigMap", worker.GetNamespace(), StoreCAName(worker))
 		if err != nil {
 			return reconcile.Result{}, err
 		}
-		if state != Missing && (state != Managed || !metav1.IsControlledBy(liveObj, worker)) {
+		if caSnap.state != Missing && (caSnap.state != Managed || !caSnap.controlled) {
 			return r.purgeFailed(ctx, worker, "foreign ConfigMap occupies store CA projection name; remove it or set kworkerd.io/skip-purge-on-delete=true", r.projectionDelay())
 		}
 	}
@@ -324,7 +328,7 @@ func (r *WorkerReconciler) reconcileDeletion(ctx context.Context, worker *v1alph
 	}
 
 	if store.Spec.CredentialsSecretRef != nil {
-		if cond, err := r.applySecretProjection(ctx, worker, store, credentials, secretVer, bundleVer); err != nil {
+		if cond, err := r.applySecretProjection(ctx, worker, store, secSnap, credentials, secretVer, bundleVer); err != nil {
 			if isTerminatingNamespaceErr(err) {
 				return r.purgeFailed(ctx, worker, "namespace is terminating; set kworkerd.io/skip-purge-on-delete=true to release", r.projectionDelay())
 			}
@@ -334,7 +338,7 @@ func (r *WorkerReconciler) reconcileDeletion(ctx context.Context, worker *v1alph
 		}
 	}
 	if useCA {
-		if cond, err := r.applyConfigMapProjection(ctx, worker, store, caPEM, secretVer, bundleVer); err != nil {
+		if cond, err := r.applyConfigMapProjection(ctx, worker, store, caSnap, caPEM, secretVer, bundleVer); err != nil {
 			if isTerminatingNamespaceErr(err) {
 				return r.purgeFailed(ctx, worker, "namespace is terminating; set kworkerd.io/skip-purge-on-delete=true to release", r.projectionDelay())
 			}
@@ -455,6 +459,73 @@ func jobTerminalState(job *batchv1.Job) (complete, failed bool) {
 	return complete, failed
 }
 
+// patchDeploymentReplicasZero atomically sets /spec/replicas=0 and
+// /spec/paused=false on liveDep using RFC 6902 JSONPatch preconditions on
+// /metadata/uid and /metadata/resourceVersion ("add" works whether either
+// optional field is absent, false, or true). On any non-NotFound/non-Conflict
+// patch error it re-reads metadata directly (matching ClaimInUse) instead of
+// matching JSONPatch error text.
+func patchDeploymentReplicasZero(ctx context.Context, direct ctrlclient.Client, liveDep *appsv1.Deployment) error {
+	uidBytes, err := json.Marshal(liveDep.GetUID())
+	if err != nil {
+		return fmt.Errorf("encoding UID for Deployment %s/%s: %w", liveDep.Namespace, liveDep.Name, err)
+	}
+	rvBytes, err := json.Marshal(liveDep.GetResourceVersion())
+	if err != nil {
+		return fmt.Errorf("encoding resourceVersion for Deployment %s/%s: %w", liveDep.Namespace, liveDep.Name, err)
+	}
+	ops := []jsonPatchOperation{
+		{Op: "test", Path: "/metadata/uid", Value: uidBytes},
+		{Op: "test", Path: "/metadata/resourceVersion", Value: rvBytes},
+		{Op: "add", Path: "/spec/replicas", Value: json.RawMessage(`0`)},
+		{Op: "add", Path: "/spec/paused", Value: json.RawMessage(`false`)},
+	}
+	body, err := json.Marshal(ops)
+	if err != nil {
+		return fmt.Errorf("encoding scale-to-zero patch for Deployment %s/%s: %w", liveDep.Namespace, liveDep.Name, err)
+	}
+	patched := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: liveDep.Namespace, Name: liveDep.Name}}
+	patchErr := direct.Patch(ctx, patched, ctrlclient.RawPatch(apitypes.JSONPatchType, body))
+	if patchErr == nil {
+		return nil
+	}
+	if apierrors.IsNotFound(patchErr) || apierrors.IsConflict(patchErr) {
+		return fmt.Errorf("%w: Deployment %s/%s: %v", ErrConflict, liveDep.Namespace, liveDep.Name, patchErr)
+	}
+	meta := &metav1.PartialObjectMetadata{}
+	meta.SetGroupVersionKind(appsv1.SchemeGroupVersion.WithKind("Deployment"))
+	if readErr := direct.Get(ctx, apitypes.NamespacedName{Namespace: liveDep.Namespace, Name: liveDep.Name}, meta); apierrors.IsNotFound(readErr) || (readErr == nil && (meta.GetUID() != liveDep.GetUID() || meta.GetResourceVersion() != liveDep.GetResourceVersion())) {
+		return fmt.Errorf("%w: Deployment %s/%s changed during scale-to-zero: %v", ErrConflict, liveDep.Namespace, liveDep.Name, patchErr)
+	}
+	return fmt.Errorf("scaling Deployment %s/%s to 0: %w", liveDep.Namespace, liveDep.Name, patchErr)
+}
+
+// scaleDownIfSuspended scales a managed, Worker-controlled Deployment to
+// replicas=0 and paused=false when effectiveReplicas(worker) == 0, so
+// Suspended Workers still stop on Degraded store/key/input exits. Missing,
+// foreign, and labeled-but-unowned Deployments are left untouched.
+func (r *WorkerReconciler) scaleDownIfSuspended(ctx context.Context, worker *v1alpha1.Worker) error {
+	if effectiveReplicas(worker) != 0 {
+		return nil
+	}
+	depProbe := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: worker.GetNamespace(), Name: worker.GetName()}}
+	state, liveObj, _, err := classifyLive(ctx, r.direct, r.client.Scheme(), worker, depProbe)
+	if err != nil {
+		return err
+	}
+	if state == Missing {
+		return nil
+	}
+	liveDep := liveObj.(*appsv1.Deployment)
+	if state != Managed || !metav1.IsControlledBy(liveDep, worker) {
+		return nil
+	}
+	if liveDep.Spec.Replicas == nil || *liveDep.Spec.Replicas != 0 || liveDep.Spec.Paused {
+		return patchDeploymentReplicasZero(ctx, r.direct, liveDep)
+	}
+	return nil
+}
+
 func (r *WorkerReconciler) scaleDeploymentToZero(ctx context.Context, worker *v1alpha1.Worker) (waiting bool, blockedMsg string, err error) {
 	depProbe := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: worker.GetNamespace(), Name: worker.GetName()}}
 	state, liveObj, _, err := classifyLive(ctx, r.direct, r.client.Scheme(), worker, depProbe)
@@ -469,18 +540,8 @@ func (r *WorkerReconciler) scaleDeploymentToZero(ctx context.Context, worker *v1
 		return false, "cannot scale foreign or unowned Deployment for purge; remove it or set kworkerd.io/skip-purge-on-delete=true", nil
 	}
 	if liveDep.Spec.Replicas == nil || *liveDep.Spec.Replicas != 0 || liveDep.Spec.Paused {
-		next := liveDep.DeepCopy()
-		next.Spec.Replicas = ptr.To[int32](0)
-		next.Spec.Paused = false
-		patch := ctrlclient.MergeFromWithOptions(liveDep, ctrlclient.MergeFromWithOptimisticLock{})
-		if err := r.direct.Patch(ctx, next, patch, ctrlclient.FieldOwner(FieldManager)); err != nil {
-			if apierrors.IsNotFound(err) {
-				return false, "", ErrConflict
-			}
-			if apierrors.IsConflict(err) {
-				return false, "", ErrConflict
-			}
-			return false, "", fmt.Errorf("scaling Deployment %s/%s to 0 for purge: %w", liveDep.Namespace, liveDep.Name, err)
+		if err := patchDeploymentReplicasZero(ctx, r.direct, liveDep); err != nil {
+			return false, "", err
 		}
 		return true, "", nil
 	}
@@ -530,6 +591,7 @@ func (r *WorkerReconciler) hasManagedChildrenOrPods(ctx context.Context, worker 
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: SourceConfigMapName(worker)}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: EnvOverlayConfigMapName(worker)}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: StoreCAName(worker)}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: RegistryCAName(worker)}},
 		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: PurgeJobName(worker)}},
 	}
 	for _, probe := range checks {
@@ -575,6 +637,11 @@ func (r *WorkerReconciler) hasManagedChildrenOrPods(ctx context.Context, worker 
 // for log inspection and manual retry; succeeded Jobs are GC'd via the Worker
 // controller OwnerReference once PurgeFinalizer is removed.
 func BuildPurgeJob(worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, bucketPrefix string, opts RuntimeOptions, scheme *runtime.Scheme) (*batchv1.Job, error) {
+	deadline := opts.PurgeDeadline
+	if deadline <= 0 {
+		deadline = stagercontract.DefaultPurgeDeadline
+	}
+	activeDeadline := int64(math.Ceil(deadline.Seconds())) + 30
 	provider := providerOf(store)
 	args := []string{
 		stagercontract.PurgeSubcommand,
@@ -582,6 +649,7 @@ func BuildPurgeJob(worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, bucket
 		"--" + stagercontract.FlagBucketPrefix + "=" + bucketPrefix,
 		"--" + stagercontract.FlagWorkerNamespace + "=" + worker.GetNamespace(),
 		"--" + stagercontract.FlagWorkerName + "=" + worker.GetName(),
+		"--" + stagercontract.FlagPurgeDeadline + "=" + deadline.String(),
 	}
 	var volumes []corev1.Volume
 	var mounts []corev1.VolumeMount
@@ -701,7 +769,7 @@ func BuildPurgeJob(worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, bucket
 		},
 		Spec: batchv1.JobSpec{
 			BackoffLimit:          ptr.To(PurgeJobBackoffLimit),
-			ActiveDeadlineSeconds: ptr.To(PurgeJobActiveDeadlineSeconds),
+			ActiveDeadlineSeconds: ptr.To(activeDeadline),
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: purgeJobLabels(worker),

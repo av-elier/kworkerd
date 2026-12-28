@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,17 +166,18 @@ func TestManagerProjectsTheCredentials(t *testing.T) {
 		}
 	}
 
-	// The cluster-wide RefCache holds objects stripped of Data, StringData,
-	// Annotations, and ManagedFields, while retaining UID and ResourceVersion.
-	cached := &corev1.Secret{}
+	// The cluster-wide PartialObjectMetadata RefCache holds metadata only
+	// (no annotations, no ManagedFields) while retaining UID and ResourceVersion.
+	cached := &metav1.PartialObjectMetadata{}
+	cached.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
 	if err := controllersInst.sources.Get(t.Context(), types.NamespacedName{Namespace: credentialsNamespace, Name: "projected-a"}, cached); err != nil {
 		t.Fatalf("the source is not in the RefCache: %v", err)
 	}
-	if len(cached.Data) != 0 || len(cached.StringData) != 0 || len(cached.Annotations) != 0 || len(cached.ManagedFields) != 0 || cached.ResourceVersion == "" || cached.UID == "" {
-		t.Fatalf("the cached source is %+v, want no value/annotations/managedFields and its UID/version", cached)
+	if len(cached.Annotations) != 0 || len(cached.ManagedFields) != 0 || cached.ResourceVersion == "" || cached.UID == "" {
+		t.Fatalf("the cached source is %+v, want no annotations/managedFields and its UID/version", cached)
 	}
 	// A Secret of another namespace reaches no projection, and if present in
-	// RefCache it is stripped of values, annotations, and ManagedFields.
+	// RefCache it is stripped of annotations and ManagedFields.
 	before := file("wa")
 	if err := c.Create(t.Context(), &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -188,31 +190,43 @@ func TestManagerProjectsTheCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "ns/projected-a to enter RefCache stripped", func() bool {
-		other := &corev1.Secret{}
+		other := &metav1.PartialObjectMetadata{}
+		other.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
 		if err := controllersInst.sources.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: "projected-a"}, other); err != nil {
 			return false
 		}
-		return len(other.Data) == 0 && len(other.StringData) == 0 && len(other.Annotations) == 0 && len(other.ManagedFields) == 0 && other.ResourceVersion != ""
+		return len(other.Annotations) == 0 && len(other.ManagedFields) == 0 && other.ResourceVersion != ""
 	})
 	time.Sleep(500 * time.Millisecond)
 	if got := file("wa"); got != before {
 		t.Fatalf("a Secret of another namespace changed the projection: %q", got)
 	}
-	// RefCache watches Secrets cluster-wide (empty namespace).
+	// RefCache watches Secrets cluster-wide using PartialObjectMetadata.
 	watches, lists, _, _ := controllersInst.sourceCounter.secretRequests()
 	if watches == 0 {
 		t.Fatalf("RefCache sent %d watches and %d lists of Secrets; it informs itself with a watch", watches, lists)
 	}
-	// Zero direct GETs of cluster-key or store-creds Secrets in this test's namespace.
-	for _, fullName := range controllersInst.sourceCounter.secretGetNames() {
-		if fullName == ns+"/wa-cluster-key" || fullName == ns+"/wb-cluster-key" ||
-			fullName == ns+"/wa-store-creds" || fullName == ns+"/wb-store-creds" {
-			t.Fatalf("unexpected direct GET of operator-managed Secret %q", fullName)
+	_, _, accepts := controllersInst.sourceCounter.refWatchCounts()
+	for _, acc := range accepts {
+		if !strings.Contains(acc, "as=PartialObjectMetadata") {
+			t.Fatalf("RefCache list/watch missing as=PartialObjectMetadata Accept header: %q", acc)
+		}
+	}
+	// Zero direct GETs of cluster-key Secrets; every direct GET to a
+	// projection Secret must use PartialObjectMetadata so .data is never decoded.
+	for _, rec := range controllersInst.sourceCounter.secretGetRecords() {
+		if rec.name == ns+"/wa-cluster-key" || rec.name == ns+"/wb-cluster-key" {
+			t.Fatalf("unexpected direct GET of operator-managed Secret %q", rec.name)
+		}
+		if rec.name == ns+"/wa-store-creds" || rec.name == ns+"/wb-store-creds" {
+			if !strings.Contains(rec.accept, "as=PartialObjectMetadata") {
+				t.Fatalf("projection Secret GET %q missing as=PartialObjectMetadata Accept header: %q", rec.name, rec.accept)
+			}
 		}
 	}
 
-	// A projection deleted in the namespace of the Worker is written
-	// again by the requeue, with no event on anything.
+	// A projection deleted in the namespace of the Worker is restored
+	// promptly by the owned-Secret RefCache watch without waiting 60s.
 	if err := c.Delete(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "wa-store-creds"}}); err != nil {
 		t.Fatal(err)
 	}

@@ -13,8 +13,7 @@ jobs:
     permissions:
       contents: write
       packages: write
-    # Replace @main with the published v0.1.0 release commit SHA once available.
-    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@main
+    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@73f193ffd9fe779693cdd3bf73b76f3ce9e0b52c # v0.1.0
     with:
       image: ghcr.io/acme/agents-app
       # For reproducible builds in a real repo, commit package.json and

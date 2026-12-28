@@ -34,9 +34,21 @@ func NewRateLimiter() workqueue.TypedRateLimiter[reconcile.Request] {
 }
 
 // ControllerOptions returns the options every controller of kworkerd is
-// built with.
+// built with (concurrency 1).
 func ControllerOptions() ctrl.TypedOptions[reconcile.Request] {
-	return ctrl.TypedOptions[reconcile.Request]{RateLimiter: NewRateLimiter()}
+	return ControllerOptionsWithConcurrency(1)
+}
+
+// ControllerOptionsWithConcurrency returns controller options with the shared
+// rate limiter and MaxConcurrentReconciles set to n (values <= 0 default to 1).
+func ControllerOptionsWithConcurrency(n int) ctrl.TypedOptions[reconcile.Request] {
+	if n <= 0 {
+		n = 1
+	}
+	return ctrl.TypedOptions[reconcile.Request]{
+		RateLimiter:             NewRateLimiter(),
+		MaxConcurrentReconciles: n,
+	}
 }
 
 // Outcome turns the error of a reconcile into what the controller returns:

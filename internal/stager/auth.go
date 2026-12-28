@@ -26,6 +26,9 @@ const (
 
 	dockerHubRegistryOrigin = "https://registry-1.docker.io:443"
 	dockerHubAuthOrigin     = "https://auth.docker.io:443"
+	gitlabRegistryOrigin    = "https://registry.gitlab.com:443"
+	gitlabAuthOrigin        = "https://gitlab.com:443"
+	gitlabAuthPath          = "/jwt/auth"
 )
 
 type dockerConfigDoc struct {
@@ -43,8 +46,12 @@ type dockerAuthEntry struct {
 // loadPullSecrets reads mounted Kubernetes dockerconfigjson Secret directories
 // (<dir>/0000/config.json, ...), pinning kubelet's optional ..data symlink per
 // Secret via openPinnedSubRoot and rejecting direct symlink config.json files.
+// Static auth entries are aggregated across all mounted Secrets; helper-only
+// configs (credsStore / credHelpers) are tolerated for unrelated registries
+// and fail with ExitFailed (1) only when no Secret supplies static auth for
+// targetLookupKey while a helper applies to targetLookupKey.
 // Every error is a fixed *stagercontract.StagerError with ExitFailed (1).
-func loadPullSecrets(dir string) (map[string]auth.Credential, error) {
+func loadPullSecrets(dir, targetLookupKey string) (map[string]auth.Credential, error) {
 	creds := map[string]auth.Credential{}
 	if dir == "" {
 		return creds, nil
@@ -71,6 +78,7 @@ func loadPullSecrets(dir string) (map[string]auth.Credential, error) {
 
 	var totalBytes int64
 	totalEntries := 0
+	anyTargetNeedsHelper := false
 	for _, entry := range entries {
 		subRoot, err := openPinnedSubRoot(baseRoot, entry.Name(), "pull secret directory")
 		if err != nil {
@@ -87,9 +95,12 @@ func loadPullSecrets(dir string) (map[string]auth.Credential, error) {
 		}
 		totalBytes = nextBytes
 
-		parsed, count, err := parseDockerConfig(data)
+		parsed, count, needsHelper, err := parseDockerConfig(data, targetLookupKey)
 		if err != nil {
 			return nil, err
+		}
+		if needsHelper {
+			anyTargetNeedsHelper = true
 		}
 		totalEntries += count
 		if totalEntries > MaxAuthEntries {
@@ -99,6 +110,11 @@ func loadPullSecrets(dir string) (map[string]auth.Credential, error) {
 			if _, exists := creds[host]; !exists {
 				creds[host] = cred
 			}
+		}
+	}
+	if targetLookupKey != "" && anyTargetNeedsHelper {
+		if _, hasStatic := creds[targetLookupKey]; !hasStatic {
+			return nil, failedErr("pull secret credential helpers are not supported")
 		}
 	}
 	return creds, nil
@@ -142,35 +158,57 @@ func checkStrictJSON(raw []byte, label string) error {
 	return nil
 }
 
-func parseDockerConfig(raw []byte) (map[string]auth.Credential, int, error) {
+func parseDockerConfig(raw []byte, targetLookupKey string) (map[string]auth.Credential, int, bool, error) {
 	if err := checkStrictJSON(raw, "pull secret config.json"); err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	var doc dockerConfigDoc
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, 0, failedErr("pull secret config.json is invalid")
-	}
-	if doc.CredsStore != "" || len(doc.CredHelpers) > 0 {
-		return nil, 0, failedErr("pull secret credential helpers are not supported")
+		return nil, 0, false, failedErr("pull secret config.json is invalid")
 	}
 	if len(doc.Auths) > MaxAuthEntries {
-		return nil, 0, failedErr("pull secrets contain too many auth entries")
+		return nil, 0, false, failedErr("pull secrets contain too many auth entries")
 	}
+	credHelpersNorm := make(map[string]string, len(doc.CredHelpers))
+	for rawHost, helper := range doc.CredHelpers {
+		if helper == "" {
+			continue
+		}
+		if normHost, err := normalizeRegistryAuthority(rawHost); err == nil {
+			credHelpersNorm[normHost] = helper
+		}
+	}
+	targetNeedsHelper := false
+	hasCredsStore := doc.CredsStore != ""
 	out := make(map[string]auth.Credential, len(doc.Auths))
 	for rawHost, entry := range doc.Auths {
 		normHost, err := normalizeRegistryAuthority(rawHost)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, false, err
+		}
+		isEmpty := entry.Auth == "" && entry.Username == "" && entry.Password == ""
+		if isEmpty && (hasCredsStore || credHelpersNorm[normHost] != "") {
+			// Docker Desktop writes empty {} entries under auths when backed by
+			// credsStore/credHelpers. Skip unrelated entries without executing helpers.
+			if targetLookupKey != "" && normHost == targetLookupKey {
+				targetNeedsHelper = true
+			}
+			continue
 		}
 		cred, err := decodeAuthEntry(entry)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, false, err
 		}
 		if _, exists := out[normHost]; !exists {
 			out[normHost] = cred
 		}
 	}
-	return out, len(doc.Auths), nil
+	if targetLookupKey != "" {
+		if _, hasStatic := out[targetLookupKey]; !hasStatic && (hasCredsStore || credHelpersNorm[targetLookupKey] != "") {
+			targetNeedsHelper = true
+		}
+	}
+	return out, len(doc.Auths), targetNeedsHelper, nil
 }
 
 // normalizeRegistryAuthority parses a dockerconfigjson auths key strictly via
@@ -249,23 +287,41 @@ func decodeAuthEntry(entry dockerAuthEntry) (auth.Credential, error) {
 }
 
 func canonicalOrigin(u *url.URL) string {
-	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Hostname())
-	port := u.Port()
-	if port == "" {
-		switch scheme {
-		case "https":
-			port = "443"
-		case "http":
-			port = "80"
-		}
-	}
-	return scheme + "://" + net.JoinHostPort(host, port)
+	return stagercontract.CanonicalOrigin(u)
 }
 
-func allowedBearerRealm(registryOrigin, realmRaw string, allowHTTP bool) bool {
+func matchesBuiltinRealm(registryOrigin string, realmURL *url.URL, allowHTTP bool) bool {
+	if allowHTTP {
+		return false
+	}
+	origin := canonicalOrigin(realmURL)
+	if registryOrigin == dockerHubRegistryOrigin && origin == dockerHubAuthOrigin {
+		return true
+	}
+	if registryOrigin == gitlabRegistryOrigin && origin == gitlabAuthOrigin && realmURL.EscapedPath() == gitlabAuthPath {
+		return true
+	}
+	return false
+}
+
+func matchesAllowedRealm(registryOrigin string, realmURL *url.URL, allowHTTP bool, extra []stagercontract.BearerRealmRule) bool {
+	if canonicalOrigin(realmURL) == registryOrigin {
+		return true
+	}
+	if matchesBuiltinRealm(registryOrigin, realmURL, allowHTTP) {
+		return true
+	}
+	for _, rule := range extra {
+		if rule.Matches(realmURL) {
+			return true
+		}
+	}
+	return false
+}
+
+func allowedBearerRealm(registryOrigin, realmRaw string, allowHTTP bool, extra []stagercontract.BearerRealmRule) bool {
 	realmURL, err := url.Parse(realmRaw)
-	if err != nil || realmURL.Host == "" || realmURL.User != nil || realmURL.Fragment != "" {
+	if err != nil || realmURL.Host == "" || realmURL.User != nil || realmURL.RawQuery != "" || realmURL.ForceQuery || realmURL.Fragment != "" {
 		return false
 	}
 	scheme := strings.ToLower(realmURL.Scheme)
@@ -275,27 +331,21 @@ func allowedBearerRealm(registryOrigin, realmRaw string, allowHTTP bool) bool {
 	if !allowHTTP && scheme != "https" {
 		return false
 	}
-	realmOrigin := canonicalOrigin(realmURL)
-	if realmOrigin == registryOrigin {
-		return true
-	}
-	// Single explicit cross-origin Bearer exception: Docker Hub serves
-	// challenges pointing at auth.docker.io over HTTPS.
-	if !allowHTTP && registryOrigin == dockerHubRegistryOrigin && realmOrigin == dockerHubAuthOrigin {
-		return true
-	}
-	return false
+	return matchesAllowedRealm(registryOrigin, realmURL, allowHTTP, extra)
 }
 
 // originGuardTransport wraps the base RoundTripper to enforce:
 //   - HTTPS-only when !allowHTTP, and plain-HTTP-only when allowHTTP;
-//   - refusal/stripping of ALL Authorization headers outside allowed origins;
+//   - refusal/stripping of ALL Authorization headers outside allowed origins
+//     (and paths for path-pinned built-in or --allowed-bearer-realms rules);
 //   - fail-closed WWW-Authenticate parsing (rejects multi-header, comma-combined
-//     challenges, duplicate realm params, and untrusted cross-origin Bearer realms).
+//     challenges, duplicate realm params, query/fragment on realm URLs, and
+//     untrusted cross-origin Bearer realms).
 type originGuardTransport struct {
 	base           http.RoundTripper
 	registryOrigin string
 	allowHTTP      bool
+	extraRealms    []stagercontract.BearerRealmRule
 }
 
 func (t *originGuardTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -306,10 +356,8 @@ func (t *originGuardTransport) RoundTrip(req *http.Request) (*http.Response, err
 	if !t.allowHTTP && scheme != "https" {
 		return nil, failedErr("registry requests must use HTTPS")
 	}
-	origin := canonicalOrigin(req.URL)
-	allowedOrigin := origin == t.registryOrigin ||
-		(!t.allowHTTP && t.registryOrigin == dockerHubRegistryOrigin && origin == dockerHubAuthOrigin)
-	if !allowedOrigin && req.Header.Get("Authorization") != "" {
+	allowed := matchesAllowedRealm(t.registryOrigin, req.URL, t.allowHTTP, t.extraRealms)
+	if !allowed && req.Header.Get("Authorization") != "" {
 		return nil, failedErr("refusing to send Authorization header to untrusted origin")
 	}
 	resp, err := t.base.RoundTrip(req)
@@ -317,7 +365,7 @@ func (t *originGuardTransport) RoundTrip(req *http.Request) (*http.Response, err
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
-		if err := validateWWWAuthenticate(resp.Header.Values("WWW-Authenticate"), t.registryOrigin, t.allowHTTP); err != nil {
+		if err := validateWWWAuthenticate(resp.Header.Values("WWW-Authenticate"), t.registryOrigin, t.allowHTTP, t.extraRealms); err != nil {
 			_ = resp.Body.Close()
 			return nil, err
 		}
@@ -327,7 +375,11 @@ func (t *originGuardTransport) RoundTrip(req *http.Request) (*http.Response, err
 
 // validateWWWAuthenticate rejects ambiguous multiple headers, comma-combined
 // multi-challenges, duplicate realm parameters, and untrusted Bearer realms.
-func validateWWWAuthenticate(headers []string, registryOrigin string, allowHTTP bool) error {
+func validateWWWAuthenticate(headers []string, registryOrigin string, allowHTTP bool, extra ...[]stagercontract.BearerRealmRule) error {
+	var rules []stagercontract.BearerRealmRule
+	for _, s := range extra {
+		rules = append(rules, s...)
+	}
 	if len(headers) == 0 {
 		return nil
 	}
@@ -360,7 +412,7 @@ func validateWWWAuthenticate(headers []string, registryOrigin string, allowHTTP 
 		if !ok || realm == "" {
 			return failedErr("bearer challenge missing realm")
 		}
-		if !allowedBearerRealm(registryOrigin, realm, allowHTTP) {
+		if !allowedBearerRealm(registryOrigin, realm, allowHTTP, rules) {
 			return failedErr("refusing untrusted bearer authentication realm")
 		}
 	}

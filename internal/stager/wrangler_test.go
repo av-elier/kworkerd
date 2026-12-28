@@ -50,17 +50,38 @@ func TestAllowedAndRejectedTopLevelKeys(t *testing.T) {
 		t.Fatalf("OCI allowed keys rejected: %v", err)
 	}
 
-	for _, badKey := range []string{"env", "define", "rules", "ai", "containers", "services", "worker_loaders", "zone_id", "secrets", "VARS", "Assets", canary} {
+	for _, badKey := range []string{"env", "define", "rules", "ai", "containers", "services", "worker_loaders", "zone_id", "secrets", "VARS", "Assets", "AWS_SECRET_ACCESS_KEY", canary} {
 		t.Run("reject "+badKey, func(t *testing.T) {
 			raw := `{"` + badKey + `": 1}`
 			_, _, err := ValidateAndNormalizeConfig([]byte(raw), ConfigOptions{WorkerName: "wk", Inline: true})
 			if got := stagercontract.ExitCodeOf(err); got != stagercontract.ExitWranglerJsonInvalid {
 				t.Fatalf("key %q exit=%d err=%v, want 10", badKey, got, err)
 			}
-			if strings.Contains(err.Error(), canary) {
-				t.Fatalf("canary leaked: %v", err)
+			if strings.Contains(err.Error(), canary) || strings.Contains(err.Error(), "AWS_SECRET_ACCESS_KEY") {
+				t.Fatalf("unknown/secret key leaked: %v", err)
+			}
+			if _, known := knownUnsupportedWranglerKeys[badKey]; known {
+				if !strings.Contains(err.Error(), `"`+badKey+`"`) {
+					t.Fatalf("known unsupported key %q missing from err: %v", badKey, err)
+				}
+			} else if err.Error() != "wrangler.json contains unsupported top-level key" {
+				t.Fatalf("unknown key %q err=%q, want fixed generic message", badKey, err.Error())
 			}
 		})
+	}
+
+	// Deterministic selection across multiple known unsupported keys and mixed
+	// known + unknown keys (always reports lexicographically smallest known key,
+	// never echoing unknown/secret keys).
+	for i := 0; i < 20; i++ {
+		_, _, err := ValidateAndNormalizeConfig([]byte(`{"services":1,"rules":1}`), ConfigOptions{WorkerName: "wk", Inline: true})
+		if err == nil || err.Error() != `wrangler.json contains unsupported top-level key "rules"` {
+			t.Fatalf("iteration %d: multi known key err=%v, want rules", i, err)
+		}
+		_, _, err = ValidateAndNormalizeConfig([]byte(`{"zzz_secret":1,"rules":1}`), ConfigOptions{WorkerName: "wk", Inline: true})
+		if err == nil || err.Error() != `wrangler.json contains unsupported top-level key "rules"` || strings.Contains(err.Error(), "zzz_secret") {
+			t.Fatalf("iteration %d: mixed known+unknown key err=%v, want rules without zzz_secret", i, err)
+		}
 	}
 }
 
@@ -132,24 +153,24 @@ func TestPathEscapeMatrixAndAssetsRules(t *testing.T) {
 		"../" + canary,
 	}
 	for _, p := range badPaths {
-		if _, err := validateBundleRelPath(p, false); stagercontract.ExitCodeOf(err) != stagercontract.ExitWranglerJsonInvalid {
+		if _, err := validateBundleRelPath(p, false, "main"); stagercontract.ExitCodeOf(err) != stagercontract.ExitWranglerJsonInvalid {
 			t.Errorf("main path %q should be rejected, err=%v", p, err)
-		} else if strings.Contains(err.Error(), canary) {
-			t.Errorf("canary leaked in main path error: %v", err)
+		} else if strings.Contains(err.Error(), canary) || !strings.Contains(err.Error(), "in main") {
+			t.Errorf("main path error %q must name main and omit canary", err.Error())
 		}
-		if _, err := validateBundleRelPath(p, true); stagercontract.ExitCodeOf(err) != stagercontract.ExitWranglerJsonInvalid {
+		if _, err := validateBundleRelPath(p, true, "assets.directory"); stagercontract.ExitCodeOf(err) != stagercontract.ExitWranglerJsonInvalid {
 			t.Errorf("assets path %q should be rejected, err=%v", p, err)
-		} else if strings.Contains(err.Error(), canary) {
-			t.Errorf("canary leaked in assets path error: %v", err)
+		} else if strings.Contains(err.Error(), canary) || !strings.Contains(err.Error(), "in assets.directory") {
+			t.Errorf("assets path error %q must name assets.directory and omit canary", err.Error())
 		}
 	}
 	for _, ok := range []string{"index.js", "src/worker.js"} {
-		if _, err := validateBundleRelPath(ok, false); err != nil {
+		if _, err := validateBundleRelPath(ok, false, "main"); err != nil {
 			t.Errorf("main path %q rejected: %v", ok, err)
 		}
 	}
 	for _, ok := range []string{"./public", "public", "dist/assets"} {
-		if _, err := validateBundleRelPath(ok, true); err != nil {
+		if _, err := validateBundleRelPath(ok, true, "assets.directory"); err != nil {
 			t.Errorf("assets path %q rejected: %v", ok, err)
 		}
 	}
@@ -190,7 +211,14 @@ func TestOCIConfigValidation(t *testing.T) {
 		t.Fatalf("OCI name = %v, want prod-wk", got["name"])
 	}
 
-	// Missing main, missing/false/"true" no_bundle, missing/out-of-range compat date -> 10.
+	// Future calendar dates like 2027-01-01 pass stager format validation only;
+	// runtime date checks belong to --workerd-image (WorkerdCrashLoop on exit 1).
+	futureRaw := `{"main":"index.js","no_bundle":true,"compatibility_date":"2027-01-01"}`
+	if _, _, err := ValidateAndNormalizeConfig([]byte(futureRaw), ConfigOptions{WorkerName: "wk", Inline: false}); err != nil {
+		t.Fatalf("OCI future date format rejected by stager: %v", err)
+	}
+
+	// Missing main, missing/false/"true" no_bundle, missing/too-old compat date -> 10.
 	for _, bad := range []string{
 		`{"no_bundle":true,"compatibility_date":"2026-01-01"}`,
 		`{"main":"index.js","compatibility_date":"2026-01-01"}`,
@@ -198,7 +226,6 @@ func TestOCIConfigValidation(t *testing.T) {
 		`{"main":"index.js","no_bundle":"true","compatibility_date":"2026-01-01"}`,
 		`{"main":"index.js","no_bundle":true}`,
 		`{"main":"index.js","no_bundle":true,"compatibility_date":"2024-04-02"}`,
-		`{"main":"index.js","no_bundle":true,"compatibility_date":"2027-01-01"}`,
 	} {
 		_, _, err := ValidateAndNormalizeConfig([]byte(bad), ConfigOptions{WorkerName: "wk", Inline: false})
 		if stagercontract.ExitCodeOf(err) != stagercontract.ExitWranglerJsonInvalid {

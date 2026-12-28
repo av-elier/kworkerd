@@ -7,8 +7,8 @@ import (
 )
 
 func TestContractVersionAndExitCodeToReason(t *testing.T) {
-	if ContractVersion != 4 {
-		t.Fatalf("ContractVersion = %d, want 4", ContractVersion)
+	if ContractVersion != 5 {
+		t.Fatalf("ContractVersion = %d, want 5", ContractVersion)
 	}
 	cases := []struct {
 		code   int32
@@ -75,9 +75,9 @@ func TestValidWorkerName(t *testing.T) {
 }
 
 func TestCompatibilityDateOrder(t *testing.T) {
-	if MinCompatibilityDate > DefaultCompatibilityDate || DefaultCompatibilityDate > MaxCompatibilityDate {
-		t.Fatalf("compatibility date order violated: min=%s default=%s max=%s",
-			MinCompatibilityDate, DefaultCompatibilityDate, MaxCompatibilityDate)
+	if MinCompatibilityDate > DefaultCompatibilityDate {
+		t.Fatalf("compatibility date order violated: min=%s default=%s",
+			MinCompatibilityDate, DefaultCompatibilityDate)
 	}
 }
 
@@ -90,6 +90,50 @@ func TestValidConfigKey(t *testing.T) {
 	for _, bad := range []string{"", ".", "..", "..foo", "a/b", "a b", "a\\b", strings.Repeat("a", 254)} {
 		if ValidConfigKey(bad) {
 			t.Errorf("ValidConfigKey(%q) = true, want false", bad)
+		}
+	}
+}
+
+func TestParseAllowedBearerRealms(t *testing.T) {
+	if rules, err := ParseAllowedBearerRealms("", false); err != nil || len(rules) != 0 {
+		t.Fatalf("empty = (%v, %v)", rules, err)
+	}
+	rules, err := ParseAllowedBearerRealms("https://auth.corp.example:0443/jwt/auth,https://token.corp.example:8443", false)
+	if err != nil || len(rules) != 2 {
+		t.Fatalf("valid = (%v, %v)", rules, err)
+	}
+	if rules[0].Origin != "https://auth.corp.example:443" || rules[0].Path != "/jwt/auth" {
+		t.Fatalf("rule[0] = %+v", rules[0])
+	}
+	if rules[1].Origin != "https://token.corp.example:8443" || rules[1].Path != "" {
+		t.Fatalf("rule[1] = %+v", rules[1])
+	}
+	httpRules, err := ParseAllowedBearerRealms("http://127.0.0.1:9000/tok", true)
+	if err != nil || len(httpRules) != 1 || httpRules[0].Origin != "http://127.0.0.1:9000" {
+		t.Fatalf("httpRules = (%v, %v)", httpRules, err)
+	}
+	tooMany := strings.Repeat("https://a.example,", MaxAllowedBearerRealms+1)
+	tooMany = strings.TrimSuffix(tooMany, ",")
+	for _, tc := range []struct {
+		raw       string
+		allowHTTP bool
+	}{
+		{"https://*.corp.example/tok", false},
+		{"https://user:pass@auth.corp.example/tok", false},
+		{"https://auth.corp.example/tok?a=1", false},
+		{"https://auth.corp.example/tok?", false},
+		{"https://auth.corp.example/jwt/%61uth", false},
+		{"https://auth.corp.example/tok#frag", false},
+		{"http://auth.corp.example/tok", false},
+		{"https://auth.corp.example/tok", true},
+		{"ftp://auth.corp.example/tok", false},
+		{"https://auth.corp.example, ", false},
+		{"https://auth.corp.example,,https://b.example", false},
+		{"https://auth.corp.example:99999/tok", false},
+		{tooMany, false},
+	} {
+		if _, err := ParseAllowedBearerRealms(tc.raw, tc.allowHTTP); err == nil {
+			t.Errorf("ParseAllowedBearerRealms(%q, %v) succeeded, want error", tc.raw, tc.allowHTTP)
 		}
 	}
 }

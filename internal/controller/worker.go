@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	apitypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/av-elier/kworkerd/api/v1alpha1"
@@ -31,13 +33,13 @@ type ProjectionOptions struct {
 	// CredentialsNamespace is the one namespace where the sources of a
 	// store may live.
 	CredentialsNamespace string
-	// Interval is how long a Worker whose store is ready (or whose
-	// store holds a source to project) is looked at again when nothing
-	// else changed. Referenced Secrets and ConfigMaps are watched via
-	// the value-stripping RefCache (Step 6.3), while cluster key,
-	// projections, RuntimeClass, and ServiceAccount have no watch, so
-	// this requeue detects their loss or creation.
-	// Zero turns the requeue off; a refusal is then looked at again
+	// Interval is the fallback requeue delay for unwatched states such as
+	// foreign/refused projections, missing/invalid --registry-ca-configmap,
+	// RuntimeClassNotFound, ReferenceNotFound (ServiceAccount), or child
+	// apply refusals. Referenced Secrets/ConfigMaps and owned child objects
+	// are watched via the leader-only PartialObjectMetadata RefCache, so
+	// healthy Workers return RequeueAfter == 0.
+	// Zero turns the fallback requeue off; a refusal is then looked at again
 	// after ConflictWait.
 	Interval time.Duration
 }
@@ -54,7 +56,7 @@ type WorkerReconciler struct {
 	projection ProjectionOptions
 	runtime    RuntimeOptions
 	now        func() time.Time
-	// memory guards known.
+	// memory guards known and memo.
 	memory sync.Mutex
 	// known tells, per name of a projection, the UID of the Worker for
 	// which the controller found the name absent, or deleted what it
@@ -63,6 +65,24 @@ type WorkerReconciler struct {
 	// once a projection was written under it. The entries of a Worker
 	// go when the Worker does.
 	known map[string]apitypes.UID
+	// memo caches (ownerUID, objUID, resourceVersion, sha256(desiredPayload))
+	// per managed child and projection so steady-state reconciles skip no-op
+	// PATCH requests while retaining zero Secret values in memory.
+	memo map[memoKey]memoEntry
+}
+
+type memoKey struct {
+	workerNS   string
+	workerName string
+	kind       string
+	objName    string
+}
+
+type memoEntry struct {
+	ownerUID apitypes.UID
+	objUID   apitypes.UID
+	rv       string
+	specHash [sha256.Size]byte
 }
 
 // NewWorkerReconciler returns the reconciler of Worker, which projects
@@ -72,6 +92,7 @@ func NewWorkerReconciler(client, direct ctrlclient.Client, holder *hmackey.Holde
 	return &WorkerReconciler{
 		client: client, direct: direct, holder: holder, projection: projection, runtime: runtimeOpts,
 		known: map[string]apitypes.UID{},
+		memo:  map[memoKey]memoEntry{},
 	}
 }
 
@@ -180,6 +201,9 @@ func (r *WorkerReconciler) bind(ctx context.Context, worker *v1alpha1.Worker) (r
 	switch {
 	case pin != "":
 		if reference != "" && reference != pin {
+			if err := r.scaleDownIfSuspended(ctx, worker); err != nil {
+				return reconcile.Result{}, err
+			}
 			return r.write(ctx, worker, storeMismatch(reference, pin), "", "", 0)
 		}
 		storeName = pin
@@ -210,6 +234,9 @@ func (r *WorkerReconciler) bind(ctx context.Context, worker *v1alpha1.Worker) (r
 		var reason string
 		store, reason = DefaultStore(stores.Items)
 		if store == nil {
+			if err := r.scaleDownIfSuspended(ctx, worker); err != nil {
+				return reconcile.Result{}, err
+			}
 			return r.write(ctx, worker, noDefault(reason), "", "", 0)
 		}
 		storeName = store.GetName()
@@ -256,6 +283,9 @@ func (r *WorkerReconciler) bind(ctx context.Context, worker *v1alpha1.Worker) (r
 	// prefix is neither restored nor claimed.
 	prefix := BucketPrefix(store.Spec.Bucket, namespaceName, name)
 	if pin != "" && worker.Status.BucketPrefix != nil && *worker.Status.BucketPrefix != prefix {
+		if err := r.scaleDownIfSuspended(ctx, worker); err != nil {
+			return reconcile.Result{}, err
+		}
 		return r.write(ctx, worker, bucketMismatch(storeName, store.Spec.Bucket, *worker.Status.BucketPrefix), "", "", 0)
 	}
 
@@ -274,43 +304,75 @@ func (r *WorkerReconciler) bind(ctx context.Context, worker *v1alpha1.Worker) (r
 		store = claimed
 	}
 
-	// 7. Re-check deletion before projecting credentials or writing children.
+	// 7. Re-check deletion before persisting the first-bind pin, projecting
+	// credentials, or writing any child object.
 	if deleting, err := r.deletionStarted(ctx, worker); err != nil {
 		return reconcile.Result{}, err
 	} else if deleting {
 		return r.reconcileDeletion(ctx, worker)
 	}
 	conditions := WorkerConditions(store)
+	storeReady := FindCondition(conditions, CondStoreReady)
+	// Persist status.storeName and status.bucketPrefix before creating any
+	// projection or child object (#20). Unevaluated Workload Identity stores
+	// skip this intermediate write so pending binds emit a single status write.
+	if pin == "" && (store.Spec.CredentialsSecretRef != nil || store.Spec.CABundleConfigMapRef != nil || (storeReady != nil && storeReady.Status == True)) {
+		if err := r.writeStatusWithCompleted(ctx, worker, conditions, storeName, prefix, false); err != nil {
+			return reconcile.Result{}, err
+		}
+		pin = storeName
+		freshStore := &v1alpha1.ClusterStore{}
+		if err := r.direct.Get(ctx, apitypes.NamespacedName{Name: storeName}, freshStore); err != nil {
+			if apierrors.IsNotFound(err) {
+				return r.unbound(ctx, worker, pin, storeMissing(storeName))
+			}
+			return reconcile.Result{}, fmt.Errorf("re-reading ClusterStore %s after pin: %w", storeName, err)
+		}
+		if freshStore.GetDeletionTimestamp() != nil {
+			return r.unbound(ctx, worker, pin, storeTerminating(storeName))
+		}
+		store = freshStore
+		conditions = WorkerConditions(store)
+		storeReady = FindCondition(conditions, CondStoreReady)
+	}
 	sources, refused, err := r.project(ctx, worker, store)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 	requeue := time.Duration(0)
-	if store.Spec.CredentialsSecretRef != nil || store.Spec.CABundleConfigMapRef != nil {
-		// Nothing else brings a Worker back to a projection that was
-		// deleted in its namespace: the requeue does.
-		requeue = r.projectionDelay()
-	}
 	var applyStatus func(StatusNext)
 	if refused != nil {
 		// The API server refuses the projection for good: the reason is
 		// reported in place of the Ready of the store, and the Worker is
-		// looked at again after the delay of the projections. ClusterKeyReady,
-		// FleetAvailable, and the Deployment are left untouched.
+		// looked at again after the delay of the projections (foreign
+		// objects do not fire Owns()). ClusterKeyReady, FleetAvailable,
+		// and the Deployment are left untouched.
 		conditions = replaceCondition(conditions, *refused)
 		requeue = r.projectionDelay()
-	} else if storeReady := FindCondition(conditions, CondStoreReady); storeReady != nil && storeReady.Status == True {
+		if err := r.scaleDownIfSuspended(ctx, worker); err != nil {
+			return reconcile.Result{}, err
+		}
+	} else if storeReady != nil && storeReady.Status == True {
 		if deleting, err := r.deletionStarted(ctx, worker); err != nil {
 			return reconcile.Result{}, err
 		} else if deleting {
 			return r.reconcileDeletion(ctx, worker)
 		}
-		// Unconditional requeue covers ClusterKeyReady, RuntimeClassNotFound,
-		// InvalidResources, ForeignObject, ImmutableFieldMismatch, and
-		// !sources.valid (none has a watch).
-		requeue = r.projectionDelay()
 		conditions, applyStatus, err = r.reconcileFleet(ctx, worker, store, prefix, *storeReady, sources, conditions)
 		if err != nil {
+			return reconcile.Result{}, err
+		}
+		if applyStatus == nil {
+			// Unwatched refusal/failure exit (foreign child, RuntimeClass,
+			// missing ServiceAccount, invalid --registry-ca-configmap, or
+			// !sources.valid): retain projectionDelay() requeue fallback.
+			requeue = r.projectionDelay()
+			if err := r.scaleDownIfSuspended(ctx, worker); err != nil {
+				return reconcile.Result{}, err
+			}
+		}
+	} else {
+		if err := r.scaleDownIfSuspended(ctx, worker); err != nil {
 			return reconcile.Result{}, err
 		}
 	}
@@ -414,6 +476,29 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	// Split holder==nil (direct tests without HMAC key) from holder!=nil && !Ready
 	// (startup/failover race): never strip kworkerd.io/reconciled-revision while
 	// waiting for the key loader to populate Holder.
+	var regCAPEM []byte
+	var regCAVer sourceVersion
+	needRegistryCA := worker.Spec.Source.OCI != nil && r.runtime.RegistryCAConfigMap != ""
+	if needRegistryCA {
+		caNS, caName, perr := ParseRegistryCAConfigMap(r.runtime.RegistryCAConfigMap)
+		if perr != nil {
+			return fleetFail(ReasonInvalidResources, fmt.Sprintf("invalid --registry-ca-configmap: %s", perr.Error())), nil, nil
+		}
+		var invalidMsg string
+		regCAPEM, regCAVer, invalidMsg, err = readRegistryCA(ctx, r.direct, caNS, caName, r.runtime.RegistryCAKey)
+		if err != nil {
+			return nil, nil, err
+		}
+		if invalidMsg != "" {
+			return fleetFail(ReasonInvalidResources, invalidMsg), nil, nil
+		}
+		refVersions = append(refVersions, refDigestEntry{
+			kind:            "registry-ca",
+			name:            caNS + "/" + caName,
+			uid:             string(regCAVer.uid),
+			resourceVersion: regCAVer.version,
+		})
+	}
 	var digest string
 	if r.holder != nil {
 		if !r.holder.Ready() {
@@ -463,6 +548,31 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		// so existing pods mounting env-overlay never stall in ContainerCreating.
 		deleteEnv = true
 	}
+	// Fail-closed ordering: classify and project <name>-registry-ca BEFORE
+	// creating/updating NetworkPolicy, Service, PDB, or Deployment so a
+	// foreign ConfigMap never gets mounted into stage and initial creates
+	// never race FailedMount.
+	if needRegistryCA {
+		regSnap, err := classifyMeta(ctx, r.direct, worker, "ConfigMap", worker.GetNamespace(), RegistryCAName(worker))
+		if err != nil {
+			return nil, nil, err
+		}
+		if regSnap.state != Missing && (regSnap.state != Managed || !regSnap.controlled) {
+			r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: regSnap.kind, objName: regSnap.name})
+			conditions = replaceCondition(conditions, *foreignProjectionCondition(regSnap))
+			return conditions, nil, nil
+		}
+		regCM, err := ProjectedRegistryCAConfigMap(worker, regCAPEM, regCAVer, scheme)
+		if err != nil {
+			return nil, nil, err
+		}
+		if cond, err := r.applyProjection(ctx, worker, regSnap, regCM, regCM.Data); err != nil {
+			return nil, nil, err
+		} else if cond != nil {
+			conditions = replaceCondition(conditions, *cond)
+			return conditions, nil, nil
+		}
+	}
 	// Fail-closed ordering: reconcile NetworkPolicy, Service, and PDB before
 	// creating/updating Deployment so unencrypted :7000 is never exposed
 	// before its policy exists and Foreign children block initial creation.
@@ -471,7 +581,7 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		if err != nil {
 			return fleetFail(ReasonInvalidResources, err.Error()), nil, nil
 		}
-		_, failed, err := applyFresh(ctx, r.direct, scheme, worker, np)
+		_, failed, err := r.applyFreshMemo(ctx, worker, np)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -482,6 +592,7 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		}
 	} else {
 		npProbe := &netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: worker.GetNamespace(), Name: NetworkPolicyName(worker)}}
+		r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: "NetworkPolicy", objName: npProbe.Name})
 		if err := deleteManaged(ctx, r.direct, scheme, worker, npProbe); err != nil {
 			return nil, nil, err
 		}
@@ -490,7 +601,7 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, failed, err := applyFresh(ctx, r.direct, scheme, worker, svc); err != nil {
+	if _, failed, err := r.applyFreshMemo(ctx, worker, svc); err != nil {
 		return nil, nil, err
 	} else if failed != nil {
 		conditions = replaceCondition(conditions, *failed)
@@ -502,7 +613,7 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		if err != nil {
 			return nil, nil, err
 		}
-		if _, failed, err := applyFresh(ctx, r.direct, scheme, worker, pdb); err != nil {
+		if _, failed, err := r.applyFreshMemo(ctx, worker, pdb); err != nil {
 			return nil, nil, err
 		} else if failed != nil {
 			conditions = replaceCondition(conditions, *failed)
@@ -511,6 +622,7 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		}
 	} else {
 		pdbProbe := &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: worker.GetNamespace(), Name: worker.GetName()}}
+		r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: "PodDisruptionBudget", objName: pdbProbe.Name})
 		if err := deleteManaged(ctx, r.direct, scheme, worker, pdbProbe); err != nil {
 			return nil, nil, err
 		}
@@ -519,7 +631,7 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	if err != nil {
 		return nil, nil, err
 	}
-	appliedDepObj, failed, err := applyFresh(ctx, r.direct, scheme, worker, dep)
+	appliedDepObj, failed, err := r.applyFreshMemo(ctx, worker, dep)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -528,15 +640,25 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, nil, failed))
 		return conditions, nil, nil
 	}
+	// Defer Managed <name>-registry-ca deletion until after Deployment SSA
+	// succeeds so existing OCI pods never lose their CA mount mid-rollout.
+	deleteRegistryCA := !needRegistryCA
 	if deleteSource {
 		srcProbe := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: worker.GetNamespace(), Name: SourceConfigMapName(worker)}}
+		r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: "ConfigMap", objName: srcProbe.Name})
 		if err := deleteManaged(ctx, r.direct, scheme, worker, srcProbe); err != nil {
 			return nil, nil, err
 		}
 	}
 	if deleteEnv {
 		envProbe := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: worker.GetNamespace(), Name: EnvOverlayConfigMapName(worker)}}
+		r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: "ConfigMap", objName: envProbe.Name})
 		if err := deleteManaged(ctx, r.direct, scheme, worker, envProbe); err != nil {
+			return nil, nil, err
+		}
+	}
+	if deleteRegistryCA {
+		if err := r.removeByName(ctx, worker, &corev1.ConfigMap{}, RegistryCAName(worker)); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -565,6 +687,16 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	case desired == 0:
 		setInputsTrue = true
 		inputsTrueMsg = "all referenced objects exist"
+	case pf.fleetReason == ReasonContainerOOMKilled || pf.fleetReason == ReasonWorkerdCrashLoop:
+		// workerd container crashes occur after stage completed exit 0, so
+		// InputsReady=True is unambiguous when stageSucceeded; Ready still
+		// surfaces WorkerdCrashLoop/ContainerOOMKilled via FleetAvailable.
+		if stageSucceeded {
+			setInputsTrue = true
+			inputsTrueMsg = "all referenced objects exist and bundle staging succeeded"
+		} else {
+			removeInputs = true
+		}
 	case pf.fleetReason != "":
 		// Exits 20/21, unmapped StagingFailed (e.g. exit 2), and
 		// ImagePullBackOff never set InputsReady=True (and clear any stale
@@ -624,9 +756,9 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 }
 
 // applyConfigMap applies a managed ConfigMap (<name>-source or <name>-env)
-// via fresh-object SSA, stripping colliding binaryData or foreign keys.
+// via memoized fresh-object SSA, stripping colliding binaryData or foreign keys.
 func (r *WorkerReconciler) applyConfigMap(ctx context.Context, worker *v1alpha1.Worker, cm *corev1.ConfigMap) (*v1alpha1.Condition, error) {
-	applied, failed, err := applyFresh(ctx, r.direct, r.client.Scheme(), worker, cm)
+	applied, failed, err := r.applyFreshMemo(ctx, worker, cm)
 	if err != nil {
 		if apierrors.IsInvalid(err) && strings.Contains(err.Error(), "binaryData") {
 			if rerr := r.removePaths(ctx, cm, []string{"/binaryData"}); rerr != nil {
@@ -640,12 +772,75 @@ func (r *WorkerReconciler) applyConfigMap(ctx context.Context, worker *v1alpha1.
 		return failed, nil
 	}
 	if paths := foreignSourcePaths(applied.(*corev1.ConfigMap), cm.Data); len(paths) > 0 {
+		r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: "ConfigMap", objName: cm.Name})
 		if err := r.removePaths(ctx, cm, paths); err != nil {
 			return nil, err
 		}
 		return nil, ErrConflict
 	}
 	return nil, nil
+}
+
+// applyFreshMemo skips Server-Side Apply PATCH when classifyLive returns a
+// Managed object whose (ownerUID, objUID, resourceVersion, sha256(body))
+// matches r.memo. Out-of-band edits advance resourceVersion and trigger a fresh apply.
+func (r *WorkerReconciler) applyFreshMemo(ctx context.Context, owner ctrlclient.Object, desired ctrlclient.Object) (ctrlclient.Object, *v1alpha1.Condition, error) {
+	scheme := r.client.Scheme()
+	gvk, _ := apiutil.GVKForObject(desired, scheme)
+	kind := gvk.Kind
+	if kind == "" {
+		kind = desired.GetObjectKind().GroupVersionKind().Kind
+	}
+	mk := memoKey{
+		workerNS:   owner.GetNamespace(),
+		workerName: owner.GetName(),
+		kind:       kind,
+		objName:    desired.GetName(),
+	}
+	state, live, foreignErr, err := classifyLive(ctx, r.direct, scheme, owner, desired)
+	if err != nil {
+		return nil, nil, err
+	}
+	if state == Foreign {
+		r.memoDelete(mk)
+		return nil, conditionPointer(NewCondition(CondFleetAvailable, False, ReasonForeignObject, foreignErr.Error())), nil
+	}
+	if state == Missing {
+		r.memoDelete(mk)
+	}
+	applied := desired.DeepCopyObject().(ctrlclient.Object)
+	if gvk.Kind != "" {
+		applied.GetObjectKind().SetGroupVersionKind(gvk)
+	}
+	applied.SetManagedFields(nil)
+	body, err := json.Marshal(applied)
+	if err != nil {
+		return nil, nil, fmt.Errorf("encoding %s/%s: %w", desired.GetNamespace(), desired.GetName(), err)
+	}
+	if dep, ok := desired.(*appsv1.Deployment); ok && dep.Spec.Template.Spec.ServiceAccountName == "" {
+		body, err = setNullServiceAccount(body)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	specHash := sha256.Sum256(body)
+	if state == Managed && live != nil && r.memoMatches(mk, owner.GetUID(), live.GetUID(), live.GetResourceVersion(), specHash) {
+		return live, nil, nil
+	}
+	if err := r.direct.Patch(ctx, applied, ctrlclient.RawPatch(apitypes.ApplyPatchType, body), ctrlclient.FieldOwner(FieldManager), ctrlclient.ForceOwnership); err != nil {
+		r.memoDelete(mk)
+		if apierrors.IsInvalid(err) && strings.Contains(err.Error(), "ownerReferences") {
+			return nil, conditionPointer(NewCondition(CondFleetAvailable, False, ReasonForeignObject,
+				fmt.Sprintf("%s %s in %s is owned by another controller", kind, desired.GetName(), desired.GetNamespace()))), nil
+		}
+		if IsImmutableFieldError(err) {
+			return nil, conditionPointer(NewCondition(CondFleetAvailable, False, ReasonImmutableField,
+				fmt.Sprintf("%s %s in %s differs in an immutable field: remove or recreate it", kind, desired.GetName(), desired.GetNamespace()))), nil
+		}
+		return nil, nil, fmt.Errorf("applying %s %s/%s: %w", kind, desired.GetNamespace(), desired.GetName(), err)
+	}
+	r.memoStore(mk, owner.GetUID(), applied.GetUID(), applied.GetResourceVersion(), specHash)
+	return applied, nil, nil
 }
 
 // foreignSourcePaths returns JSON patch paths for keys on a managed
@@ -685,6 +880,12 @@ func (r *WorkerReconciler) unbound(ctx context.Context, worker *v1alpha1.Worker,
 		if err := r.remove(ctx, worker, &corev1.ConfigMap{}); err != nil {
 			return reconcile.Result{}, err
 		}
+		if err := r.removeByName(ctx, worker, &corev1.ConfigMap{}, RegistryCAName(worker)); err != nil {
+			return reconcile.Result{}, err
+		}
+	}
+	if err := r.scaleDownIfSuspended(ctx, worker); err != nil {
+		return reconcile.Result{}, err
 	}
 	return r.write(ctx, worker, conditions, "", "", 0)
 }
@@ -732,70 +933,209 @@ func (r *WorkerReconciler) project(ctx context.Context, worker *v1alpha1.Worker,
 		return projectedSources{}, nil, err
 	}
 	sources := projectedSources{secret: secret, bundle: bundle, valid: true}
+	// Preflight both projection names via PartialObjectMetadata before any
+	// write so foreign/unowned objects are never modified or adopted and
+	// Secret .data is never decoded into Go memory.
+	var secSnap, caSnap projectionSnapshot
 	if store.Spec.CredentialsSecretRef != nil {
-		if cond, err := r.applySecretProjection(ctx, worker, store, credentials, secret, bundle); err != nil || cond != nil {
+		secSnap, err = classifyMeta(ctx, r.direct, worker, "Secret", worker.GetNamespace(), StoreCredsName(worker))
+		if err != nil {
+			return projectedSources{}, nil, err
+		}
+		if secSnap.state != Missing && (secSnap.state != Managed || !secSnap.controlled) {
+			r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: secSnap.kind, objName: secSnap.name})
+			return projectedSources{}, foreignProjectionCondition(secSnap), nil
+		}
+	}
+	if store.Spec.CABundleConfigMapRef != nil {
+		caSnap, err = classifyMeta(ctx, r.direct, worker, "ConfigMap", worker.GetNamespace(), StoreCAName(worker))
+		if err != nil {
+			return projectedSources{}, nil, err
+		}
+		if caSnap.state != Missing && (caSnap.state != Managed || !caSnap.controlled) {
+			r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: caSnap.kind, objName: caSnap.name})
+			return projectedSources{}, foreignProjectionCondition(caSnap), nil
+		}
+	}
+	if store.Spec.CredentialsSecretRef != nil {
+		if cond, err := r.applySecretProjection(ctx, worker, store, secSnap, credentials, secret, bundle); err != nil || cond != nil {
 			return projectedSources{}, cond, err
 		}
 	}
 	if store.Spec.CABundleConfigMapRef != nil {
-		if cond, err := r.applyConfigMapProjection(ctx, worker, store, pem, secret, bundle); err != nil || cond != nil {
+		if cond, err := r.applyConfigMapProjection(ctx, worker, store, caSnap, pem, secret, bundle); err != nil || cond != nil {
 			return projectedSources{}, cond, err
 		}
 	}
 	return sources, nil, nil
 }
 
-// applySecretProjection applies <name>-store-creds via SSA and strips foreign
-// keys. Callers in deletion Step E must classifyLive before calling it so
-// foreign objects are never force-taken; normal r.project intentionally omits
-// a pre-apply direct.Get (internal/manager/projection_test.go).
-func (r *WorkerReconciler) applySecretProjection(ctx context.Context, worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, credentials Credentials, secret, bundle sourceVersion) (*v1alpha1.Condition, error) {
+// applySecretProjection writes <name>-store-creds using Create when Missing
+// or an atomic UID/RV-preconditioned JSONPatch when Managed and controlled by
+// worker (never ForceOwnership SSA over foreign objects).
+func (r *WorkerReconciler) applySecretProjection(ctx context.Context, worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, snap projectionSnapshot, credentials Credentials, secret, bundle sourceVersion) (*v1alpha1.Condition, error) {
 	desired, _, err := ProjectedSecret(worker, store, credentials, secret, bundle, r.client.Scheme())
 	if err != nil {
 		return nil, err
 	}
-	applied, err := r.apply(ctx, desired)
-	if err != nil {
-		return r.refused(err, desired)
-	}
-	if paths := foreignPaths(applied.(*corev1.Secret), ProjectionKey); len(paths) > 0 {
-		if err := r.removePaths(ctx, desired, paths); err != nil {
-			return nil, err
-		}
-		return nil, ErrConflict
-	}
-	return nil, nil
+	return r.applyProjection(ctx, worker, snap, desired, desired.Data)
 }
 
-// applyConfigMapProjection applies <name>-store-ca via SSA, heals colliding
-// binaryData["ca.crt"], and strips foreign keys.
-func (r *WorkerReconciler) applyConfigMapProjection(ctx context.Context, worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, pem []byte, secret, bundle sourceVersion) (*v1alpha1.Condition, error) {
+// applyConfigMapProjection writes <name>-store-ca using Create when Missing or
+// an atomic UID/RV-preconditioned JSONPatch when Managed and controlled by
+// worker, healing colliding binaryData["ca.crt"] atomically under the same
+// UID/RV preconditions.
+func (r *WorkerReconciler) applyConfigMapProjection(ctx context.Context, worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, snap projectionSnapshot, pem []byte, secret, bundle sourceVersion) (*v1alpha1.Condition, error) {
 	desired, _, err := ProjectedConfigMap(worker, store, pem, secret, bundle, r.client.Scheme())
 	if err != nil {
 		return nil, err
 	}
-	applied, err := r.apply(ctx, desired)
+	return r.applyProjection(ctx, worker, snap, desired, desired.Data)
+}
+
+// applyProjection atomically creates a missing projection (returning
+// ErrConflict on AlreadyExists so the next reconcile re-classifies) or updates
+// a Managed+controlled projection via RFC 6902 test+add operations (preserving
+// non-kworkerd user labels/annotations and replacing the entire /data map).
+func (r *WorkerReconciler) applyProjection(ctx context.Context, worker *v1alpha1.Worker, snap projectionSnapshot, desired ctrlclient.Object, desiredData any) (*v1alpha1.Condition, error) {
+	mk := memoKey{
+		workerNS:   worker.GetNamespace(),
+		workerName: worker.GetName(),
+		kind:       snap.kind,
+		objName:    snap.name,
+	}
+	labelsBytes, err := json.Marshal(mergeStringMaps(snap.labels, desired.GetLabels()))
 	if err != nil {
-		// Check ownership/immutability refusals BEFORE attempting
-		// /binaryData removal so a foreign ConfigMap's binaryData is never wiped.
-		if cond, rerr := r.refused(err, desired); cond != nil {
-			return cond, rerr
-		}
-		if apierrors.IsInvalid(err) && strings.Contains(err.Error(), "binaryData") {
-			if rerr := r.removePaths(ctx, desired, []string{"/binaryData"}); rerr != nil {
-				return nil, rerr
-			}
-			return nil, ErrConflict
-		}
 		return nil, err
 	}
-	if paths := foreignPaths(applied.(*corev1.ConfigMap), CAKey); len(paths) > 0 {
-		if err := r.removePaths(ctx, desired, paths); err != nil {
-			return nil, err
+	annBytes, err := json.Marshal(mergeStringMaps(snap.annotations, desired.GetAnnotations()))
+	if err != nil {
+		return nil, err
+	}
+	dataBytes, err := json.Marshal(desiredData)
+	if err != nil {
+		return nil, err
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte(snap.kind))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(labelsBytes)
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(annBytes)
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(dataBytes)
+	var specHash [sha256.Size]byte
+	copy(specHash[:], h.Sum(nil))
+
+	if snap.state == Missing {
+		r.memoDelete(mk)
+		created := desired.DeepCopyObject().(ctrlclient.Object)
+		if err := r.direct.Create(ctx, created); err != nil {
+			if apierrors.IsAlreadyExists(err) {
+				return nil, fmt.Errorf("%w: %s %s/%s already exists: %v", ErrConflict, snap.kind, snap.ns, snap.name, err)
+			}
+			return nil, fmt.Errorf("creating %s %s/%s: %w", snap.kind, snap.ns, snap.name, err)
+		}
+		r.clearKnownProjection(snap.kind, snap.ns, snap.name)
+		r.memoStore(mk, worker.GetUID(), created.GetUID(), created.GetResourceVersion(), specHash)
+		return nil, nil
+	}
+	if snap.state != Managed || !snap.controlled {
+		r.memoDelete(mk)
+		return foreignProjectionCondition(snap), nil
+	}
+	if r.memoMatches(mk, worker.GetUID(), snap.uid, snap.rv, specHash) {
+		return nil, nil
+	}
+	uidBytes, err := json.Marshal(snap.uid)
+	if err != nil {
+		return nil, err
+	}
+	rvBytes, err := json.Marshal(snap.rv)
+	if err != nil {
+		return nil, err
+	}
+	ops := []jsonPatchOperation{
+		{Op: "test", Path: "/metadata/uid", Value: uidBytes},
+		{Op: "test", Path: "/metadata/resourceVersion", Value: rvBytes},
+		{Op: "add", Path: "/metadata/labels", Value: labelsBytes},
+		{Op: "add", Path: "/metadata/annotations", Value: annBytes},
+		{Op: "add", Path: "/data", Value: dataBytes},
+	}
+	if snap.kind == "Secret" {
+		// Include /type so a managed wrong-type Secret (e.g. kubernetes.io/tls)
+		// fails with IsImmutableFieldError instead of missing-key validation.
+		ops = append(ops, jsonPatchOperation{Op: "add", Path: "/type", Value: json.RawMessage(`"Opaque"`)})
+	}
+	body, err := json.Marshal(ops)
+	if err != nil {
+		return nil, fmt.Errorf("encoding %s %s/%s patch: %w", snap.kind, snap.ns, snap.name, err)
+	}
+	target := newProjectionTarget(snap.kind, snap.ns, snap.name)
+	patchErr := r.direct.Patch(ctx, target, ctrlclient.RawPatch(apitypes.JSONPatchType, body))
+	if patchErr == nil {
+		r.clearKnownProjection(snap.kind, snap.ns, snap.name)
+		r.memoStore(mk, worker.GetUID(), target.GetUID(), target.GetResourceVersion(), specHash)
+		return nil, nil
+	}
+	r.memoDelete(mk)
+	if apierrors.IsNotFound(patchErr) || apierrors.IsConflict(patchErr) {
+		return nil, fmt.Errorf("%w: %s %s/%s: %v", ErrConflict, snap.kind, snap.ns, snap.name, patchErr)
+	}
+	// Re-read metadata first (never matching JSONPatch error text) so a
+	// concurrent replacement with a foreign object becomes ErrConflict instead
+	// of misreporting ImmutableFieldMismatch.
+	curr, readErr := classifyMeta(ctx, r.direct, worker, snap.kind, snap.ns, snap.name)
+	if readErr != nil {
+		return nil, readErr
+	}
+	if curr.state == Missing || curr.uid != snap.uid || curr.rv != snap.rv {
+		return nil, fmt.Errorf("%w: %s %s/%s changed during projection write: %v", ErrConflict, snap.kind, snap.ns, snap.name, patchErr)
+	}
+	if cond, rerr := r.refused(patchErr, desired); cond != nil {
+		return cond, rerr
+	}
+	if snap.kind == "ConfigMap" && apierrors.IsInvalid(patchErr) && strings.Contains(patchErr.Error(), "binaryData") {
+		rmOps := []jsonPatchOperation{
+			{Op: "test", Path: "/metadata/uid", Value: uidBytes},
+			{Op: "test", Path: "/metadata/resourceVersion", Value: rvBytes},
+			{Op: "remove", Path: "/binaryData"},
+		}
+		rmBody, mErr := json.Marshal(rmOps)
+		if mErr != nil {
+			return nil, mErr
+		}
+		rmTarget := newProjectionTarget(snap.kind, snap.ns, snap.name)
+		if rmErr := r.direct.Patch(ctx, rmTarget, ctrlclient.RawPatch(apitypes.JSONPatchType, rmBody)); rmErr != nil {
+			if apierrors.IsNotFound(rmErr) || apierrors.IsConflict(rmErr) {
+				return nil, fmt.Errorf("%w: %s %s/%s: %v", ErrConflict, snap.kind, snap.ns, snap.name, rmErr)
+			}
+			after, aErr := classifyMeta(ctx, r.direct, worker, snap.kind, snap.ns, snap.name)
+			if aErr != nil {
+				return nil, aErr
+			}
+			if after.state == Missing || after.uid != snap.uid || after.rv != snap.rv {
+				return nil, fmt.Errorf("%w: %s %s/%s changed during binaryData cleanup: %v", ErrConflict, snap.kind, snap.ns, snap.name, rmErr)
+			}
+			return nil, fmt.Errorf("removing binaryData from ConfigMap %s/%s: %w", snap.ns, snap.name, rmErr)
 		}
 		return nil, ErrConflict
 	}
-	return nil, nil
+	return nil, fmt.Errorf("patching %s %s/%s: %w", snap.kind, snap.ns, snap.name, patchErr)
+}
+
+func newProjectionTarget(kind, ns, name string) ctrlclient.Object {
+	if kind == "Secret" {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
+	}
+	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
+}
+
+func (r *WorkerReconciler) clearKnownProjection(kind, ns, name string) {
+	key := kind + "/" + ns + "/" + name
+	r.memory.Lock()
+	delete(r.known, key)
+	r.memory.Unlock()
 }
 
 // storeRefusedCredentials reports whether the store refused the source
@@ -804,28 +1144,6 @@ func (r *WorkerReconciler) applyConfigMapProjection(ctx context.Context, worker 
 func storeRefusedCredentials(store *v1alpha1.ClusterStore) bool {
 	held := FindCondition(store.Status.Conditions, CondBucketReachable)
 	return held != nil && held.Reason == ReasonCredentialsInvalid
-}
-
-// apply writes a projection with a server-side apply from desired, a
-// fresh object: nothing the API server holds was read into it, and the
-// answer of the API server replaces it. The manager of the fields is
-// kworkerd, and it takes the fields another manager set under the
-// reserved name.
-func (r *WorkerReconciler) apply(ctx context.Context, desired ctrlclient.Object) (ctrlclient.Object, error) {
-	applied := desired.DeepCopyObject().(ctrlclient.Object)
-	applied.SetManagedFields(nil)
-	body, err := json.Marshal(applied)
-	if err != nil {
-		return nil, fmt.Errorf("encoding %s %s: %w", desired.GetNamespace(), desired.GetName(), err)
-	}
-	err = r.direct.Patch(ctx, applied, ctrlclient.RawPatch(apitypes.ApplyPatchType, body), ctrlclient.FieldOwner(FieldManager), ctrlclient.ForceOwnership)
-	if err != nil {
-		return nil, fmt.Errorf("applying %s %s: %w", desired.GetNamespace(), desired.GetName(), err)
-	}
-	r.memory.Lock()
-	delete(r.known, projectionKey(desired))
-	r.memory.Unlock()
-	return applied, nil
 }
 
 // refused maps the answer of the API server that refuses the projection
@@ -850,9 +1168,8 @@ func (r *WorkerReconciler) refused(err error, desired ctrlclient.Object) (*v1alp
 		kindOf(desired), desired.GetNamespace(), desired.GetName(), cause))), nil
 }
 
-// removePaths removes paths of the projection of a Worker with one JSON
-// patch. The paths are those of keys another manager holds under the
-// reserved name.
+// removePaths removes foreign keys or colliding binaryData from a managed
+// <name>-source or <name>-env ConfigMap with one JSON patch.
 func (r *WorkerReconciler) removePaths(ctx context.Context, projection ctrlclient.Object, paths []string) error {
 	operations := make([]string, 0, len(paths))
 	for _, path := range paths {
@@ -866,35 +1183,6 @@ func (r *WorkerReconciler) removePaths(ctx context.Context, projection ctrlclien
 	return nil
 }
 
-// foreignPaths returns the JSON patch paths of the entries of a
-// projection that belong to another manager: under data, every key but
-// key, and under the binaryData of a ConfigMap every key.
-func foreignPaths(object ctrlclient.Object, key string) []string {
-	data := map[string]struct{}{}
-	binary := map[string][]byte{}
-	switch typed := object.(type) {
-	case *corev1.Secret:
-		for name := range typed.Data {
-			data[name] = struct{}{}
-		}
-	case *corev1.ConfigMap:
-		for name := range typed.Data {
-			data[name] = struct{}{}
-		}
-		binary = typed.BinaryData
-	}
-	paths := make([]string, 0, len(data)+len(binary))
-	for name := range data {
-		if name != key {
-			paths = append(paths, referencePath("/data/", name))
-		}
-	}
-	for name := range binary {
-		paths = append(paths, referencePath("/binaryData/", name))
-	}
-	return paths
-}
-
 // referencePath is the JSON patch path of an entry under prefix. RFC
 // 6901: a ~ and a / in a reference are written ~0 and ~1.
 func referencePath(prefix, name string) string {
@@ -906,16 +1194,20 @@ func referencePath(prefix, name string) string {
 // and not deleted again until a projection is written under the name or
 // another Worker holds it.
 func (r *WorkerReconciler) remove(ctx context.Context, worker *v1alpha1.Worker, prototype ctrlclient.Object) error {
+	name := StoreCAName(worker)
+	if _, ok := prototype.(*corev1.Secret); ok {
+		name = StoreCredsName(worker)
+	}
+	return r.removeByName(ctx, worker, prototype, name)
+}
+
+func (r *WorkerReconciler) removeByName(ctx context.Context, worker *v1alpha1.Worker, prototype ctrlclient.Object, name string) error {
 	object, err := freshObject(prototype, r.client.Scheme())
 	if err != nil {
 		return err
 	}
 	object.SetNamespace(worker.GetNamespace())
-	if _, ok := object.(*corev1.Secret); ok {
-		object.SetName(StoreCredsName(worker))
-	} else {
-		object.SetName(StoreCAName(worker))
-	}
+	object.SetName(name)
 	key := projectionKey(object)
 	r.memory.Lock()
 	uid, found := r.known[key]
@@ -930,23 +1222,60 @@ func (r *WorkerReconciler) remove(ctx context.Context, worker *v1alpha1.Worker, 
 	if absent {
 		r.memory.Lock()
 		r.known[key] = worker.GetUID()
+		delete(r.memo, memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: kindOf(object), objName: name})
 		r.memory.Unlock()
 	}
 	return nil
 }
 
+func (r *WorkerReconciler) memoMatches(k memoKey, ownerUID, objUID apitypes.UID, rv string, hash [sha256.Size]byte) bool {
+	if ownerUID == "" || objUID == "" || rv == "" {
+		return false
+	}
+	r.memory.Lock()
+	entry, ok := r.memo[k]
+	r.memory.Unlock()
+	return ok && entry.ownerUID == ownerUID && entry.objUID == objUID && entry.rv == rv && entry.specHash == hash
+}
+
+func (r *WorkerReconciler) memoStore(k memoKey, ownerUID, objUID apitypes.UID, rv string, hash [sha256.Size]byte) {
+	if ownerUID == "" || objUID == "" || rv == "" {
+		return
+	}
+	r.memory.Lock()
+	r.memo[k] = memoEntry{ownerUID: ownerUID, objUID: objUID, rv: rv, specHash: hash}
+	r.memory.Unlock()
+}
+
+func (r *WorkerReconciler) memoDelete(k memoKey) {
+	r.memory.Lock()
+	delete(r.memo, k)
+	r.memory.Unlock()
+}
+
+func (r *WorkerReconciler) evictChildMemo(ns, workerName, kind, objName string) {
+	r.memoDelete(memoKey{workerNS: ns, workerName: workerName, kind: kind, objName: objName})
+}
+
 // forget drops what was remembered for a Worker that is gone or going:
-// its projections are not written again.
+// both projection absence tracking and diff-before-SSA memo entries. When
+// worker.UID is empty (NotFound), all entries for (ns, name) are evicted.
 func (r *WorkerReconciler) forget(worker *v1alpha1.Worker) {
 	uid := worker.GetUID()
+	ns, wname := worker.GetNamespace(), worker.GetName()
 	r.memory.Lock()
 	defer r.memory.Unlock()
-	for _, name := range []string{StoreCredsName(worker), StoreCAName(worker)} {
+	for _, name := range []string{StoreCredsName(worker), StoreCAName(worker), RegistryCAName(worker)} {
 		for _, kind := range []string{"Secret", "ConfigMap"} {
-			key := kind + "/" + worker.GetNamespace() + "/" + name
-			if held, found := r.known[key]; found && held == uid {
+			key := kind + "/" + ns + "/" + name
+			if held, found := r.known[key]; found && (uid == "" || held == uid) {
 				delete(r.known, key)
 			}
+		}
+	}
+	for k, entry := range r.memo {
+		if k.workerNS == ns && k.workerName == wname && (uid == "" || entry.ownerUID == uid) {
+			delete(r.memo, k)
 		}
 	}
 }
@@ -983,6 +1312,12 @@ func (r *WorkerReconciler) claim(ctx context.Context, worker *v1alpha1.Worker, s
 			if err := r.remove(ctx, worker, &corev1.ConfigMap{}); err != nil {
 				return nil, err
 			}
+			if err := r.removeByName(ctx, worker, &corev1.ConfigMap{}, RegistryCAName(worker)); err != nil {
+				return nil, err
+			}
+		}
+		if err := r.scaleDownIfSuspended(ctx, worker); err != nil {
+			return nil, err
 		}
 		return nil, r.writeStatus(ctx, worker, unavailable(reason, storeName), "", "")
 	}
@@ -1007,7 +1342,11 @@ func (r *WorkerReconciler) writeWith(ctx context.Context, worker *v1alpha1.Worke
 // optional fleet status fields. The generation is complete: the outcome
 // for it is known, and only an event on another object changes it.
 func (r *WorkerReconciler) writeStatus(ctx context.Context, worker *v1alpha1.Worker, conditions []v1alpha1.Condition, storeName, prefix string, applyStatus ...func(StatusNext)) error {
-	_, err := WriteStatus(ctx, r.client, worker, true, func(status StatusNext) {
+	return r.writeStatusWithCompleted(ctx, worker, conditions, storeName, prefix, true, applyStatus...)
+}
+
+func (r *WorkerReconciler) writeStatusWithCompleted(ctx context.Context, worker *v1alpha1.Worker, conditions []v1alpha1.Condition, storeName, prefix string, completed bool, applyStatus ...func(StatusNext)) error {
+	_, err := WriteStatus(ctx, r.client, worker, completed, func(status StatusNext) {
 		bound := status.Object.(*v1alpha1.Worker)
 		if pinned(worker) == "" && storeName != "" {
 			bound.Status.StoreName = &storeName

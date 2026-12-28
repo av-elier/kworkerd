@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -101,6 +102,79 @@ func freshObject(probe ctrlclient.Object, scheme *runtime.Scheme) (ctrlclient.Ob
 		return nil, err
 	}
 	return object.(ctrlclient.Object), nil
+}
+
+// projectionSnapshot holds metadata read via PartialObjectMetadata so Secret
+// values are never decoded into controller memory.
+type projectionSnapshot struct {
+	kind        string
+	ns          string
+	name        string
+	state       State
+	uid         apitypes.UID
+	rv          string
+	controlled  bool
+	labels      map[string]string
+	annotations map[string]string
+}
+
+// classifyMeta probes ns/name of the given core/v1 kind ("Secret" or
+// "ConfigMap") using metav1.PartialObjectMetadata with an explicit full GVK so
+// Secret .data is never decoded into Go memory.
+func classifyMeta(ctx context.Context, reader ctrlclient.Reader, owner ctrlclient.Object, kind, ns, name string) (projectionSnapshot, error) {
+	meta := &metav1.PartialObjectMetadata{}
+	meta.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind(kind))
+	err := reader.Get(ctx, apitypes.NamespacedName{Namespace: ns, Name: name}, meta)
+	if apierrors.IsNotFound(err) {
+		return projectionSnapshot{kind: kind, ns: ns, name: name, state: Missing}, nil
+	}
+	if err != nil {
+		return projectionSnapshot{}, fmt.Errorf("reading %s %s/%s metadata: %w", kind, ns, name, err)
+	}
+	snap := projectionSnapshot{
+		kind:        kind,
+		ns:          ns,
+		name:        name,
+		uid:         meta.GetUID(),
+		rv:          meta.GetResourceVersion(),
+		controlled:  metav1.IsControlledBy(meta, owner),
+		labels:      copyStringMap(meta.GetLabels()),
+		annotations: copyStringMap(meta.GetAnnotations()),
+	}
+	if IsManaged(meta, owner) {
+		snap.state = Managed
+	} else {
+		snap.state = Foreign
+	}
+	return snap, nil
+}
+
+func copyStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func mergeStringMaps(existing, desired map[string]string) map[string]string {
+	out := make(map[string]string, len(existing)+len(desired))
+	for k, v := range existing {
+		out[k] = v
+	}
+	for k, v := range desired {
+		out[k] = v
+	}
+	return out
+}
+
+func foreignProjectionCondition(snap projectionSnapshot) *v1alpha1.Condition {
+	return conditionPointer(NewCondition(CondReady, False, ReasonForeignObject, fmt.Sprintf(
+		"the %s %s/%s, under the name of a projection, is not managed by this Worker and cannot be replaced: remove or rename it",
+		snap.kind, snap.ns, snap.name)))
 }
 
 // Classify reads the object of the name and namespace of probe and tells

@@ -3,12 +3,16 @@ package objstore
 import (
 	"bytes"
 	"context"
+	// #nosec G501 -- test verifies AWS S3 DeleteObjects Content-MD5 header.
+	"crypto/md5"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -152,14 +157,41 @@ func TestPurgeS3PaginationSpecialKeysAndGuards(t *testing.T) {
 				return
 			}
 			if r.Method == http.MethodDelete {
-				key := strings.TrimPrefix(r.URL.Path, "/s3proxy/mybucket/")
-				deleted = append(deleted, key)
-				delete(objects, key)
-				if strings.HasSuffix(key, "d/4") {
-					w.WriteHeader(http.StatusNotFound)
+				t.Errorf("unexpected single-object DELETE %s; expected POST /?delete=", r.URL.Path)
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			if r.Method == http.MethodPost && r.URL.Query().Has("delete") {
+				body, _ := io.ReadAll(r.Body)
+				// #nosec G401 -- test verifies AWS S3 DeleteObjects Content-MD5 header.
+				sum := md5.Sum(body)
+				if wantMD5 := base64.StdEncoding.EncodeToString(sum[:]); r.Header.Get("Content-MD5") != wantMD5 {
+					t.Errorf("Content-MD5 = %q, want %q", r.Header.Get("Content-MD5"), wantMD5)
+				}
+				if r.Header.Get("Content-Type") != "application/xml" {
+					t.Errorf("Content-Type = %q, want application/xml", r.Header.Get("Content-Type"))
+				}
+				var reqXML struct {
+					Quiet   bool `xml:"Quiet"`
+					Objects []struct {
+						Key string `xml:"Key"`
+					} `xml:"Object"`
+				}
+				if err := xml.Unmarshal(body, &reqXML); err != nil {
+					t.Errorf("invalid DeleteObjects XML %q: %v", string(body), err)
+					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				w.WriteHeader(http.StatusNoContent)
+				if !reqXML.Quiet {
+					t.Errorf("expected <Quiet>true</Quiet> in %q", string(body))
+				}
+				for _, obj := range reqXML.Objects {
+					deleted = append(deleted, obj.Key)
+					delete(objects, obj.Key)
+				}
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`<DeleteResult/>`))
 			}
 		}))
 		t.Cleanup(srv.Close)
@@ -197,6 +229,23 @@ func TestPurgeS3PaginationSpecialKeysAndGuards(t *testing.T) {
 				var deletes []string
 				page := 0
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodPost && r.URL.Query().Has("delete") {
+						body, _ := io.ReadAll(r.Body)
+						var reqXML struct {
+							Objects []struct {
+								Key string `xml:"Key"`
+							} `xml:"Object"`
+						}
+						if err := xml.Unmarshal(body, &reqXML); err == nil {
+							for _, obj := range reqXML.Objects {
+								deletes = append(deletes, obj.Key)
+							}
+						}
+						w.Header().Set("Content-Type", "application/xml")
+						w.WriteHeader(http.StatusOK)
+						_, _ = w.Write([]byte(`<DeleteResult/>`))
+						return
+					}
 					if r.Method == http.MethodDelete {
 						deletes = append(deletes, r.URL.Path)
 						w.WriteHeader(http.StatusNoContent)
@@ -329,6 +378,190 @@ func TestPurgeS3PaginationSpecialKeysAndGuards(t *testing.T) {
 		epu, _ := url.Parse(epSrv.URL)
 		if _, err := PurgeS3(t.Context(), &BucketTarget{Scheme: "http", Host: epu.Host, PathStyle: true, Bucket: "mybucket", Region: "us-east-1"}, creds, prefix, 10); err == nil {
 			t.Fatal("expected empty-page cap error")
+		}
+	})
+
+	t.Run("batched DeleteObjects 2500 keys partial error bad XML redirect and 10k scale", func(t *testing.T) {
+		const canary = "CANARY_S3_ERR_MSG"
+		// 2,500 keys across 3 pages -> 3 POST /?delete= batches, 0 single DELETEs.
+		var batchCount, singleDeletes atomic.Int64
+		var mu sync.Mutex
+		var gotBatchSizes []int
+		var specialSeen bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete {
+				singleDeletes.Add(1)
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			if r.Method == http.MethodPost && r.URL.Query().Has("delete") {
+				batchCount.Add(1)
+				body, _ := io.ReadAll(r.Body)
+				// #nosec G401 -- test verifies AWS S3 DeleteObjects Content-MD5 header.
+				sum := md5.Sum(body)
+				if r.Header.Get("Content-MD5") != base64.StdEncoding.EncodeToString(sum[:]) {
+					t.Errorf("bad Content-MD5")
+				}
+				var reqXML struct {
+					Objects []struct {
+						Key string `xml:"Key"`
+					} `xml:"Object"`
+				}
+				if err := xml.Unmarshal(body, &reqXML); err != nil {
+					t.Errorf("invalid XML: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				gotBatchSizes = append(gotBatchSizes, len(reqXML.Objects))
+				for _, obj := range reqXML.Objects {
+					if strings.HasSuffix(obj.Key, "a&b<c>.txt") {
+						specialSeen = true
+					}
+				}
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/xml")
+				_, _ = w.Write([]byte(`<DeleteResult/>`))
+				return
+			}
+			tok := r.URL.Query().Get("continuation-token")
+			var start, count int
+			next := ""
+			switch tok {
+			case "":
+				start, count, next = 0, 1000, "p2"
+			case "p2":
+				start, count, next = 1000, 1000, "p3"
+			case "p3":
+				start, count, next = 2000, 500, ""
+			}
+			var b strings.Builder
+			b.WriteString(`<ListBucketResult>`)
+			if next != "" {
+				fmt.Fprintf(&b, `<IsTruncated>true</IsTruncated><NextContinuationToken>%s</NextContinuationToken>`, next)
+			} else {
+				b.WriteString(`<IsTruncated>false</IsTruncated>`)
+			}
+			for i := 0; i < count; i++ {
+				key := fmt.Sprintf("%sobj-%04d", prefix, start+i)
+				if start == 0 && i == 0 {
+					key = prefix + "a&b<c>.txt"
+				}
+				b.WriteString(`<Contents><Key>`)
+				_ = xml.EscapeText(&b, []byte(key))
+				b.WriteString(`</Key></Contents>`)
+			}
+			b.WriteString(`</ListBucketResult>`)
+			_, _ = w.Write([]byte(b.String()))
+		}))
+		t.Cleanup(srv.Close)
+		u, _ := url.Parse(srv.URL)
+		res, err := PurgeS3(t.Context(), &BucketTarget{Scheme: "http", Host: u.Host, PathStyle: true, Bucket: "mybucket", Region: "us-east-1", HTTP: srv.Client()}, creds, prefix, 1000)
+		if err != nil {
+			t.Fatalf("2500-key PurgeS3 err: %v", err)
+		}
+		if res.Deleted != 2500 || res.Pages != 3 || batchCount.Load() != 3 || singleDeletes.Load() != 0 || !specialSeen {
+			t.Fatalf("res=%+v batches=%d singles=%d sizes=%v special=%v", res, batchCount.Load(), singleDeletes.Load(), gotBatchSizes, specialSeen)
+		}
+
+		// Partial <Error> returns sanitized error with zero key/message leak.
+		partialSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				_, _ = fmt.Fprintf(w, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>%sk1</Key></Contents><Contents><Key>%sk2</Key></Contents><Contents><Key>%sk3</Key></Contents></ListBucketResult>`, prefix, prefix, prefix)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `<DeleteResult><Error><Key>%sk2</Key><Code>AccessDenied</Code><Message>%s</Message></Error></DeleteResult>`, prefix, canary)
+		}))
+		t.Cleanup(partialSrv.Close)
+		pu, _ := url.Parse(partialSrv.URL)
+		pRes, err := PurgeS3(t.Context(), &BucketTarget{Scheme: "http", Host: pu.Host, PathStyle: true, Bucket: "mybucket", Region: "us-east-1", HTTP: partialSrv.Client()}, creds, prefix, 1000)
+		if err == nil || !strings.Contains(err.Error(), "1 object(s) failed") || pRes.Deleted != 2 {
+			t.Fatalf("partial error = (%+v, %v), want deleted=2 and '1 object(s) failed'", pRes, err)
+		}
+		if strings.Contains(err.Error(), canary) || strings.Contains(err.Error(), "k2") {
+			t.Fatalf("partial error leaked canary/key: %v", err)
+		}
+
+		// Invalid XML on HTTP 200 fails closed without incrementing res.Deleted.
+		badXMLSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				_, _ = fmt.Fprintf(w, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>%sk1</Key></Contents></ListBucketResult>`, prefix)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`<DeleteResult><broken`))
+		}))
+		t.Cleanup(badXMLSrv.Close)
+		bu, _ := url.Parse(badXMLSrv.URL)
+		bRes, err := PurgeS3(t.Context(), &BucketTarget{Scheme: "http", Host: bu.Host, PathStyle: true, Bucket: "mybucket", Region: "us-east-1", HTTP: badXMLSrv.Client()}, creds, prefix, 1000)
+		if err == nil || bRes.Deleted != 0 || !strings.Contains(err.Error(), "response XML was invalid") {
+			t.Fatalf("bad XML = (%+v, %v)", bRes, err)
+		}
+
+		// Redirect on POST /?delete= refused.
+		var redirHit atomic.Int64
+		redirDst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { redirHit.Add(1) }))
+		t.Cleanup(redirDst.Close)
+		redirBatchSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				_, _ = fmt.Fprintf(w, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>%sk1</Key></Contents></ListBucketResult>`, prefix)
+				return
+			}
+			http.Redirect(w, r, redirDst.URL, http.StatusFound)
+		}))
+		t.Cleanup(redirBatchSrv.Close)
+		ru, _ := url.Parse(redirBatchSrv.URL)
+		if _, err := PurgeS3(t.Context(), &BucketTarget{Scheme: "http", Host: ru.Host, PathStyle: true, Bucket: "mybucket", Region: "us-east-1", HTTP: redirBatchSrv.Client()}, creds, prefix, 1000); err == nil || !strings.Contains(err.Error(), "refused redirect") || redirHit.Load() != 0 {
+			t.Fatalf("batch redirect err=%v hits=%d", err, redirHit.Load())
+		}
+
+		// Single key > maxBytes fails cleanly without infinite loop.
+		if _, err := chunkS3DeleteBatches([]string{prefix + strings.Repeat("x", 200)}, 1000, 100); err == nil {
+			t.Fatal("expected single oversized key error")
+		}
+		// Chunking splits by both maxKeys and maxBytes.
+		byCount, err := chunkS3DeleteBatches([]string{"a", "b", "c", "d", "e"}, 2, 1024)
+		if err != nil || len(byCount) != 3 || len(byCount[0].keys) != 2 || len(byCount[1].keys) != 2 || len(byCount[2].keys) != 1 {
+			t.Fatalf("chunk byCount = (%d batches, %v)", len(byCount), err)
+		}
+		byBytes, err := chunkS3DeleteBatches([]string{prefix + "111111", prefix + "222222", prefix + "333333"}, 100, 120)
+		if err != nil || len(byBytes) < 2 {
+			t.Fatalf("chunk byBytes = (%d batches, %v), want >= 2", len(byBytes), err)
+		}
+
+		// 10,000-object purge finishes well under 15s (10 batches).
+		start := time.Now()
+		scaleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Query().Has("delete") {
+				_, _ = io.Copy(io.Discard, r.Body)
+				_, _ = w.Write([]byte(`<DeleteResult/>`))
+				return
+			}
+			pageNum := 0
+			if tok := r.URL.Query().Get("continuation-token"); tok != "" {
+				_, _ = fmt.Sscanf(tok, "p%d", &pageNum)
+			}
+			var b strings.Builder
+			b.WriteString(`<ListBucketResult>`)
+			if pageNum < 9 {
+				fmt.Fprintf(&b, `<IsTruncated>true</IsTruncated><NextContinuationToken>p%d</NextContinuationToken>`, pageNum+1)
+			} else {
+				b.WriteString(`<IsTruncated>false</IsTruncated>`)
+			}
+			for i := 0; i < 1000; i++ {
+				fmt.Fprintf(&b, `<Contents><Key>%sp%d/o%04d</Key></Contents>`, prefix, pageNum, i)
+			}
+			b.WriteString(`</ListBucketResult>`)
+			_, _ = w.Write([]byte(b.String()))
+		}))
+		t.Cleanup(scaleSrv.Close)
+		su, _ := url.Parse(scaleSrv.URL)
+		sRes, err := PurgeS3(t.Context(), &BucketTarget{Scheme: "http", Host: su.Host, PathStyle: true, Bucket: "mybucket", Region: "us-east-1", HTTP: scaleSrv.Client()}, creds, prefix, 1000)
+		if err != nil || sRes.Deleted != 10000 || sRes.Pages != 10 {
+			t.Fatalf("10k S3 purge = (%+v, %v)", sRes, err)
+		}
+		if elapsed := time.Since(start); elapsed > 15*time.Second {
+			t.Fatalf("10k S3 purge took %s, want < 15s", elapsed)
 		}
 	})
 
@@ -513,14 +746,20 @@ func TestPurgeGCSAndMetadataLoader(t *testing.T) {
 			"prod.v1/ns/w2/keep":  true,
 		}
 		page := 0
+		var mu sync.Mutex
 		var deleted []string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer tok-ok" {
 				t.Errorf("unexpected auth header: %q", r.Header.Get("Authorization"))
 			}
 			if r.Method == http.MethodGet {
+				mu.Lock()
+				curPage := page
 				if page == 0 {
 					page++
+				}
+				mu.Unlock()
+				if curPage == 0 {
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"nextPageToken": "p2",
 						"items":         []map[string]string{{"name": prefix + "a/1"}, {"name": prefix + "b/2"}},
@@ -537,9 +776,11 @@ func TestPurgeGCSAndMetadataLoader(t *testing.T) {
 			}
 			if r.Method == http.MethodDelete {
 				esc := r.URL.EscapedPath()
-				deleted = append(deleted, esc)
 				name, _ := url.PathUnescape(strings.TrimPrefix(esc, "/storage/v1/b/my-gcs/o/"))
+				mu.Lock()
+				deleted = append(deleted, esc)
 				delete(objects, name)
+				mu.Unlock()
 				if strings.Contains(esc, "c%2F3") {
 					w.WriteHeader(http.StatusNotFound)
 					return
@@ -669,11 +910,14 @@ func TestPurgeGCSAndMetadataLoader(t *testing.T) {
 				name = "later-page"
 			}
 			t.Run(name, func(t *testing.T) {
+				var mu sync.Mutex
 				var deletes []string
 				page := 0
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.Method == http.MethodDelete {
+						mu.Lock()
 						deletes = append(deletes, r.URL.EscapedPath())
+						mu.Unlock()
 						w.WriteHeader(http.StatusNoContent)
 						return
 					}
@@ -711,6 +955,173 @@ func TestPurgeGCSAndMetadataLoader(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+
+	t.Run("GCS concurrency 10k per-page refresh singleflight 401 and cancel on 500", func(t *testing.T) {
+		// (a) 10,000 objects across 10 pages with per-page token refresh & 1 < maxInFlight <= 16.
+		var inFlight, maxInFlight, tokenCalls atomic.Int64
+		start := time.Now()
+		scaleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete {
+				cur := inFlight.Add(1)
+				for {
+					prev := maxInFlight.Load()
+					if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				time.Sleep(100 * time.Microsecond)
+				inFlight.Add(-1)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			pageNum := 0
+			if tok := r.URL.Query().Get("pageToken"); tok != "" {
+				_, _ = fmt.Sscanf(tok, "p%d", &pageNum)
+			}
+			items := make([]map[string]string, 1000)
+			for i := 0; i < 1000; i++ {
+				items[i] = map[string]string{"name": fmt.Sprintf("%sp%d/o%04d", prefix, pageNum, i)}
+			}
+			resp := map[string]any{"items": items}
+			if pageNum < 9 {
+				resp["nextPageToken"] = fmt.Sprintf("p%d", pageNum+1)
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		}))
+		t.Cleanup(scaleSrv.Close)
+		res, err := PurgeGCS(t.Context(), &GCSTarget{
+			BaseURL: scaleSrv.URL, Bucket: "my-gcs",
+			Token: func(context.Context) (string, error) {
+				return fmt.Sprintf("tok-%d", tokenCalls.Add(1)), nil
+			},
+			HTTP: scaleSrv.Client(),
+		}, prefix, 1000)
+		if err != nil || res.Deleted != 10000 || res.Pages != 10 {
+			t.Fatalf("10k GCS purge = (%+v, %v)", res, err)
+		}
+		if elapsed := time.Since(start); elapsed > 15*time.Second {
+			t.Fatalf("10k GCS purge took %s, want < 15s", elapsed)
+		}
+		if mf := maxInFlight.Load(); mf < 2 || mf > DefaultGCSDeleteConcurrency {
+			t.Fatalf("maxInFlight = %d, want in [2, %d]", mf, DefaultGCSDeleteConcurrency)
+		}
+		if tokenCalls.Load() != 10 {
+			t.Fatalf("tokenCalls = %d, want 10 (one refresh per page)", tokenCalls.Load())
+		}
+
+		// (b) Concurrent 401 across 16 workers collapses to 1 InvalidateToken + 1 Token refresh.
+		var tokSeq, invCalls atomic.Int64
+		var authMu sync.Mutex
+		var hit401 int
+		authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				items := make([]map[string]string, 16)
+				for i := range items {
+					items[i] = map[string]string{"name": fmt.Sprintf("%sauth-%d", prefix, i)}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+				return
+			}
+			if r.Header.Get("Authorization") == "Bearer tok-1" {
+				authMu.Lock()
+				hit401++
+				authMu.Unlock()
+				time.Sleep(15 * time.Millisecond)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if r.Header.Get("Authorization") != "Bearer tok-2" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		t.Cleanup(authSrv.Close)
+		authRes, err := PurgeGCS(t.Context(), &GCSTarget{
+			BaseURL: authSrv.URL, Bucket: "my-gcs",
+			Token: func(context.Context) (string, error) {
+				return fmt.Sprintf("tok-%d", tokSeq.Add(1)), nil
+			},
+			InvalidateToken: func() { invCalls.Add(1) },
+			HTTP:            authSrv.Client(),
+		}, prefix, 16)
+		if err != nil || authRes.Deleted != 16 {
+			t.Fatalf("GCS 401 singleflight purge = (%+v, %v)", authRes, err)
+		}
+		if invCalls.Load() != 1 || tokSeq.Load() != 2 {
+			t.Fatalf("expected 1 invalidate and 2 total token fetches, got inv=%d tok=%d (hit401=%d)", invCalls.Load(), tokSeq.Load(), hit401)
+		}
+
+		// (c) HTTP 500 cancels sibling deletes promptly and returns sanitized error.
+		var delHits atomic.Int64
+		cancelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				items := make([]map[string]string, 200)
+				for i := range items {
+					items[i] = map[string]string{"name": fmt.Sprintf("%sc-%03d", prefix, i)}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+				return
+			}
+			n := delHits.Add(1)
+			if n == 1 {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		t.Cleanup(cancelSrv.Close)
+		cancelStart := time.Now()
+		_, err = PurgeGCS(t.Context(), &GCSTarget{
+			BaseURL: cancelSrv.URL, Bucket: "my-gcs",
+			Token: func(context.Context) (string, error) { return "tok", nil },
+			HTTP:  cancelSrv.Client(),
+		}, prefix, 200)
+		if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+			t.Fatalf("expected HTTP 500 cancel error, got %v", err)
+		}
+		if delHits.Load() >= 100 || time.Since(cancelStart) > time.Second {
+			t.Fatalf("sibling cancel ineffective: hits=%d elapsed=%s", delHits.Load(), time.Since(cancelStart))
+		}
+
+		// (d) TokenCache.Invalidate evicts an unexpired cached token.
+		rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkcs8, err := x509.MarshalPKCS8PrivateKey(rsaKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sa := &ServiceAccount{
+			ClientEmail: "inv@example.iam.gserviceaccount.com",
+			PrivateKey:  string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})),
+		}
+		var oauthCalls atomic.Int64
+		oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := oauthCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": fmt.Sprintf("cached-%d", n), "expires_in": 3600})
+		}))
+		t.Cleanup(oauthSrv.Close)
+		tc := &TokenCache{TokenURL: oauthSrv.URL, HTTP: oauthSrv.Client()}
+		t1, err := tc.Token(t.Context(), sa)
+		if err != nil || t1 != "cached-1" {
+			t.Fatalf("t1 = (%q, %v)", t1, err)
+		}
+		t1b, err := tc.Token(t.Context(), sa)
+		if err != nil || t1b != "cached-1" || oauthCalls.Load() != 1 {
+			t.Fatalf("expected cache hit, got (%q, %v, calls=%d)", t1b, err, oauthCalls.Load())
+		}
+		tc.Invalidate(sa)
+		t2, err := tc.Token(t.Context(), sa)
+		if err != nil || t2 != "cached-2" || oauthCalls.Load() != 2 {
+			t.Fatalf("expected refresh after Invalidate, got (%q, %v, calls=%d)", t2, err, oauthCalls.Load())
 		}
 	})
 

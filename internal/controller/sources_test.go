@@ -46,16 +46,16 @@ func TestSourceEventsAreMapped(t *testing.T) {
 		Status: v1alpha1.WorkerStatus{StoreName: &other.Name}}
 	reader := indexedBuilder(t, first, second, other, plain, pinned, naming, elsewhere).Build()
 
-	source := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: probeNamespace, Name: "source"}}
+	source := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: probeNamespace, Name: "source"}}
 	names := []string{}
-	for _, request := range sourceToStores(reader)(t.Context(), source) {
+	for _, request := range sourceToStores(reader)(t.Context(), "Secret", source) {
 		names = append(names, request.Name)
 	}
 	sort.Strings(names)
 	if got, want := strings.Join(names, ","), "first,second"; got != want {
 		t.Fatalf("the event on the Secret reaches %q, want %q", got, want)
 	}
-	got := sourceToWorkers(reader)(t.Context(), source)
+	got := sourceToWorkers(reader)(t.Context(), "Secret", source)
 	keys := []string{}
 	for _, request := range got {
 		keys = append(keys, request.Namespace+"/"+request.Name)
@@ -63,27 +63,30 @@ func TestSourceEventsAreMapped(t *testing.T) {
 	if strings.Join(keys, ",") != "tenants/pinned,tenants/naming" {
 		t.Fatalf("the event on the Secret reaches %v, want the Worker pinned to first and the Worker that names second", keys)
 	}
-	// A Secret of another namespace, one no store names, and a ConfigMap
-	// no store names reach nothing.
-	for _, unknown := range []ctrlclient.Object{
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "source"}},
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: probeNamespace, Name: "unknown"}},
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: probeNamespace, Name: "source"}},
-		&v1alpha1.ClusterStore{ObjectMeta: metav1.ObjectMeta{Name: "first"}},
+	// A Secret of another namespace, one no store names, a ConfigMap
+	// no store names, and an unrelated kind reach nothing.
+	for _, tc := range []struct {
+		kind string
+		obj  ctrlclient.Object
+	}{
+		{"Secret", &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "source"}}},
+		{"Secret", &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: probeNamespace, Name: "unknown"}}},
+		{"ConfigMap", &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: probeNamespace, Name: "source"}}},
+		{"ClusterStore", &v1alpha1.ClusterStore{ObjectMeta: metav1.ObjectMeta{Name: "first"}}},
 	} {
-		if got := sourceToStores(reader)(t.Context(), unknown); len(got) != 0 {
-			t.Errorf("an event on %T %s/%s reaches %v, want nothing", unknown, unknown.GetNamespace(), unknown.GetName(), got)
+		if got := sourceToStores(reader)(t.Context(), tc.kind, tc.obj); len(got) != 0 {
+			t.Errorf("an event on %s %s/%s reaches %v, want nothing", tc.kind, tc.obj.GetNamespace(), tc.obj.GetName(), got)
 		}
 	}
 	// The ConfigMap of the CA bundle reaches the two stores that name it
 	// and the Worker of the one that is not in Workload Identity mode.
-	bundle := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: probeNamespace, Name: "ca"}}
-	if got := sourceToStores(reader)(t.Context(), bundle); len(got) != 2 {
+	bundle := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: probeNamespace, Name: "ca"}}
+	if got := sourceToStores(reader)(t.Context(), "ConfigMap", bundle); len(got) != 2 {
 		t.Fatalf("the event on the ConfigMap reaches %v, want first and other", got)
 	}
 	// The Worker of the other namespace: it is pinned to other, and the
 	// ConfigMap is the bundle of other.
-	if got := sourceToWorkers(reader)(t.Context(), bundle); len(got) != 2 {
+	if got := sourceToWorkers(reader)(t.Context(), "ConfigMap", bundle); len(got) != 2 {
 		t.Fatalf("the event on the ConfigMap reaches %v, want the Worker of first and the Worker of other", got)
 	}
 }
@@ -160,39 +163,66 @@ func TestRefChangedPredicateAndMapping(t *testing.T) {
 			},
 		},
 	}
-	reader := indexedBuilder(t, w).Build()
-	secReqs := refOrSourceToWorkers(reader)(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "tenants", Name: "ref-sec"}})
+	ociW := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenants", Name: "oci-wk", UID: "ociuid"},
+		Spec: v1alpha1.WorkerSpec{
+			Source: v1alpha1.WorkerSource{OCI: &v1alpha1.WorkerSourceOCI{Reference: "reg.example/a@sha256:" + strings.Repeat("a", 64)}},
+		},
+	}
+	reader := indexedBuilder(t, w, ociW).Build()
+	regCA := types.NamespacedName{Namespace: "kworkerd-system", Name: "reg-ca"}
+	mapper := refOrSourceToWorkers(reader, regCA)
+	secReqs := mapper(t.Context(), "Secret", &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: "tenants", Name: "ref-sec"}})
 	if len(secReqs) != 1 || secReqs[0].Namespace != "tenants" || secReqs[0].Name != "wk" {
 		t.Fatalf("secret ref mapping = %+v", secReqs)
 	}
-	cmReqs := refOrSourceToWorkers(reader)(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "tenants", Name: "ref-cm"}})
+	cmReqs := mapper(t.Context(), "ConfigMap", &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: "tenants", Name: "ref-cm"}})
 	if len(cmReqs) != 1 || cmReqs[0].Name != "wk" {
 		t.Fatalf("cm ref mapping = %+v", cmReqs)
 	}
 	// Owned ConfigMap (also referenced in configMapRefs) deduplicates to 1 request.
-	ownedCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+	ownedCM := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
 		Namespace:       "tenants",
 		Name:            "ref-cm",
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(w, v1alpha1.GroupVersion.WithKind("Worker"))},
 	}}
-	dedupReqs := refOrSourceToWorkers(reader)(t.Context(), ownedCM)
+	dedupReqs := mapper(t.Context(), "ConfigMap", ownedCM)
 	if len(dedupReqs) != 1 {
 		t.Fatalf("expected deduplicated 1 request for owned+referenced ConfigMap, got %+v", dedupReqs)
 	}
-	// Owned-only ConfigMap (not listed in configMapRefs) maps via controller OwnerReference.
-	ownedOnly := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+	// Owned-only ConfigMap maps via controller OwnerReference.
+	ownedOnly := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
 		Namespace:       "tenants",
 		Name:            "wk-source",
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(w, v1alpha1.GroupVersion.WithKind("Worker"))},
 	}}
-	ownedReqs := refOrSourceToWorkers(reader)(t.Context(), ownedOnly)
+	ownedReqs := mapper(t.Context(), "ConfigMap", ownedOnly)
 	if len(ownedReqs) != 1 || ownedReqs[0].Namespace != "tenants" || ownedReqs[0].Name != "wk" {
 		t.Fatalf("expected owned-only ConfigMap to map to tenants/wk, got %+v", ownedReqs)
 	}
+	// Owned-only Secret (e.g. <name>-cluster-key, <name>-store-creds) maps via controller OwnerReference.
+	ownedSecret := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
+		Namespace:       "tenants",
+		Name:            "wk-cluster-key",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(w, v1alpha1.GroupVersion.WithKind("Worker"))},
+	}}
+	ownedSecReqs := mapper(t.Context(), "Secret", ownedSecret)
+	if len(ownedSecReqs) != 1 || ownedSecReqs[0].Namespace != "tenants" || ownedSecReqs[0].Name != "wk" {
+		t.Fatalf("expected owned-only Secret to map to tenants/wk, got %+v", ownedSecReqs)
+	}
+	// Operator --registry-ca-configmap wakes OCI Workers only.
+	regCAReqs := mapper(t.Context(), "ConfigMap", &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: regCA.Namespace, Name: regCA.Name}})
+	if len(regCAReqs) != 1 || regCAReqs[0].Name != "oci-wk" {
+		t.Fatalf("expected registry-ca ConfigMap to wake only oci-wk, got %+v", regCAReqs)
+	}
+	// leaderOnlyCache implements NeedLeaderElection() == true.
+	if !(leaderOnlyCache{}).NeedLeaderElection() {
+		t.Fatal("leaderOnlyCache.NeedLeaderElection() must be true")
+	}
 	// Typed nil Secret must not panic through typedPredicates.
-	tp := typedPredicates[*corev1.Secret]([]predicate.TypedPredicate[ctrlclient.Object]{pred})[0]
-	var nilSecret *corev1.Secret
-	if !tp.Update(event.TypedUpdateEvent[*corev1.Secret]{ObjectOld: nilSecret, ObjectNew: &corev1.Secret{}}) {
+	tp := typedPredicates[*metav1.PartialObjectMetadata]([]predicate.TypedPredicate[ctrlclient.Object]{pred})[0]
+	var nilMeta *metav1.PartialObjectMetadata
+	if !tp.Update(event.TypedUpdateEvent[*metav1.PartialObjectMetadata]{ObjectOld: nilMeta, ObjectNew: &metav1.PartialObjectMetadata{}}) {
 		t.Fatal("typed-nil ObjectOld must pass safely without panic")
 	}
 }

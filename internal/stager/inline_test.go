@@ -121,7 +121,6 @@ func TestStageInlineInvalidWranglerAndCompatBounds(t *testing.T) {
 		{"non-string compat date", `{"compatibility_date":20260101}`, stagercontract.ExitWranglerJsonInvalid},
 		{"bad calendar date", `{"compatibility_date":"2026-13-45"}`, stagercontract.ExitWranglerJsonInvalid},
 		{"below min date", `{"compatibility_date":"2024-04-02"}`, stagercontract.ExitWranglerJsonInvalid},
-		{"above max date", `{"compatibility_date":"2027-01-01"}`, stagercontract.ExitWranglerJsonInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srcDir, appDir := setupDirs(t)
@@ -144,9 +143,11 @@ func TestStageInlineInvalidWranglerAndCompatBounds(t *testing.T) {
 		})
 	}
 
-	// Both boundary dates must be accepted.
-	for _, dt := range []string{stagercontract.MinCompatibilityDate, stagercontract.MaxCompatibilityDate} {
-		t.Run("boundary "+dt, func(t *testing.T) {
+	// MinCompatibilityDate, DefaultCompatibilityDate, and future calendar dates
+	// such as 2027-01-01 are accepted by stager format validation only; runtime
+	// compatibility (today UTC and server ceiling) is enforced by workerd itself.
+	for _, dt := range []string{stagercontract.MinCompatibilityDate, stagercontract.DefaultCompatibilityDate, "2027-01-01"} {
+		t.Run("accept format "+dt, func(t *testing.T) {
 			srcDir, appDir := setupDirs(t)
 			writeFile(t, srcDir, "index.js", "export default {};\n")
 			writeFile(t, srcDir, "wrangler.json", `{"compatibility_date":"`+dt+`"}`)
@@ -156,7 +157,7 @@ func TestStageInlineInvalidWranglerAndCompatBounds(t *testing.T) {
 				SourceDir:       srcDir,
 				AppDirSizeLimit: 4096,
 			}); err != nil {
-				t.Fatalf("boundary date %s rejected: %v", dt, err)
+				t.Fatalf("date %s rejected: %v", dt, err)
 			}
 		})
 	}

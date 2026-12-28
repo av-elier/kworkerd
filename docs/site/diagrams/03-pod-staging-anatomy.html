@@ -62,7 +62,7 @@
       <div class="diag-viewport">
         <svg class="diag-svg" viewBox="0 0 1040 580" role="img" aria-describedby="plate-03-desc">
           <title>Worker Pod Anatomy, OCI Staging Pipeline, and RAM-only /app Volume</title>
-          <desc id="plate-03-desc">Layered cross-section of a PSS restricted (UID 65532, readOnlyRootFilesystem: true) Worker Pod showing stage initContainer (ContractVersion=4) pulling @sha256: via originGuardTransport and system CAs, verifying SHA-256 and sizes in disk scratch stage-tmp with os.OpenRoot, normalizing wrangler.jsonc to wrangler.json across the 19 cluster keys with no_bundle: true, compiling overlay.json into emptyDir: Memory tmpfs /app mounted read-only into cloudflare/workerd running --data-dir=/data, HTTP :8787, and HMAC cluster RPC :7000.</desc>
+          <desc id="plate-03-desc">Layered cross-section of a PSS restricted (UID 65532, readOnlyRootFilesystem: true) Worker Pod showing stage initContainer (ContractVersion=5) pulling @sha256: via originGuardTransport and system CAs, verifying SHA-256 and sizes in disk scratch stage-tmp with os.OpenRoot, normalizing wrangler.jsonc to wrangler.json across the 19 cluster keys with no_bundle: true, compiling overlay.json into emptyDir: Memory tmpfs /app mounted read-only into cloudflare/workerd running --data-dir=/data, HTTP :8787, and HMAC cluster RPC :7000.</desc>
 
           <defs>
             <pattern id="p3-pat-grid" width="24" height="24" patternUnits="userSpaceOnUse">
@@ -135,7 +135,7 @@
             <rect class="d-accent-bar" x="24" y="214" width="186" height="3"/>
             <text class="d-title d-title--sm d-title--k8s" x="34" y="235">Projected stage Inputs</text>
             <text class="d-mono d-mono--sm" x="34" y="253">&lt;name&gt;-env overlay.json</text>
-            <text class="d-mono d-mono--sm d-mono--k8s" x="34" y="270">ContractVersion = 4</text>
+            <text class="d-mono d-mono--sm d-mono--k8s" x="34" y="270">ContractVersion = 5</text>
             <text class="d-mono d-mono--sm" x="34" y="287">cm/%04d (ConfigMaps)</text>
             <text class="d-mono d-mono--sm" x="34" y="304">sec/%04d (0400 Secrets)</text>
             <text class="d-sub d-sub--muted" x="34" y="322">--env-refs-dir (stage only)</text>
@@ -166,7 +166,7 @@
           <g class="d-zone d-zone--k8s" data-steps="1 2 3 4">
             <rect class="d-zone-rect" x="266" y="64" width="734" height="224"/>
             <rect class="d-zone-tab" x="266" y="64" width="568" height="20"/>
-            <text class="d-zone-label d-zone-label--k8s" x="274" y="77">INITCONTAINER: STAGE (cmd/stager · distroless · ContractVersion=4 · 0 K8s API)</text>
+            <text class="d-zone-label d-zone-label--k8s" x="274" y="77">INITCONTAINER: STAGE (cmd/stager · distroless · ContractVersion=5 · 0 K8s API)</text>
           </g>
 
           <!-- Stage Step 1: Pull @sha256: -->
@@ -206,7 +206,7 @@
           <g class="d-node d-node--sec" data-steps="4">
             <rect class="d-box" x="280" y="214" width="440" height="62"/>
             <rect class="d-accent-bar" x="280" y="214" width="4" height="62"/>
-            <text class="d-title d-title--sm d-title--sec" x="294" y="233">4. Merge overlay.json (ContractVersion=4) -&gt; tmpfs /app</text>
+            <text class="d-title d-title--sm d-title--sec" x="294" y="233">4. Merge overlay.json (ContractVersion=5) -&gt; tmpfs /app</text>
             <text class="d-mono d-mono--sm" x="294" y="250">Precedence: wrangler vars &lt; configMapRefs &lt; vars &lt; secretRefs</text>
             <text class="d-mono d-mono--sm" x="294" y="266">os.OpenRoot cm/%04d &amp; sec/%04d · Max 2 MiB raw · 0 secret logs</text>
           </g>
@@ -382,10 +382,10 @@
 
       <ol class="diag-captions">
         <li data-caption-step="0" data-label="OVERVIEW">Complete Worker Pod cross-section: PSS restricted (UID 65532, readOnlyRootFilesystem: true) isolating OCI pull, digest verification, Wrangler normalization, RAM-only /app, and workerd runtime.</li>
-        <li data-caption-step="1" data-label="PULL @SHA256">initContainer stage (ContractVersion=4) pulls the digest-pinned @sha256: bundle over HTTPS using originGuardTransport (stripping Authorization across origin changes and A-&gt;B-&gt;A redirects) with system root CAs only.</li>
+        <li data-caption-step="1" data-label="PULL @SHA256">initContainer stage (ContractVersion=5) pulls the digest-pinned @sha256: bundle over HTTPS using originGuardTransport (stripping Authorization across origin changes and A-&gt;B-&gt;A redirects) with system root CAs only.</li>
         <li data-caption-step="2" data-label="VERIFY EXTRACT">Layers are verified for exact SHA-256 and byte size in disk-backed scratch stage-tmp before any tar entry is extracted (exit 21 on DigestMismatch); os.OpenRoot rejects symlinks, hardlinks, devices, and path traversal.</li>
         <li data-caption-step="3" data-label="WRANGLER NORM">The stager strips JSONC comments/trailing commas to emit canonical wrangler.json, enforces no_bundle: true, name=&lt;metadata.name&gt;, compatibility_date &gt;= 2024-04-03, and allows only the 19 cluster keys (+ 8 deploy-only keys).</li>
-        <li data-caption-step="4" data-label="OVERLAY -&gt; TMPFS">stage reads non-secret overlay.json (ContractVersion=4) and kernel-confined cm/%04d + 0400 sec/%04d volumes, merging vars directly into RAM-backed emptyDir: Memory (/app) with zero secret bytes on node disk.</li>
+        <li data-caption-step="4" data-label="OVERLAY -&gt; TMPFS">stage reads non-secret overlay.json (ContractVersion=5) and kernel-confined cm/%04d + 0400 sec/%04d volumes, merging vars directly into RAM-backed emptyDir: Memory (/app) with zero secret bytes on node disk.</li>
         <li data-caption-step="5" data-label="WORKERD RUN">cloudflare/workerd mounts /app read-only and /data read-write (--data-dir=/data), receives WORKERD_CLUSTER_KEY, bucket creds, and bare &lt;NAME&gt; secrets, and serves HTTP :8787 alongside HMAC-authenticated cluster RPC :7000.</li>
       </ol>
     </section>

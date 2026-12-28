@@ -60,7 +60,7 @@ func Register(ctx context.Context, mgr ctrl.Manager, direct ctrlclient.Client, h
 	if err := RegisterWorker(mgr, mgr.GetClient(), direct, holder, projection, runtimeOpts, refs); err != nil {
 		return err
 	}
-	return RegisterClusterStore(mgr, mgr.GetClient(), direct, probe, refs)
+	return RegisterClusterStoreWithConcurrency(mgr, mgr.GetClient(), direct, probe, refs, runtimeOpts.StoreConcurrency)
 }
 
 // RegisterWorker registers the controller of Worker, which reads
@@ -76,10 +76,11 @@ func Register(ctx context.Context, mgr ctrl.Manager, direct ctrlclient.Client, h
 // projects the credentials of the store into the namespace of the
 // Worker with projection.
 func RegisterWorker(mgr ctrl.Manager, client, direct ctrlclient.Client, holder *hmackey.Holder, projection ProjectionOptions, runtimeOpts RuntimeOptions, sources SourceCache) error {
+	reconciler := NewWorkerReconciler(client, direct, holder, projection, runtimeOpts)
 	blder := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Worker{}).
 		Named("worker").
-		WithOptions(ControllerOptions()).
+		WithOptions(ControllerOptionsWithConcurrency(runtimeOpts.WorkerConcurrency)).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Owns(&netv1.NetworkPolicy{}).
@@ -101,26 +102,30 @@ func RegisterWorker(mgr ctrl.Manager, client, direct ctrlclient.Client, holder *
 			builder.WithPredicates(namespaceReachesWorkers()),
 		)
 	if sources != nil {
-		blder = watchSources(blder, sources, refOrSourceToWorkers(client), refChangedPredicate())
+		var regCA types.NamespacedName
+		if runtimeOpts.RegistryCAConfigMap != "" {
+			if ns, name, err := ParseRegistryCAConfigMap(runtimeOpts.RegistryCAConfigMap); err == nil {
+				regCA = types.NamespacedName{Namespace: ns, Name: name}
+			}
+		}
+		blder = watchSourcesWithEvict(blder, sources, refOrSourceToWorkers(client, regCA), reconciler.evictChildMemo, refChangedPredicate())
 	}
-	return blder.Complete(NewWorkerReconciler(client, direct, holder, projection, runtimeOpts))
+	return blder.Complete(reconciler)
 }
 
-// RegisterClusterStore registers the controller of ClusterStore, which
-// counts through client and decides through direct. A Worker event
-// reaches the store the Worker references, so that a store under
-// deletion is looked at again when one of the Workers that hold it
-// changes or goes away, and so that its count follows its Workers. A
-// ClusterStore event reaches every other default store, since the
-// number of defaults decides whether a default store is ready. Through
-// sources, when it is not nil, a Secret or a ConfigMap of the
-// credentials reaches the stores that name it, so that the new source
-// is probed at once.
+// RegisterClusterStore registers the controller of ClusterStore with default
+// concurrency 1.
 func RegisterClusterStore(mgr ctrl.Manager, client, direct ctrlclient.Client, probe StoreProbeOptions, sources SourceCache) error {
+	return RegisterClusterStoreWithConcurrency(mgr, client, direct, probe, sources, 1)
+}
+
+// RegisterClusterStoreWithConcurrency registers the ClusterStore controller
+// with MaxConcurrentReconciles set to concurrency (values <= 0 default to 1).
+func RegisterClusterStoreWithConcurrency(mgr ctrl.Manager, client, direct ctrlclient.Client, probe StoreProbeOptions, sources SourceCache, concurrency int) error {
 	blder := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.ClusterStore{}, builder.WithPredicates(storeChanged())).
 		Named("clusterstore").
-		WithOptions(ControllerOptions()).
+		WithOptions(ControllerOptionsWithConcurrency(concurrency)).
 		Watches(&v1alpha1.Worker{}, handler.TypedEnqueueRequestsFromMapFunc(workerToStore)).
 		Watches(
 			&v1alpha1.ClusterStore{},

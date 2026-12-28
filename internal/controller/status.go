@@ -136,12 +136,16 @@ func WriteStatus(ctx context.Context, c ctrlclient.Client, object ctrlclient.Obj
 		}
 		return false, fmt.Errorf("writing the status of %s/%s: %w", object.GetNamespace(), object.GetName(), err)
 	}
-	// Write back conditions, phase, observedGeneration, and resourceVersion
-	// (other status fields set inside apply remain on the updated copy sent to
-	// the API server; each reconcile should call WriteStatus once).
+	// Write back conditions, phase, observedGeneration, Worker binding fields,
+	// and resourceVersion so subsequent writes in the same reconcile stay aligned.
 	*status.Conditions() = conditions
 	status.SetPhase(&phase)
 	status.SetObservedGeneration(updatedStatus.ObservedGeneration())
+	if w, ok := object.(*v1alpha1.Worker); ok {
+		uw := updated.(*v1alpha1.Worker)
+		w.Status.StoreName = uw.Status.StoreName
+		w.Status.BucketPrefix = uw.Status.BucketPrefix
+	}
 	object.SetResourceVersion(updated.GetResourceVersion())
 	return true, nil
 }

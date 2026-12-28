@@ -320,7 +320,7 @@
             <text class="d-sub d-sub--muted" x="734" y="398">(never mutates spec.runtime.replicas)</text>
             <text class="d-mono d-mono--sm" x="722" y="416">2. Wait: observedGen &amp; 0 workerd pods</text>
             <text class="d-mono d-mono--sm" x="722" y="434">3. Ephemeral Job &lt;name&gt;-purge:</text>
-            <text class="d-mono d-mono--sm" x="734" y="449">PSS restricted · ContractVersion=4</text>
+            <text class="d-mono d-mono--sm" x="734" y="449">PSS restricted · ContractVersion=5</text>
             <text class="d-mono d-mono--sm" x="734" y="464">backoff: 3 · deadline: 300s · no TTL</text>
             <text class="d-mono--strong d-mono--sec" x="734" y="481">Deletes strictly under prod/w1/</text>
 
@@ -389,7 +389,7 @@
         <li data-caption-step="2" data-label="TRUST &amp; CAS PROBE">Shared credentialsSecretRef forms a single trust domain; Workload Identity (EKS Pod Identity / GKE WIF, never AWS IRSA) scopes IAM to &lt;bucket&gt;/&lt;ns&gt;/*; static stores run a 6-request zero-SDK CAS probe under _kworkerd-probe/.</li>
         <li data-caption-step="3" data-label="PREFIX JAIL">Every Worker is jailed to &lt;bucket&gt;/&lt;ns&gt;/&lt;name&gt;/ with a trailing-slash boundary so sibling prefixes w10/ and w2/ are never touched; ClusterStore finalizer kworkerd.io/in-use protects referenced stores while workerCount &gt; 0.</li>
         <li data-caption-step="4" data-label="RETAIN">Under default deletionPolicy: Retain, deleting a Worker removes kworkerd.io/purge-bucket-prefix immediately with zero Jobs, GC removes managed K8s objects, and v1/ state remains intact for re-attaching under a fresh ClusterKey.</li>
-        <li data-caption-step="5" data-label="PURGE JOB">deletionPolicy: Purge refuses --cascade=foreground (PurgeFailed), scales Deployment to 0 without mutating spec.replicas, waits for 0 pods, and runs PSS-restricted &lt;name&gt;-purge Job (ContractVersion=4, no TTL) with escape annotation skip-purge-on-delete.</li>
+        <li data-caption-step="5" data-label="PURGE JOB">deletionPolicy: Purge refuses --cascade=foreground (PurgeFailed), scales Deployment to 0 without mutating spec.replicas, waits for 0 pods, and runs PSS-restricted &lt;name&gt;-purge Job (ContractVersion=5, no TTL) with escape annotation skip-purge-on-delete.</li>
       </ol>
     </section>
 

@@ -18,9 +18,9 @@ import (
 
 // TestManagerClusterKeyRequeueAndNoLeak verifies on a Workload Identity
 // ClusterStore (no credential projections) that the real controller creates
-// <name>-cluster-key, detects its deletion via the periodic requeue with no
-// external event, never regenerates it, never reads a Secret by name in the
-// Worker's namespace, and never logs the key value.
+// <name>-cluster-key, detects its deletion via the owned-Secret RefCache
+// watch (no 60s poll), never regenerates it, never reads a Secret by name in
+// the Worker's namespace, and never logs the key value.
 func TestManagerClusterKeyRequeueAndNoLeak(t *testing.T) {
 	h := controlPlane(t)
 	ns := h.NewNamespace(t)

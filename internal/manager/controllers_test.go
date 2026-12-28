@@ -208,16 +208,31 @@ func (c *countingClient) Status() ctrlclient.SubResourceWriter {
 	return &countingStatus{SubResourceClient: c.SubResource("status"), parent: c}
 }
 
-// requestCounter counts the requests to Secrets that the manager sends.
+type secretGetRecord struct {
+	name   string
+	accept string
+}
+
+// requestCounter counts Secret/ConfigMap watch/list/get and PATCH requests
+// sent by the manager.
 type requestCounter struct {
 	mu      sync.Mutex
 	watches int
 	lists   int
 	gets    int
+	patches int
+	// patchPaths records "METHOD path" for every PATCH (for idle diagnostics).
+	patchPaths []string
+	// cmWatches counts ConfigMap watches opened (e.g. standby must be 0).
+	cmWatches int
 	// namespaces are the namespaces named by the lists and the watches.
 	namespaces []string
-	// secretGetNames records "namespace/name" for each Secret GET.
+	// getNames records "namespace/name" for each Secret GET.
 	getNames []string
+	// getRecords records "namespace/name" and Accept header for each Secret GET.
+	getRecords []secretGetRecord
+	// listWatchAccepts records Accept headers on Secret and ConfigMap list/watch requests.
+	listWatchAccepts []string
 }
 
 type countingTransport struct {
@@ -242,13 +257,27 @@ func namespaceOf(req *http.Request) string {
 // records the namespace it names, empty for the whole cluster.
 func (t *countingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	t.counter.mu.Lock()
+	if req.Method == http.MethodPatch {
+		t.counter.patches++
+		t.counter.patchPaths = append(t.counter.patchPaths, req.URL.Path)
+	}
 	if strings.HasSuffix(req.URL.Path, "/secrets") {
 		if req.URL.Query().Get("watch") == "true" {
 			t.counter.watches++
 			t.counter.namespaces = append(t.counter.namespaces, namespaceOf(req))
+			t.counter.listWatchAccepts = append(t.counter.listWatchAccepts, req.Header.Get("Accept"))
 		} else if req.Method == http.MethodGet {
 			t.counter.lists++
 			t.counter.namespaces = append(t.counter.namespaces, namespaceOf(req))
+			t.counter.listWatchAccepts = append(t.counter.listWatchAccepts, req.Header.Get("Accept"))
+		}
+	}
+	if strings.HasSuffix(req.URL.Path, "/configmaps") {
+		if req.URL.Query().Get("watch") == "true" {
+			t.counter.cmWatches++
+			t.counter.listWatchAccepts = append(t.counter.listWatchAccepts, req.Header.Get("Accept"))
+		} else if req.Method == http.MethodGet {
+			t.counter.listWatchAccepts = append(t.counter.listWatchAccepts, req.Header.Get("Accept"))
 		}
 	}
 	if strings.Contains(req.URL.Path, "/secrets/") && req.Method == http.MethodGet {
@@ -256,11 +285,37 @@ func (t *countingTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		ns := namespaceOf(req)
 		parts := strings.Split(strings.Trim(req.URL.Path, "/"), "/")
 		if len(parts) > 0 {
-			t.counter.getNames = append(t.counter.getNames, ns+"/"+parts[len(parts)-1])
+			fullName := ns + "/" + parts[len(parts)-1]
+			t.counter.getNames = append(t.counter.getNames, fullName)
+			t.counter.getRecords = append(t.counter.getRecords, secretGetRecord{
+				name:   fullName,
+				accept: req.Header.Get("Accept"),
+			})
 		}
 	}
 	t.counter.mu.Unlock()
 	return t.transport.RoundTrip(req)
+}
+
+func (r *requestCounter) patchCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.patches
+}
+
+func (r *requestCounter) patchPathsSince(idx int) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if idx >= len(r.patchPaths) {
+		return nil
+	}
+	return append([]string(nil), r.patchPaths[idx:]...)
+}
+
+func (r *requestCounter) refWatchCounts() (secWatches, cmWatches int, accepts []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.watches, r.cmWatches, append([]string(nil), r.listWatchAccepts...)
 }
 
 func (r *requestCounter) secretRequests() (watches, lists, gets int, namespaces []string) {
@@ -274,6 +329,13 @@ func (r *requestCounter) secretGetNames() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.getNames...)
+}
+
+// secretGetRecords returns "namespace/name" and Accept header for each Secret GET.
+func (r *requestCounter) secretGetRecords() []secretGetRecord {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]secretGetRecord(nil), r.getRecords...)
 }
 
 // countingConfig returns a copy of the configuration whose transport

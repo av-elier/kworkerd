@@ -42,7 +42,7 @@ func TestLoadPullSecretsAndParsing(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(s1, "config.json"), []byte(cfg1), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		creds, err := loadPullSecrets(dir)
+		creds, err := loadPullSecrets(dir, "ghcr.io")
 		if err != nil {
 			t.Fatalf("loadPullSecrets failed: %v", err)
 		}
@@ -81,7 +81,10 @@ func TestLoadPullSecretsAndParsing(t *testing.T) {
 		}
 		for name, body := range badConfigs {
 			t.Run(name, func(t *testing.T) {
-				_, _, err := parseDockerConfig([]byte(body))
+				_, _, needsHelper, err := parseDockerConfig([]byte(body), "ghcr.io")
+				if err == nil && needsHelper {
+					err = failedErr("pull secret credential helpers are not supported")
+				}
 				if err == nil {
 					t.Fatalf("%s unexpectedly accepted", name)
 				}
@@ -106,7 +109,7 @@ func TestLoadPullSecretsAndParsing(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := loadPullSecrets(manyDir); stagercontract.ExitCodeOf(err) != stagercontract.ExitFailed {
+		if _, err := loadPullSecrets(manyDir, "ghcr.io"); stagercontract.ExitCodeOf(err) != stagercontract.ExitFailed {
 			t.Fatalf("expected ExitFailed for too many pull secrets, got %v", err)
 		}
 
@@ -114,7 +117,7 @@ func TestLoadPullSecretsAndParsing(t *testing.T) {
 		for i := 0; i <= MaxAuthEntries; i++ {
 			entries = append(entries, fmt.Sprintf(`"r%d.io":{"username":"u","password":"p"}`, i))
 		}
-		if _, _, err := parseDockerConfig([]byte(`{"auths":{` + strings.Join(entries, ",") + `}}`)); stagercontract.ExitCodeOf(err) != stagercontract.ExitFailed {
+		if _, _, _, err := parseDockerConfig([]byte(`{"auths":{`+strings.Join(entries, ",")+`}}`), "ghcr.io"); stagercontract.ExitCodeOf(err) != stagercontract.ExitFailed {
 			t.Fatalf("expected ExitFailed for too many auth entries, got %v", err)
 		}
 
@@ -129,8 +132,43 @@ func TestLoadPullSecretsAndParsing(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := loadPullSecrets(aggDir); stagercontract.ExitCodeOf(err) != stagercontract.ExitFailed {
+		if _, err := loadPullSecrets(aggDir, "ghcr.io"); stagercontract.ExitCodeOf(err) != stagercontract.ExitFailed {
 			t.Fatalf("expected ExitFailed for aggregate size limit, got %v", err)
+		}
+	})
+
+	t.Run("resilient credsStore credHelpers Docker Desktop empty entries and multi-secret aggregation", func(t *testing.T) {
+		// #nosec G101 -- synthetic Docker config fixtures.
+		desktopCfg := `{"credsStore":"desktop","credHelpers":{"other.io":"pass"},"auths":{"https://index.docker.io/v1/":{},"ghcr.io":{"username":"ghu","password":"ghp"}}}`
+		creds, _, needsHelper, err := parseDockerConfig([]byte(desktopCfg), "ghcr.io")
+		if err != nil || needsHelper || creds["ghcr.io"].Username != "ghu" {
+			t.Fatalf("desktop static target = (%+v, needsHelper=%v, err=%v)", creds, needsHelper, err)
+		}
+		// Empty {} entry backed by credsStore fails symmetrically when it IS the target.
+		if _, _, needsHelper, err := parseDockerConfig([]byte(desktopCfg), "registry-1.docker.io"); err != nil || !needsHelper {
+			t.Fatalf("desktop empty target = (needsHelper=%v, err=%v), want (true, nil)", needsHelper, err)
+		}
+		// Non-empty auths lacking targetLookupKey with credsStore fails symmetrically.
+		if _, _, needsHelper, err := parseDockerConfig([]byte(desktopCfg), "quay.io"); err != nil || !needsHelper {
+			t.Fatalf("desktop missing target = (needsHelper=%v, err=%v), want (true, nil)", needsHelper, err)
+		}
+		// Empty {} entry WITHOUT helper still fails closed.
+		if _, _, _, err := parseDockerConfig([]byte(`{"auths":{"ghcr.io":{}}}`), "ghcr.io"); err == nil {
+			t.Fatal("empty entry without helper must fail")
+		}
+		// Multi-secret aggregation: Secret 0000 satisfies ghcr.io even when Secret 0001 has credsStore.
+		dir := t.TempDir()
+		s0, s1 := filepath.Join(dir, "0000"), filepath.Join(dir, "0001")
+		_ = os.MkdirAll(s0, 0o750)
+		_ = os.MkdirAll(s1, 0o750)
+		_ = os.WriteFile(filepath.Join(s0, "config.json"), []byte(`{"auths":{"ghcr.io":{"username":"u0","password":"p0"}}}`), 0o600)
+		_ = os.WriteFile(filepath.Join(s1, "config.json"), []byte(`{"credsStore":"desktop","auths":{}}`), 0o600)
+		got, err := loadPullSecrets(dir, "ghcr.io")
+		if err != nil || got["ghcr.io"].Username != "u0" {
+			t.Fatalf("multi-secret aggregation = (%+v, %v)", got, err)
+		}
+		if _, err := loadPullSecrets(dir, "quay.io"); stagercontract.ExitCodeOf(err) != stagercontract.ExitFailed {
+			t.Fatalf("missing target with credsStore in Secret 0001 must fail, got %v", err)
 		}
 	})
 }
@@ -160,7 +198,7 @@ func TestLoadPullSecretsSymlinkPinning(t *testing.T) {
 		if err := os.Symlink("..data/config.json", filepath.Join(sec, "config.json")); err != nil {
 			t.Fatal(err)
 		}
-		creds, err := loadPullSecrets(base)
+		creds, err := loadPullSecrets(base, "ghcr.io")
 		if err != nil {
 			t.Fatalf("kubelet ..data Secret layout failed: %v", err)
 		}
@@ -182,7 +220,7 @@ func TestLoadPullSecretsSymlinkPinning(t *testing.T) {
 		if err := os.Symlink(outside, filepath.Join(sec, "..data")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := loadPullSecrets(base); stagercontract.ExitCodeOf(err) != stagercontract.ExitFailed {
+		if _, err := loadPullSecrets(base, "ghcr.io"); stagercontract.ExitCodeOf(err) != stagercontract.ExitFailed {
 			t.Fatalf("escaping ..data must fail with ExitFailed, got %v", err)
 		}
 	})
@@ -201,7 +239,7 @@ func TestLoadPullSecretsSymlinkPinning(t *testing.T) {
 		if err := os.Symlink(target, filepath.Join(sec, "config.json")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := loadPullSecrets(base); stagercontract.ExitCodeOf(err) != stagercontract.ExitFailed {
+		if _, err := loadPullSecrets(base, "ghcr.io"); stagercontract.ExitCodeOf(err) != stagercontract.ExitFailed {
 			t.Fatalf("direct symlink config.json must fail with ExitFailed, got %v", err)
 		}
 	})
@@ -219,6 +257,12 @@ func TestValidateWWWAuthenticateAndRedirect(t *testing.T) {
 			{"basic ok", "https://ghcr.io:443", false, []string{`Basic realm="ghcr.io"`}, false},
 			{"same-origin bearer ok", "https://ghcr.io:443", false, []string{`Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:a/b:pull"`}, false},
 			{"docker hub exception ok", dockerHubRegistryOrigin, false, []string{`Bearer realm="https://auth.docker.io/token",service="registry.docker.io"`}, false},
+			{"gitlab exception ok", gitlabRegistryOrigin, false, []string{`Bearer realm="https://gitlab.com/jwt/auth",service="container_registry"`}, false},
+			{"gitlab wrong path refused", gitlabRegistryOrigin, false, []string{`Bearer realm="https://gitlab.com/other/auth",service="container_registry"`}, true},
+			{"gitlab realm refused for other registry", "https://ghcr.io:443", false, []string{`Bearer realm="https://gitlab.com/jwt/auth"`}, true},
+			{"query inside realm refused", "https://ghcr.io:443", false, []string{`Bearer realm="https://ghcr.io/t?a=1,2",service="ghcr.io"`}, true},
+			{"trailing empty query inside realm refused", "https://ghcr.io:443", false, []string{`Bearer realm="https://ghcr.io/t?",service="ghcr.io"`}, true},
+			{"percent-encoded gitlab path refused", gitlabRegistryOrigin, false, []string{`Bearer realm="https://gitlab.com/jwt/%61uth",service="container_registry"`}, true},
 			{"cross-origin bearer refused", "https://ghcr.io:443", false, []string{`Bearer realm="https://evil.example/token"`}, true},
 			{"docker hub realm refused for other registry", "https://ghcr.io:443", false, []string{`Bearer realm="https://auth.docker.io/token"`}, true},
 			{"http bearer refused when !allowHTTP", "https://ghcr.io:443", false, []string{`Bearer realm="http://ghcr.io/token"`}, true},
@@ -226,7 +270,7 @@ func TestValidateWWWAuthenticateAndRedirect(t *testing.T) {
 			{"multiple WWW-Authenticate headers refused", "https://ghcr.io:443", false, []string{`Basic realm="a"`, `Bearer realm="https://ghcr.io/t"`}, true},
 			{"comma-combined challenges refused", "https://ghcr.io:443", false, []string{`Basic realm="a", Bearer realm="https://ghcr.io/t"`}, true},
 			{"duplicate realm refused", "https://ghcr.io:443", false, []string{`Bearer realm="https://ghcr.io/t",realm="https://evil.example/t"`}, true},
-			{"quoted comma inside realm handled", "https://ghcr.io:443", false, []string{`Bearer realm="https://ghcr.io/t?a=1,2",service="ghcr.io"`}, false},
+			{"quoted comma inside service handled", "https://ghcr.io:443", false, []string{`Bearer realm="https://ghcr.io/t",service="a,b"`}, false},
 			{"escaped quote inside param ok", "https://ghcr.io:443", false, []string{`Basic realm="a\"b"`}, false},
 		}
 		for _, tc := range cases {
@@ -236,6 +280,49 @@ func TestValidateWWWAuthenticateAndRedirect(t *testing.T) {
 					t.Fatalf("err=%v wantErr=%v", err, tc.wantErr)
 				}
 			})
+		}
+	})
+
+	t.Run("originGuardTransport enforces path pinning on built-in and allowlisted realms", func(t *testing.T) {
+		okRT := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}
+		extra, err := stagercontract.ParseAllowedBearerRealms("https://auth.corp.example/v2/token", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		glGuard := &originGuardTransport{
+			base:           roundTripFunc(func(*http.Request) (*http.Response, error) { return okRT, nil }),
+			registryOrigin: gitlabRegistryOrigin,
+			extraRealms:    extra,
+		}
+		// Allowed: GitLab exact /jwt/auth (query params on outgoing token request permitted).
+		reqOK, _ := http.NewRequest(http.MethodGet, "https://gitlab.com/jwt/auth?service=container_registry&scope=repository:a/b:pull", nil)
+		reqOK.Header.Set("Authorization", "Basic abc")
+		if _, err := glGuard.RoundTrip(reqOK); err != nil {
+			t.Fatalf("GitLab /jwt/auth unexpectedly rejected: %v", err)
+		}
+		// Rejected: wrong path on gitlab.com with Authorization header.
+		reqBadGL, _ := http.NewRequest(http.MethodGet, "https://gitlab.com/api/v4/user", nil)
+		reqBadGL.Header.Set("Authorization", "Basic abc")
+		if _, err := glGuard.RoundTrip(reqBadGL); err == nil {
+			t.Fatal("GitLab wrong path with Authorization must be rejected")
+		}
+		// Allowed: allowlisted realm exact path with query params.
+		reqCorpOK, _ := http.NewRequest(http.MethodGet, "https://auth.corp.example/v2/token?service=reg", nil)
+		reqCorpOK.Header.Set("Authorization", "Basic abc")
+		if _, err := glGuard.RoundTrip(reqCorpOK); err != nil {
+			t.Fatalf("allowlisted realm path unexpectedly rejected: %v", err)
+		}
+		// Rejected: wrong path on allowlisted realm.
+		reqCorpBad, _ := http.NewRequest(http.MethodGet, "https://auth.corp.example/admin", nil)
+		reqCorpBad.Header.Set("Authorization", "Basic abc")
+		if _, err := glGuard.RoundTrip(reqCorpBad); err == nil {
+			t.Fatal("allowlisted realm wrong path with Authorization must be rejected")
+		}
+		// Rejected: percent-encoded path bypassing exact wire path check.
+		reqEncBad, _ := http.NewRequest(http.MethodGet, "https://gitlab.com/jwt/%61uth?service=container_registry", nil)
+		reqEncBad.Header.Set("Authorization", "Basic abc")
+		if _, err := glGuard.RoundTrip(reqEncBad); err == nil {
+			t.Fatal("percent-encoded GitLab path with Authorization must be rejected")
 		}
 	})
 

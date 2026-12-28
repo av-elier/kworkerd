@@ -64,15 +64,25 @@ func sanitizeContainerStatuses(in []corev1.ContainerStatus) []corev1.ContainerSt
 	}
 	out := make([]corev1.ContainerStatus, 0, len(in))
 	for _, cs := range in {
-		clean := corev1.ContainerStatus{Name: cs.Name}
+		clean := corev1.ContainerStatus{Name: cs.Name, Ready: cs.Ready}
 		if cs.State.Waiting != nil {
 			clean.State.Waiting = &corev1.ContainerStateWaiting{Reason: whitelistWaitingReason(cs.State.Waiting.Reason)}
 		}
+		if cs.State.Running != nil {
+			// Preserve only the Running state marker (no timestamps).
+			clean.State.Running = &corev1.ContainerStateRunning{}
+		}
 		if cs.State.Terminated != nil {
-			clean.State.Terminated = &corev1.ContainerStateTerminated{ExitCode: cs.State.Terminated.ExitCode}
+			clean.State.Terminated = &corev1.ContainerStateTerminated{
+				ExitCode: cs.State.Terminated.ExitCode,
+				Reason:   whitelistTerminatedReason(cs.State.Terminated.Reason),
+			}
 		}
 		if cs.LastTerminationState.Terminated != nil {
-			clean.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{ExitCode: cs.LastTerminationState.Terminated.ExitCode}
+			clean.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{
+				ExitCode: cs.LastTerminationState.Terminated.ExitCode,
+				Reason:   whitelistTerminatedReason(cs.LastTerminationState.Terminated.Reason),
+			}
 		}
 		out = append(out, clean)
 	}
@@ -86,6 +96,13 @@ func whitelistWaitingReason(reason string) string {
 	default:
 		return ""
 	}
+}
+
+func whitelistTerminatedReason(reason string) string {
+	if reason == "OOMKilled" {
+		return "OOMKilled"
+	}
+	return ""
 }
 
 // computeReconciledDigest computes the controller-keyed HMAC digest over the
@@ -231,7 +248,9 @@ type podFailure struct {
 //  2. DigestMismatch (exit 21; collected first-by-name)
 //  3. StagingFailed with a mapped InputsReady reason (exits 10/11/12)
 //  4. Generic StagingFailed
-//  5. ImagePullBackOff
+//  5. ContainerOOMKilled (explicit Reason == "OOMKilled" on workerd container)
+//  6. WorkerdCrashLoop (CrashLoopBackOff or non-zero exit on workerd container)
+//  7. ImagePullBackOff
 //
 // First pod by sorted name wins within each tier.
 func inspectPods(ctx context.Context, reader ctrlclient.Reader, worker *v1alpha1.Worker, dep *appsv1.Deployment) (podFailure, bool, error) {
@@ -251,7 +270,7 @@ func inspectPods(ctx context.Context, reader ctrlclient.Reader, worker *v1alpha1
 	}
 	sort.Slice(podList.Items, func(i, j int) bool { return podList.Items[i].Name < podList.Items[j].Name })
 	stageSucceeded := false
-	var digestFail, inputsFail, stageFail, pullFail podFailure
+	var digestFail, inputsFail, stageFail, oomFail, crashFail, pullFail podFailure
 	for i := range podList.Items {
 		pod := &podList.Items[i]
 		if pod.DeletionTimestamp != nil {
@@ -271,71 +290,180 @@ func inspectPods(ctx context.Context, reader ctrlclient.Reader, worker *v1alpha1
 		if pf.fleetReason == ReasonStagerContractMismatch {
 			return pf, stageSucceeded, nil
 		}
-		if pf.fleetReason == ReasonDigestMismatch && digestFail.fleetReason == "" {
+		switch {
+		case pf.fleetReason == ReasonDigestMismatch && digestFail.fleetReason == "":
 			digestFail = pf
-		} else if pf.inputsReason != "" && inputsFail.inputsReason == "" {
+		case pf.inputsReason != "" && inputsFail.inputsReason == "":
 			inputsFail = pf
-		} else if pf.fleetReason == ReasonStagingFailed && stageFail.fleetReason == "" {
+		case pf.fleetReason == ReasonStagingFailed && stageFail.fleetReason == "":
 			stageFail = pf
-		} else if pf.fleetReason == ReasonImagePullBackOff && pullFail.fleetReason == "" {
+		case pf.fleetReason == ReasonContainerOOMKilled && oomFail.fleetReason == "":
+			oomFail = pf
+		case pf.fleetReason == ReasonWorkerdCrashLoop && crashFail.fleetReason == "":
+			crashFail = pf
+		case pf.fleetReason == ReasonImagePullBackOff && pullFail.fleetReason == "":
 			pullFail = pf
 		}
 	}
-	if digestFail.fleetReason != "" {
+	switch {
+	case digestFail.fleetReason != "":
 		return digestFail, stageSucceeded, nil
-	}
-	if inputsFail.inputsReason != "" {
+	case inputsFail.inputsReason != "":
 		return inputsFail, stageSucceeded, nil
-	}
-	if stageFail.fleetReason != "" {
+	case stageFail.fleetReason != "":
 		return stageFail, stageSucceeded, nil
+	case oomFail.fleetReason != "":
+		return oomFail, stageSucceeded, nil
+	case crashFail.fleetReason != "":
+		return crashFail, stageSucceeded, nil
+	default:
+		return pullFail, stageSucceeded, nil
 	}
-	return pullFail, stageSucceeded, nil
 }
 
-// classifyPodFailure inspects one Pod's init and app container statuses and
-// returns StagingFailed or ImagePullBackOff with fixed, whitelisted text only.
-// Mapped stagercontract exit codes are attached only for the stage container.
+// classifyPodFailure inspects all init and app container statuses on one Pod
+// and returns the highest-severity failure with fixed, whitelisted text only.
+// Mapped stagercontract exit codes apply only to the stage init container;
+// ContainerOOMKilled and WorkerdCrashLoop apply only to the workerd container.
+// Bare exit code 137 without Reason=="OOMKilled" is classified as
+// WorkerdCrashLoop (not OOM) so manual/node SIGKILLs do not false-positive.
 func classifyPodFailure(pod *corev1.Pod) podFailure {
-	var pullFail podFailure
+	var digestFail, inputsFail, stageFail, oomFail, crashFail, pullFail podFailure
+	record := func(pf podFailure) {
+		switch {
+		case pf.fleetReason == ReasonDigestMismatch && digestFail.fleetReason == "":
+			digestFail = pf
+		case pf.inputsReason != "" && inputsFail.inputsReason == "":
+			inputsFail = pf
+		case pf.fleetReason == ReasonStagingFailed && stageFail.fleetReason == "":
+			stageFail = pf
+		case pf.fleetReason == ReasonContainerOOMKilled && oomFail.fleetReason == "":
+			oomFail = pf
+		case pf.fleetReason == ReasonWorkerdCrashLoop && crashFail.fleetReason == "":
+			crashFail = pf
+		case pf.fleetReason == ReasonImagePullBackOff && pullFail.fleetReason == "":
+			pullFail = pf
+		}
+	}
 	for _, cs := range pod.Status.InitContainerStatuses {
 		if cs.State.Waiting != nil {
 			if w := whitelistWaitingReason(cs.State.Waiting.Reason); w == "ImagePullBackOff" || w == "ErrImagePull" || w == "InvalidImageName" {
-				if pullFail.fleetReason == "" {
-					pullFail = podFailure{
-						fleetReason: ReasonImagePullBackOff,
-						fleetMsg:    fmt.Sprintf("Pod %s init container %s is waiting: %s", pod.Name, cs.Name, w),
-					}
-				}
+				record(podFailure{
+					fleetReason: ReasonImagePullBackOff,
+					fleetMsg:    fmt.Sprintf("Pod %s init container %s is waiting: %s", pod.Name, cs.Name, w),
+				})
 			}
 			if cs.State.Waiting.Reason == "CrashLoopBackOff" && cs.LastTerminationState.Terminated != nil && cs.LastTerminationState.Terminated.ExitCode != 0 {
 				code := cs.LastTerminationState.Terminated.ExitCode
-				return initStageFailure(pod.Name, cs.Name, code, fmt.Sprintf("Pod %s init container %s failed (exit %d, CrashLoopBackOff)", pod.Name, cs.Name, code))
+				pf := initStageFailure(pod.Name, cs.Name, code, fmt.Sprintf("Pod %s init container %s failed (exit %d, CrashLoopBackOff)", pod.Name, cs.Name, code))
+				if pf.fleetReason == ReasonStagerContractMismatch {
+					return pf
+				}
+				record(pf)
 			}
 		}
 		if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
 			code := cs.State.Terminated.ExitCode
-			return initStageFailure(pod.Name, cs.Name, code, fmt.Sprintf("Pod %s init container %s exited with code %d", pod.Name, cs.Name, code))
+			pf := initStageFailure(pod.Name, cs.Name, code, fmt.Sprintf("Pod %s init container %s exited with code %d", pod.Name, cs.Name, code))
+			if pf.fleetReason == ReasonStagerContractMismatch {
+				return pf
+			}
+			record(pf)
 		}
 		if cs.State.Terminated == nil && cs.LastTerminationState.Terminated != nil && cs.LastTerminationState.Terminated.ExitCode != 0 {
 			code := cs.LastTerminationState.Terminated.ExitCode
-			return initStageFailure(pod.Name, cs.Name, code, fmt.Sprintf("Pod %s init container %s failed previously (exit %d, restarting)", pod.Name, cs.Name, code))
+			pf := initStageFailure(pod.Name, cs.Name, code, fmt.Sprintf("Pod %s init container %s failed previously (exit %d, restarting)", pod.Name, cs.Name, code))
+			if pf.fleetReason == ReasonStagerContractMismatch {
+				return pf
+			}
+			record(pf)
 		}
-	}
-	if pullFail.fleetReason != "" {
-		return pullFail
 	}
 	for _, cs := range pod.Status.ContainerStatuses {
 		if cs.State.Waiting != nil {
 			if w := whitelistWaitingReason(cs.State.Waiting.Reason); w == "ImagePullBackOff" || w == "ErrImagePull" || w == "InvalidImageName" {
-				return podFailure{
+				record(podFailure{
 					fleetReason: ReasonImagePullBackOff,
 					fleetMsg:    fmt.Sprintf("Pod %s container %s is waiting: %s", pod.Name, cs.Name, w),
+				})
+			}
+		}
+		if cs.Name != WorkerdContainerName {
+			continue
+		}
+		// Recovered/healthy container: Kubernetes never clears LastTerminationState,
+		// so ignore prior failures once Ready is true or terminated cleanly with 0.
+		if cs.Ready || (cs.State.Terminated != nil && cs.State.Terminated.ExitCode == 0) {
+			continue
+		}
+		if t := cs.State.Terminated; t != nil && t.ExitCode != 0 {
+			if whitelistTerminatedReason(t.Reason) == "OOMKilled" {
+				record(podFailure{
+					fleetReason: ReasonContainerOOMKilled,
+					fleetMsg:    fmt.Sprintf("Pod %s container %s was OOMKilled (exit %d)", pod.Name, cs.Name, t.ExitCode),
+				})
+			} else {
+				record(podFailure{
+					fleetReason: ReasonWorkerdCrashLoop,
+					fleetMsg:    fmt.Sprintf("Pod %s container %s exited with code %d", pod.Name, cs.Name, t.ExitCode),
+				})
+			}
+			continue
+		}
+		if cs.State.Waiting != nil && cs.State.Waiting.Reason == "CrashLoopBackOff" {
+			if lt := cs.LastTerminationState.Terminated; lt != nil {
+				if whitelistTerminatedReason(lt.Reason) == "OOMKilled" {
+					record(podFailure{
+						fleetReason: ReasonContainerOOMKilled,
+						fleetMsg:    fmt.Sprintf("Pod %s container %s was OOMKilled (exit %d, CrashLoopBackOff)", pod.Name, cs.Name, lt.ExitCode),
+					})
+				} else if lt.ExitCode != 0 {
+					record(podFailure{
+						fleetReason: ReasonWorkerdCrashLoop,
+						fleetMsg:    fmt.Sprintf("Pod %s container %s failed (exit %d, CrashLoopBackOff)", pod.Name, cs.Name, lt.ExitCode),
+					})
+				} else {
+					record(podFailure{
+						fleetReason: ReasonWorkerdCrashLoop,
+						fleetMsg:    fmt.Sprintf("Pod %s container %s is in CrashLoopBackOff", pod.Name, cs.Name),
+					})
 				}
+			} else {
+				record(podFailure{
+					fleetReason: ReasonWorkerdCrashLoop,
+					fleetMsg:    fmt.Sprintf("Pod %s container %s is in CrashLoopBackOff", pod.Name, cs.Name),
+				})
+			}
+			continue
+		}
+		if lt := cs.LastTerminationState.Terminated; lt != nil {
+			if whitelistTerminatedReason(lt.Reason) == "OOMKilled" {
+				record(podFailure{
+					fleetReason: ReasonContainerOOMKilled,
+					fleetMsg:    fmt.Sprintf("Pod %s container %s was OOMKilled (exit %d, restarting)", pod.Name, cs.Name, lt.ExitCode),
+				})
+			} else if lt.ExitCode != 0 {
+				record(podFailure{
+					fleetReason: ReasonWorkerdCrashLoop,
+					fleetMsg:    fmt.Sprintf("Pod %s container %s failed previously (exit %d, restarting)", pod.Name, cs.Name, lt.ExitCode),
+				})
 			}
 		}
 	}
-	return podFailure{}
+	switch {
+	case digestFail.fleetReason != "":
+		return digestFail
+	case inputsFail.inputsReason != "":
+		return inputsFail
+	case stageFail.fleetReason != "":
+		return stageFail
+	case oomFail.fleetReason != "":
+		return oomFail
+	case crashFail.fleetReason != "":
+		return crashFail
+	default:
+		return pullFail
+	}
 }
 
 func initStageFailure(podName, containerName string, exitCode int32, fleetMsg string) podFailure {
@@ -380,7 +508,10 @@ func evaluateFleet(worker *v1alpha1.Worker, dep *appsv1.Deployment, pf podFailur
 		msg := fmt.Sprintf("Deployment %s/%s is scaled to 0", dep.Namespace, dep.Name)
 		return NewCondition(CondFleetAvailable, False, ReasonScaledToZero, msg), PhaseSuspended
 	}
-	if pf.fleetReason == ReasonStagerContractMismatch || pf.fleetReason == ReasonDigestMismatch {
+	if pf.fleetReason == ReasonStagerContractMismatch ||
+		pf.fleetReason == ReasonDigestMismatch ||
+		pf.fleetReason == ReasonContainerOOMKilled ||
+		pf.fleetReason == ReasonWorkerdCrashLoop {
 		return NewCondition(CondFleetAvailable, False, pf.fleetReason, pf.fleetMsg), ""
 	}
 	if isRolloutStalled(dep) {
@@ -455,13 +586,24 @@ func statusesEqual(a, b []corev1.ContainerStatus) bool {
 		alc, alset := terminatedExit(a[i].LastTerminationState)
 		blc, blset := terminatedExit(b[i].LastTerminationState)
 		if a[i].Name != b[i].Name ||
+			a[i].Ready != b[i].Ready ||
+			(a[i].State.Running != nil) != (b[i].State.Running != nil) ||
 			waitingReason(a[i].State) != waitingReason(b[i].State) ||
 			ac != bc || aset != bset ||
-			alc != blc || alset != blset {
+			terminatedReason(a[i].State) != terminatedReason(b[i].State) ||
+			alc != blc || alset != blset ||
+			terminatedReason(a[i].LastTerminationState) != terminatedReason(b[i].LastTerminationState) {
 			return false
 		}
 	}
 	return true
+}
+
+func terminatedReason(s corev1.ContainerState) string {
+	if s.Terminated != nil {
+		return whitelistTerminatedReason(s.Terminated.Reason)
+	}
+	return ""
 }
 
 func waitingReason(s corev1.ContainerState) string {

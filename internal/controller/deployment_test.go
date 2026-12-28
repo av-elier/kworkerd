@@ -232,7 +232,7 @@ func TestBuildDeploymentDefaultInline(t *testing.T) {
 	if stage.Name != StageContainerName || stage.Image != testRuntime.StagerImage {
 		t.Fatalf("stage container = %+v", stage)
 	}
-	wantStageArgs := "stage --contract=4 --worker-name=payments --app-dir=/app --app-dir-size-limit=134217728 --source-dir=/var/run/kworkerd/source"
+	wantStageArgs := "stage --contract=5 --worker-name=payments --app-dir=/app --app-dir-size-limit=134217728 --source-dir=/var/run/kworkerd/source"
 	if got := strings.Join(stage.Args, " "); got != wantStageArgs {
 		t.Fatalf("stage args = %q, want %q", got, wantStageArgs)
 	}
@@ -410,7 +410,7 @@ func TestBuildDeploymentReplicasAndOCI(t *testing.T) {
 			t.Fatalf("pull-secret-0 mount = %+v", sm["pull-secret-0"])
 		}
 		gotArgs := strings.Join(stage.Args, " ")
-		wantArgs := "stage --contract=4 --worker-name=payments --app-dir=/app --app-dir-size-limit=134217728 --oci-ref=" + ref + " --tmp-dir=/var/run/kworkerd/tmp --sub-path=dist --pull-secrets-dir=/var/run/kworkerd/pull-secrets"
+		wantArgs := "stage --contract=5 --worker-name=payments --app-dir=/app --app-dir-size-limit=134217728 --oci-ref=" + ref + " --tmp-dir=/var/run/kworkerd/tmp --sub-path=dist --pull-secrets-dir=/var/run/kworkerd/pull-secrets"
 		if gotArgs != wantArgs {
 			t.Fatalf("OCI stage args = %q, want %q", gotArgs, wantArgs)
 		}

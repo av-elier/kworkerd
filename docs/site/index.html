@@ -45,7 +45,7 @@
           <div class="spec-item"><span class="spec-key">PIN:</span><span class="spec-val">workerd 2026-12-23</span></div>
           <div class="spec-item"><span class="spec-key">GO:</span><span class="spec-val">1.26.12</span></div>
           <div class="spec-item"><span class="spec-key">BENCH:</span><span class="spec-val">05f7b89</span></div>
-          <div class="spec-item"><span class="spec-key">STATUS:</span><span class="spec-val spec-val--warn">PRE-V0.1.0</span></div>
+          <div class="spec-item"><span class="spec-key">STATUS:</span><span class="spec-val">V0.1.0</span></div>
         </div>
 
         <aside class="agent-disclaimer" aria-label="Project goal and authorship disclaimer">
@@ -66,8 +66,8 @@
               <a class="btn btn-secondary" href="https://github.com/av-elier/kworkerd/blob/main/docs/business-value.md">Business Value</a>
             </div>
             <p class="hero-status">
-              <span class="status-tag">[PASS]</span> Local envtest (<code>1.28.3</code> &amp; <code>1.35.0</code>, <code>80.8%</code> coverage), clean <code>govulncheck</code> (<code>go1.26.12</code>, <code>x/net@v0.65.0</code>), and live <code>kind</code> + <code>Calico v3.33.1</code> verification complete.
-              <span class="status-tag status-tag--pending">[PENDING]</span> Remote GitHub Actions CI, signed GHCR <code>v0.1.0</code> release, real <code>gs://</code> GCS, and EKS/GKE Workload Identity (<code>R7</code>).
+              <span class="status-tag">[PASS]</span> Remote GitHub Actions CI <code>10/10</code> on <code>v0.1.0</code> (<code>73f193f</code>: <code>envtest 1.28.3 &amp; 1.35.0</code>, <code>80.8%</code> coverage, <code>race</code>, <code>gitleaks</code>, <code>govulncheck</code>, <code>actionlint</code>, <code>trivy</code>, <code>kind-e2e</code> on Docker Engine) + signed public multi-arch GHCR images &amp; <code>install.yaml</code>.
+              <span class="status-tag status-tag--pending">[PENDING]</span> Live caller run of <code>release-oci-bundle.yml</code>, real <code>gs://</code> GCS, and EKS/GKE Workload Identity (<code>R7</code>).
             </p>
           </div>
 
@@ -814,8 +814,8 @@
             <div class="code-body">
               <pre id="code-install"><code># Render install.yaml with your cluster API-server IPv4 CIDR (no :dev leaks):
 make install-yaml \
-  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:&lt;MANAGER_DIGEST&gt;" \
-  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:&lt;STAGER_DIGEST&gt;" \
+  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:6f192d0447fbfe8b69d0a8f9ebe03226aae6790c4c93ba1f8f8fb3e696bdad10" \
+  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:a991dbefb1cb31b94db3e8c6d8e23c08318ef9cd4f7baad28644d77f2e1b3c8f" \
   API_CIDR="10.96.0.1/32" \
   OUTPUT_DIR=./dist
 
@@ -882,8 +882,7 @@ jobs:
   release:
     if: "!contains(github.event.head_commit.message, '[pin]')"
     permissions: { contents: write, packages: write }
-    # Pin @main to the published v0.1.0 commit SHA once released.
-    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@main
+    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@73f193ffd9fe779693cdd3bf73b76f3ce9e0b52c # v0.1.0
     with:
       image: ghcr.io/acme/agents-app
       build: npm ci &amp;&amp; npx esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js &amp;&amp; cp wrangler.json dist/
@@ -994,7 +993,7 @@ sha256sum -c SHA256SUMS.txt</code></pre>
         <aside class="honesty-plaque" aria-labelledby="honesty-plaque-title">
           <div class="plaque-head">
             <h3 class="plaque-title" id="honesty-plaque-title">HONEST SCOPE PLAQUE &middot; V1ALPHA1</h3>
-            <span class="plaque-stamp">PRE-V0.1.0 DISCLOSURE</span>
+            <span class="plaque-stamp">V0.1.0 DISCLOSURE</span>
           </div>
           <ul class="plaque-list">
             <li class="plaque-item">
@@ -1011,7 +1010,7 @@ sha256sum -c SHA256SUMS.txt</code></pre>
             </li>
             <li class="plaque-item">
               <span class="plaque-marker">[PENDING EXTERNAL GATES]</span>
-              <p>Remote GitHub Actions CI, signed GHCR <code>v0.1.0</code> release publication (replacing <code>@main</code> with the release commit SHA), real <code>gs://</code> GCS e2e, and EKS Pod Identity / GKE Workload Identity verification (<code>R7</code>) await a public remote and cloud accounts.</p>
+              <p><code>v0.1.0</code> CI (<code>10/10</code>) and signed public GHCR release artifacts are live. A live app-repo caller run of <code>release-oci-bundle.yml</code>, real <code>gs://</code> GCS e2e, and EKS Pod Identity / GKE Workload Identity verification (<code>R7</code>) remain pending cloud/app setup.</p>
             </li>
           </ul>
         </aside>

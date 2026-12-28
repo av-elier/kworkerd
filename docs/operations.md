@@ -37,7 +37,7 @@ This guide covers day-2 operations, recovery procedures, and the five Prometheus
 ## 3. Deletion, `Purge`, `foregroundDeletion`, and `JobFailed` Retry (`#18`)
 
 - **`Retain` (default):** Deleting a `Worker` removes `kworkerd.io/purge-bucket-prefix` immediately with zero `Job`s. Kubernetes GC deletes managed objects (including `<name>-cluster-key`), while bucket state under `status.bucketPrefix` stays intact.
-- **`Purge`:** Controller sets `status.phase: Purging`, scales the managed `Deployment` to `0`, waits for all `workerd` pods to terminate, re-validates the `ClusterStore`, and launches deterministic `Job` `<name>-purge` (`backoffLimit: 3`, `activeDeadlineSeconds: 300`, `ContractVersion = 4`, no `TTLSecondsAfterFinished`).
+- **`Purge`:** Controller sets `status.phase: Purging`, scales the managed `Deployment` to `0`, waits for all `workerd` pods to terminate, re-validates the `ClusterStore`, and launches deterministic `Job` `<name>-purge` (`backoffLimit: 3`, `activeDeadlineSeconds: ceil(purge-deadline)+30` [default `300`, configurable via `--purge-deadline` `15s..1h` default `4m30s`], `ContractVersion = 5`, no `TTLSecondsAfterFinished`). S3 uses batched `DeleteObjects` (up to 1,000 keys / 4 MiB); GCS uses a 16-worker concurrent pool with per-page and singleflight `401` token refresh.
 - **Why `--cascade=foreground` fails:** Kubernetes adds `foregroundDeletion` and deletes owned `Job`s/projections before purge finishes, so the controller refuses it with `Ready=False/PurgeFailed`. Use default background deletion (`kubectl delete worker <name>`).
 - **Retrying a failed `Purge` `Job`:** `TTLSecondsAfterFinished` is deliberately omitted so failed `Job`s stay intact for inspection instead of looping infinitely:
   ```bash
@@ -63,7 +63,7 @@ This guide covers day-2 operations, recovery procedures, and the five Prometheus
 ### Rolling Upgrade (Compatible Version Pairs Only)
 
 1. Check upstream `workerd` release notes for cluster-protocol, Durable Object key, and SQLite compatibility.
-2. Confirm `--stager-image` compatibility (`internal/stagercontract/contract.go` `compatibility_date` bounds; currently `2024-04-03..2026-12-31` for `workerd 2026-12-23`, `v8 16.1.169.4`). Upgrade `--stager-image` **with or before** the controller if the contract version advances.
+2. Confirm `--stager-image` compatibility (`internal/stagercontract/contract.go` enforces `compatibility_date >= 2024-04-03` syntax only with no upper bound; `--workerd-image` enforces today UTC and its binary ceiling — `2027-01-06` on `workerd 2026-12-23`, `v8 16.1.169.4` — surfacing rejected dates as `WorkerdCrashLoop`). Upgrade `--stager-image` **with or before** the controller if the contract version advances.
 3. Update `--workerd-image` on `Deployment/kworkerd-controller` (via Git if GitOps-managed; strategy is `Recreate`).
 4. Healthy active Workers roll with `maxSurge: 1, maxUnavailable: 0`, `minReadySeconds: ceil(clusterStopTimeoutMs/1000) + 2`, `progressDeadlineSeconds: max(600, minReadySeconds + 120)`. Active WebSockets on stopping pods close and clients reconnect.
 5. Healthy `Suspended` (`replicas: 0`) Workers update their `Deployment` image and `reconciledRevision` while staying `Suspended`.
@@ -76,7 +76,7 @@ This guide covers day-2 operations, recovery procedures, and the five Prometheus
    ```bash
    kubectl -n <ns> scale worker <name> --replicas=0
    ```
-   **`#17` caveat:** Scale-to-zero does **not** fast-path ahead of `ClusterKeyMissing`, `StoreReady=False`, or controller-side `InputsReady=False`. Those `Degraded` Workers leave their `Deployment` untouched on `/scale` — remediate them first or scale their `Deployment` directly to `0`.
+   `spec.runtime.replicas: 0` scales any managed, Worker-controlled `Deployment` to `replicas: 0` (`paused: false`) even when the Worker is `Degraded` on `StoreReady=False`, `ClusterKeyMissing`, `RuntimeClassNotFound`, `InvalidResources`, `InputsReady=False`, or child/Deployment apply refusals, while keeping the `Degraded` condition visible. Foreign or unowned `Deployment`s are never touched — verify `Deployment.status.replicas == 0` and zero running pods in step 3.
 3. Wait until every target `Deployment` reports `status.replicas == 0` and zero pods match `app.kubernetes.io/managed-by=kworkerd,app.kubernetes.io/component=workerd` (do **not** rely on `status.phase == Suspended` alone).
 4. Wait for bucket leases to expire and verify versioning/soft-delete are disabled; take a bucket backup under each `status.bucketPrefix` if desired.
 5. Update `--workerd-image` (and `--stager-image` if needed), wait for `kworkerd-controller` Ready, and confirm `status.reconciledRevision.workerdImage` updates on all healthy Workers.

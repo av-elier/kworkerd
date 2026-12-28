@@ -81,25 +81,25 @@ func TestReportOfWorkloadIdentityStoreReadsItsBundle(t *testing.T) {
 	}
 }
 
-// TestForeignPaths lists what a projection of another tool loses: under
-// data every key but the one of the projection, and under the
-// binaryData of a ConfigMap every key.
-func TestForeignPaths(t *testing.T) {
+// TestForeignSourcePathsAndMergeMaps covers RFC 6901 escaping for managed
+// <name>-source/<name>-env ConfigMaps and label/annotation merging used by
+// atomic projection JSONPatches.
+func TestForeignSourcePathsAndMergeMaps(t *testing.T) {
 	configMap := &corev1.ConfigMap{
-		Data:       map[string]string{"ca.crt": "pem", "other": "x", "with/slash": "y"},
-		BinaryData: map[string][]byte{"bin": []byte("b"), "ca.crt": []byte("c")},
+		Data:       map[string]string{"index.js": "js", "other": "x", "with/slash": "y"},
+		BinaryData: map[string][]byte{"bin": []byte("b"), "index.js": []byte("c")},
 	}
-	paths := foreignPaths(configMap, CAKey)
+	paths := foreignSourcePaths(configMap, map[string]string{"index.js": "js"})
 	slices.Sort(paths)
-	if got, want := strings.Join(paths, " "), "/binaryData/bin /binaryData/ca.crt /data/other /data/with~1slash"; got != want {
+	if got, want := strings.Join(paths, " "), "/binaryData/bin /binaryData/index.js /data/other /data/with~1slash"; got != want {
 		t.Fatalf("the paths of the ConfigMap are %q, want %q", got, want)
 	}
-	secret := &corev1.Secret{Data: map[string][]byte{"credentials": []byte("f"), "db-password": []byte("p")}}
-	if paths := foreignPaths(secret, ProjectionKey); len(paths) != 1 || paths[0] != "/data/db-password" {
-		t.Fatalf("the paths of the Secret are %q, want the one key of another manager", paths)
+	if paths := foreignSourcePaths(&corev1.ConfigMap{Data: map[string]string{"index.js": "js"}}, map[string]string{"index.js": "js"}); len(paths) != 0 {
+		t.Fatalf("a clean source ConfigMap loses %q", paths)
 	}
-	if paths := foreignPaths(&corev1.ConfigMap{Data: map[string]string{"ca.crt": "pem"}}, CAKey); len(paths) != 0 {
-		t.Fatalf("a ConfigMap of the projection alone loses %q", paths)
+	merged := mergeStringMaps(map[string]string{"user": "keep", "k": "old"}, map[string]string{"k": "new"})
+	if merged["user"] != "keep" || merged["k"] != "new" {
+		t.Fatalf("mergeStringMaps = %v, want user=keep k=new", merged)
 	}
 }
 

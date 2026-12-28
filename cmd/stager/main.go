@@ -26,16 +26,18 @@ const (
 var (
 	contractVersionPattern = regexp.MustCompile(`^[1-9][0-9]*$`)
 	stageValueFlags        = map[string]bool{
-		stagercontract.FlagWorkerName:      true,
-		stagercontract.FlagAppDir:          true,
-		stagercontract.FlagSourceDir:       true,
-		stagercontract.FlagAppDirSizeLimit: true,
-		stagercontract.FlagOCIRef:          true,
-		stagercontract.FlagSubPath:         true,
-		stagercontract.FlagPullSecretsDir:  true,
-		stagercontract.FlagTmpDir:          true,
-		stagercontract.FlagEnvOverlayDir:   true,
-		stagercontract.FlagEnvRefsDir:      true,
+		stagercontract.FlagWorkerName:          true,
+		stagercontract.FlagAppDir:              true,
+		stagercontract.FlagSourceDir:           true,
+		stagercontract.FlagAppDirSizeLimit:     true,
+		stagercontract.FlagOCIRef:              true,
+		stagercontract.FlagSubPath:             true,
+		stagercontract.FlagPullSecretsDir:      true,
+		stagercontract.FlagTmpDir:              true,
+		stagercontract.FlagRegistryCAFile:      true,
+		stagercontract.FlagAllowedBearerRealms: true,
+		stagercontract.FlagEnvOverlayDir:       true,
+		stagercontract.FlagEnvRefsDir:          true,
 	}
 	stageBoolFlags = map[string]bool{
 		stagercontract.FlagAllowHTTPRegistry: true,
@@ -135,7 +137,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var contract int
 	var workerName, appDir onceStringFlag
 	var appDirSizeLimit onceInt64Flag
-	var sourceDir, ociRef, subPath, pullSecretsDir, tmpDir, envOverlayDir, envRefsDir onceStringFlag
+	var sourceDir, ociRef, subPath, pullSecretsDir, tmpDir, registryCAFile, allowedBearerRealms, envOverlayDir, envRefsDir onceStringFlag
 	var allowHTTPRegistry onceBoolFlag
 
 	fs.IntVar(&contract, stagercontract.FlagContract, 0, "stager contract version")
@@ -147,13 +149,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.Var(&subPath, stagercontract.FlagSubPath, "optional relative subdirectory in OCI bundle")
 	fs.Var(&pullSecretsDir, stagercontract.FlagPullSecretsDir, "optional directory of mounted dockerconfigjson Secrets")
 	fs.Var(&tmpDir, stagercontract.FlagTmpDir, "scratch directory for OCI layer verification")
+	fs.Var(&registryCAFile, stagercontract.FlagRegistryCAFile, "optional PEM CA bundle file path for OCI registry pulls")
+	fs.Var(&allowedBearerRealms, stagercontract.FlagAllowedBearerRealms, "optional comma-separated allowlist of cross-origin Bearer realms")
 	fs.Var(&envOverlayDir, stagercontract.FlagEnvOverlayDir, "optional directory containing overlay.json")
 	fs.Var(&envRefsDir, stagercontract.FlagEnvRefsDir, "optional directory of mounted ConfigMap/Secret overlay refs")
 	fs.Var(&allowHTTPRegistry, stagercontract.FlagAllowHTTPRegistry, "force plain HTTP for OCI pulls")
 
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			_, _ = fmt.Fprintln(stderr, "usage: stager stage --contract=<n> --worker-name=<name> --app-dir=<dir> --app-dir-size-limit=<bytes> (--source-dir=<dir> | --oci-ref=<ref> --tmp-dir=<dir> [--sub-path=<path>] [--pull-secrets-dir=<dir>] [--allow-http-registry]) [--env-overlay-dir=<dir> [--env-refs-dir=<dir>]]")
+			_, _ = fmt.Fprintln(stderr, "usage: stager stage --contract=<n> --worker-name=<name> --app-dir=<dir> --app-dir-size-limit=<bytes> (--source-dir=<dir> | --oci-ref=<ref> --tmp-dir=<dir> [--sub-path=<path>] [--pull-secrets-dir=<dir>] [--registry-ca-file=<path>] [--allowed-bearer-realms=<list>] [--allow-http-registry]) [--env-overlay-dir=<dir> [--env-refs-dir=<dir>]]")
 			return stagercontract.ExitUsage
 		}
 		_, _ = fmt.Fprintln(stderr, "kworkerd-stager: invalid stage flags")
@@ -190,7 +194,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	var res stager.Result
 	if sourceDir.set {
-		if sourceDir.val == "" || subPath.set || pullSecretsDir.set || tmpDir.set || allowHTTPRegistry.set {
+		if sourceDir.val == "" || subPath.set || pullSecretsDir.set || tmpDir.set || allowHTTPRegistry.set || registryCAFile.set || allowedBearerRealms.set {
 			_, _ = fmt.Fprintln(stderr, "kworkerd-stager: invalid flags for inline staging")
 			return stagercontract.ExitUsage
 		}
@@ -203,21 +207,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 			AppDirSizeLimit: appDirSizeLimit.val,
 		})
 	} else {
-		if ociRef.val == "" || tmpDir.val == "" {
+		if ociRef.val == "" || tmpDir.val == "" || (registryCAFile.set && registryCAFile.val == "") || (allowedBearerRealms.set && allowedBearerRealms.val == "") {
 			_, _ = fmt.Fprintln(stderr, "kworkerd-stager: missing or invalid required OCI stage flags")
 			return stagercontract.ExitUsage
 		}
 		res, err = stager.StageOCI(context.Background(), stager.OCIOptions{
-			WorkerName:        workerName.val,
-			AppDir:            appDir.val,
-			TmpDir:            tmpDir.val,
-			Reference:         ociRef.val,
-			SubPath:           subPath.val,
-			PullSecretsDir:    pullSecretsDir.val,
-			EnvOverlayDir:     envOverlayDir.val,
-			EnvRefsDir:        envRefsDir.val,
-			AppDirSizeLimit:   appDirSizeLimit.val,
-			AllowHTTPRegistry: allowHTTPRegistry.val,
+			WorkerName:          workerName.val,
+			AppDir:              appDir.val,
+			TmpDir:              tmpDir.val,
+			Reference:           ociRef.val,
+			SubPath:             subPath.val,
+			PullSecretsDir:      pullSecretsDir.val,
+			EnvOverlayDir:       envOverlayDir.val,
+			EnvRefsDir:          envRefsDir.val,
+			AppDirSizeLimit:     appDirSizeLimit.val,
+			AllowHTTPRegistry:   allowHTTPRegistry.val,
+			RegistryCAFile:      registryCAFile.val,
+			AllowedBearerRealms: allowedBearerRealms.val,
 		})
 	}
 	if err != nil {

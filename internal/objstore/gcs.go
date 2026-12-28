@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -24,11 +25,12 @@ const defaultGCPMetadataURL = "http://metadata.google.internal/computeMetadata/v
 
 // GCSTarget is what probes and prefix purge need to reach the JSON API for gs://.
 type GCSTarget struct {
-	BaseURL string
-	Bucket  string
-	Base    string
-	Token   func(context.Context) (string, error)
-	HTTP    *http.Client
+	BaseURL         string
+	Bucket          string
+	Base            string
+	Token           func(context.Context) (string, error)
+	InvalidateToken func()
+	HTTP            *http.Client
 }
 
 type gcpToken struct {
@@ -193,6 +195,18 @@ func (c *TokenCache) Token(ctx context.Context, account *ServiceAccount) (string
 	return body.AccessToken, nil
 }
 
+// Invalidate evicts any cached token for account so the next Token call
+// fetches a fresh one (e.g. after an HTTP 401 from GCS).
+func (c *TokenCache) Invalidate(account *ServiceAccount) {
+	if account == nil {
+		return
+	}
+	key := tokenKey(account)
+	c.mutex.Lock()
+	delete(c.tokens, key)
+	c.mutex.Unlock()
+}
+
 func tokenKey(account *ServiceAccount) string {
 	sum := sha256.Sum256([]byte(account.ClientEmail + "\x00" + account.PrivateKeyID + "\x00" + account.PrivateKey))
 	return string(sum[:])
@@ -293,10 +307,73 @@ type gcsListResponse struct {
 	} `json:"items"`
 }
 
+type tokenHolder struct {
+	mu         sync.RWMutex
+	refreshMu  sync.Mutex
+	token      string
+	get        func(context.Context) (string, error)
+	invalidate func()
+}
+
+func (h *tokenHolder) current() string {
+	h.mu.RLock()
+	tok := h.token
+	h.mu.RUnlock()
+	return tok
+}
+
+func sanitizeTokenErr(err error) error {
+	var pe *PurgeError
+	if errors.As(err, &pe) {
+		return pe
+	}
+	var pr *ProbeError
+	if errors.As(err, &pr) {
+		return &PurgeError{Step: "token", Status: pr.Status}
+	}
+	return &PurgeError{Step: "token", Status: "failed"}
+}
+
+func (h *tokenHolder) refresh(ctx context.Context) (string, error) {
+	h.refreshMu.Lock()
+	defer h.refreshMu.Unlock()
+	tok, err := h.get(ctx)
+	if err != nil || tok == "" {
+		return "", sanitizeTokenErr(err)
+	}
+	h.mu.Lock()
+	h.token = tok
+	h.mu.Unlock()
+	return tok, nil
+}
+
+// refreshIf collapses concurrent HTTP 401 refreshes into a single
+// invalidate+Token call whenever failedToken is still the active token.
+func (h *tokenHolder) refreshIf(ctx context.Context, failedToken string) (string, error) {
+	h.refreshMu.Lock()
+	defer h.refreshMu.Unlock()
+	if cur := h.current(); cur != "" && cur != failedToken {
+		return cur, nil
+	}
+	if h.invalidate != nil {
+		h.invalidate()
+	}
+	tok, err := h.get(ctx)
+	if err != nil || tok == "" {
+		return "", sanitizeTokenErr(err)
+	}
+	h.mu.Lock()
+	h.token = tok
+	h.mu.Unlock()
+	return tok, nil
+}
+
 // PurgeGCS deletes every object under fullPrefix via the GCS JSON API using
-// nextPageToken pagination and individual DELETE requests. fullPrefix is the
-// complete prefix (target.Base is not prepended). Every object name in a page
-// is validated against fullPrefix before any DELETE on that page is issued.
+// nextPageToken pagination, per-page and singleflight HTTP 401 token refresh,
+// and a bounded concurrent DELETE pool (DefaultGCSDeleteConcurrency = 16).
+// fullPrefix is the complete prefix (target.Base is not prepended). Every
+// object name in a page is validated against fullPrefix before any DELETE on
+// that page is launched.
 func PurgeGCS(ctx context.Context, target *GCSTarget, fullPrefix string, pageSize int) (PurgeResult, error) {
 	if target == nil || target.BaseURL == "" || target.Bucket == "" || target.Token == nil {
 		return PurgeResult{}, &PurgeError{Step: "target", Status: "is invalid"}
@@ -307,89 +384,111 @@ func PurgeGCS(ctx context.Context, target *GCSTarget, fullPrefix string, pageSiz
 	if pageSize < 1 || pageSize > MaxPurgePageSize {
 		return PurgeResult{}, &PurgeError{Step: "page size", Status: "is out of bounds"}
 	}
-	token, err := target.Token(ctx)
-	if err != nil || token == "" {
-		var pe *PurgeError
-		if errors.As(err, &pe) {
-			return PurgeResult{}, pe
-		}
-		var pr *ProbeError
-		if errors.As(err, &pr) {
-			return PurgeResult{}, &PurgeError{Step: "token", Status: pr.Status}
-		}
-		return PurgeResult{}, &PurgeError{Step: "token", Status: "failed"}
-	}
 
+	holder := &tokenHolder{
+		get:        target.Token,
+		invalidate: target.InvalidateToken,
+	}
 	client := purgeHTTPClient(target.HTTP)
 	baseURL := strings.TrimRight(target.BaseURL, "/")
+
 	listPage := func(pageToken string) (gcsListResponse, error) {
-		q := url.Values{
-			"prefix":     {fullPrefix},
-			"maxResults": {strconv.Itoa(pageSize)},
-		}
-		if pageToken != "" {
-			q.Set("pageToken", pageToken)
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/storage/v1/b/"+target.Bucket+"/o?"+q.Encode(), nil)
-		if err != nil {
-			return gcsListResponse{}, &PurgeError{Step: "list", Status: "failed to build request"}
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := client.Do(req)
-		if err != nil {
-			if resp != nil && resp.Body != nil {
-				_ = resp.Body.Close()
+		tok := holder.current()
+		for attempt := 0; attempt < 2; attempt++ {
+			q := url.Values{
+				"prefix":     {fullPrefix},
+				"maxResults": {strconv.Itoa(pageSize)},
 			}
-			if errors.Is(err, errRedirectRefused) {
+			if pageToken != "" {
+				q.Set("pageToken", pageToken)
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/storage/v1/b/"+target.Bucket+"/o?"+q.Encode(), nil)
+			if err != nil {
+				return gcsListResponse{}, &PurgeError{Step: "list", Status: "failed to build request"}
+			}
+			req.Header.Set("Authorization", "Bearer "+tok)
+			resp, err := client.Do(req)
+			if err != nil {
+				if resp != nil && resp.Body != nil {
+					_ = resp.Body.Close()
+				}
+				if errors.Is(err, errRedirectRefused) {
+					return gcsListResponse{}, &PurgeError{Step: "list", Status: "refused redirect"}
+				}
+				return gcsListResponse{}, &PurgeError{Step: "list", Status: "request failed"}
+			}
+			if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+				_ = resp.Body.Close()
+				nextTok, refErr := holder.refreshIf(ctx, tok)
+				if refErr != nil {
+					return gcsListResponse{}, refErr
+				}
+				tok = nextTok
+				continue
+			}
+			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+				_ = resp.Body.Close()
 				return gcsListResponse{}, &PurgeError{Step: "list", Status: "refused redirect"}
 			}
-			return gcsListResponse{}, &PurgeError{Step: "list", Status: "request failed"}
+			if resp.StatusCode != http.StatusOK {
+				_ = resp.Body.Close()
+				return gcsListResponse{}, purgeStatusError("list", resp.StatusCode)
+			}
+			data, err := io.ReadAll(io.LimitReader(resp.Body, MaxListBodyBytes+1))
+			_ = resp.Body.Close()
+			if err != nil {
+				return gcsListResponse{}, &PurgeError{Step: "list", Status: "read failed"}
+			}
+			if int64(len(data)) > MaxListBodyBytes {
+				return gcsListResponse{}, &PurgeError{Step: "list", Status: "response exceeded limit"}
+			}
+			var parsed gcsListResponse
+			if err := json.Unmarshal(data, &parsed); err != nil {
+				return gcsListResponse{}, &PurgeError{Step: "list", Status: "response JSON was invalid"}
+			}
+			return parsed, nil
 		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			return gcsListResponse{}, &PurgeError{Step: "list", Status: "refused redirect"}
-		}
-		if resp.StatusCode != http.StatusOK {
-			return gcsListResponse{}, purgeStatusError("list", resp.StatusCode)
-		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, MaxListBodyBytes+1))
-		if err != nil {
-			return gcsListResponse{}, &PurgeError{Step: "list", Status: "read failed"}
-		}
-		if int64(len(data)) > MaxListBodyBytes {
-			return gcsListResponse{}, &PurgeError{Step: "list", Status: "response exceeded limit"}
-		}
-		var parsed gcsListResponse
-		if err := json.Unmarshal(data, &parsed); err != nil {
-			return gcsListResponse{}, &PurgeError{Step: "list", Status: "response JSON was invalid"}
-		}
-		return parsed, nil
+		return gcsListResponse{}, purgeStatusError("list", http.StatusUnauthorized)
 	}
 
-	deleteName := func(name string) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, baseURL+"/storage/v1/b/"+target.Bucket+"/o/"+url.PathEscape(name), nil)
-		if err != nil {
-			return &PurgeError{Step: "delete", Status: "failed to build request"}
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := client.Do(req)
-		if err != nil {
-			if resp != nil && resp.Body != nil {
-				_ = resp.Body.Close()
+	deleteName := func(delCtx context.Context, name string) error {
+		tok := holder.current()
+		for attempt := 0; attempt < 2; attempt++ {
+			req, err := http.NewRequestWithContext(delCtx, http.MethodDelete, baseURL+"/storage/v1/b/"+target.Bucket+"/o/"+url.PathEscape(name), nil)
+			if err != nil {
+				return &PurgeError{Step: "delete", Status: "failed to build request"}
 			}
-			if errors.Is(err, errRedirectRefused) {
+			req.Header.Set("Authorization", "Bearer "+tok)
+			resp, err := client.Do(req)
+			if err != nil {
+				if resp != nil && resp.Body != nil {
+					_ = resp.Body.Close()
+				}
+				if errors.Is(err, errRedirectRefused) {
+					return &PurgeError{Step: "delete", Status: "refused redirect"}
+				}
+				return &PurgeError{Step: "delete", Status: "request failed"}
+			}
+			if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+				_ = resp.Body.Close()
+				nextTok, refErr := holder.refreshIf(delCtx, tok)
+				if refErr != nil {
+					return refErr
+				}
+				tok = nextTok
+				continue
+			}
+			status := resp.StatusCode
+			_ = resp.Body.Close()
+			if status >= 300 && status < 400 {
 				return &PurgeError{Step: "delete", Status: "refused redirect"}
 			}
-			return &PurgeError{Step: "delete", Status: "request failed"}
+			if status != http.StatusOK && status != http.StatusNoContent && status != http.StatusNotFound {
+				return purgeStatusError("delete", status)
+			}
+			return nil
 		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			return &PurgeError{Step: "delete", Status: "refused redirect"}
-		}
-		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
-			return purgeStatusError("delete", resp.StatusCode)
-		}
-		return nil
+		return purgeStatusError("delete", http.StatusUnauthorized)
 	}
 
 	var res PurgeResult
@@ -400,13 +499,16 @@ func PurgeGCS(ctx context.Context, target *GCSTarget, fullPrefix string, pageSiz
 		if res.Pages >= MaxPurgePages {
 			return res, &PurgeError{Step: "list", Status: "exceeded page limit"}
 		}
+		if _, err := holder.refresh(ctx); err != nil {
+			return res, err
+		}
 		page, err := listPage(pageToken)
 		if err != nil {
 			return res, err
 		}
 		res.Pages++
 
-		// Validate every object name in the page before issuing any DELETE on that page.
+		// Validate every object name in the page before launching any DELETE goroutine.
 		names := make([]string, 0, len(page.Items))
 		for _, item := range page.Items {
 			if !strings.HasPrefix(item.Name, fullPrefix) {
@@ -414,11 +516,47 @@ func PurgeGCS(ctx context.Context, target *GCSTarget, fullPrefix string, pageSiz
 			}
 			names = append(names, item.Name)
 		}
-		for _, name := range names {
-			if err := deleteName(name); err != nil {
-				return res, err
+		if len(names) > 0 {
+			workers := DefaultGCSDeleteConcurrency
+			if len(names) < workers {
+				workers = len(names)
 			}
-			res.Deleted++
+			pageCtx, cancel := context.WithCancel(ctx)
+			jobs := make(chan string, len(names))
+			for _, name := range names {
+				jobs <- name
+			}
+			close(jobs)
+
+			var wg sync.WaitGroup
+			var deleted atomic.Int64
+			var errOnce sync.Once
+			var firstErr error
+			for i := 0; i < workers; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for name := range jobs {
+						if pageCtx.Err() != nil {
+							return
+						}
+						if err := deleteName(pageCtx, name); err != nil {
+							errOnce.Do(func() {
+								firstErr = err
+								cancel()
+							})
+							return
+						}
+						deleted.Add(1)
+					}
+				}()
+			}
+			wg.Wait()
+			cancel()
+			res.Deleted += int(deleted.Load())
+			if firstErr != nil {
+				return res, firstErr
+			}
 		}
 		if page.NextPageToken == "" {
 			return res, nil

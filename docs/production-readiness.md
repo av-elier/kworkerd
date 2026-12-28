@@ -17,8 +17,8 @@
 
 | `workerd` Release | Multi-Arch Index Pin (`config/release/workerd-image.txt`) | V8 Version | Stager `compatibility_date` Bounds | Tested Scope |
 | :--- | :--- | :--- | :--- | :--- |
-| **`2026-12-23`** *(current `v0.1.0` pin)* | `docker.io/cloudflare/workerd@sha256:157a3e0a2cef88b7063c296d035cbdad28616ddd9451fe66656a89cfb1a9a112` | `16.1.169.4` | `2024-04-03..2026-12-31` (default `2026-12-17`) | Local `kind` + `Calico v3.33.1` (`linux/amd64` resolution `sha256:bcb59271...` in Step 9.3 Run 2): inline, OCI/ORAS, bare-`<NAME>` Secrets Store, DO SQLite continuity across `workerd -> workerd-v2` label bump, `Purge`, HA failover, custom CA + OTLP |
-| Upstream `2026-12-17` *(Block 6–8 baseline)* | Prior Block 6–8 pin | — | `2024-04-03..2026-12-31` | Confirmed bare-`<NAME>` Secrets Store (`WORKERD_SECRET_` removed) |
+| **`2026-12-23`** *(current `v0.1.0` pin)* | `docker.io/cloudflare/workerd@sha256:157a3e0a2cef88b7063c296d035cbdad28616ddd9451fe66656a89cfb1a9a112` | `16.1.169.4` | Stager: `>= 2024-04-03` (default `2026-12-17`); runtime enforces today UTC / ceiling `2027-01-06` | Local `kind` + `Calico v3.33.1` (`linux/amd64` resolution `sha256:bcb59271...` in Step 9.3 Run 2): inline, OCI/ORAS, bare-`<NAME>` Secrets Store, DO SQLite continuity across `workerd -> workerd-v2` label bump, `Purge`, HA failover, custom CA + OTLP |
+| Upstream `2026-12-17` *(Block 6–8 baseline)* | Prior Block 6–8 pin | — | Historical: `2024-04-03..2026-12-31` | Confirmed bare-`<NAME>` Secrets Store (`WORKERD_SECRET_` removed) |
 
 **Qualifying a new `workerd` release (`#16`):**
 1. Inspect upstream release notes for cluster RPC, DO SQLite, and `compatibility_date` changes.
@@ -52,16 +52,16 @@ These items **cannot** be closed locally without a Git remote, cloud account, or
 
 | # | Item | Gate / Owner |
 | :--- | :--- | :--- |
-| **#3** | Real GHCR push via `release-oci-bundle.yml` and real `gs://` GCS probe/e2e test (`TestE2EGCSRequiresCloudAccount` skipped per R2) | User (Git remote + GCP account) |
-| **#5** | First remote GitHub Actions CI runs (`race`, `coverage`, `security` incl. `gitleaks` & `trivy` HIGH/CRITICAL, `kind-e2e`), `go test -race`, Linux `make` targets, first `v0.1.0` tag execution of `release.yml` & `pages.yml`, replacing `@main` with `v0.1.0` commit SHA in `README.md` and `release-oci-bundle.yml` | User (Git remote) |
+| **#3** | Real caller-repo GHCR push via `release-oci-bundle.yml` and real `gs://` GCS probe/e2e test (`TestE2EGCSRequiresCloudAccount` skipped per R2) | User (app repo + GCP account) |
+| **#5** | **Closed in `v0.1.0` (`73f193f`):** GitHub Actions CI `52094482553` passed `10/10` (`lint`, `security` incl. `gitleaks`/`govulncheck`/`actionlint`/`trivy`, `coverage`, `race`, `verify`, `build`, `image`, `test 1.28.3 & 1.35.0`, `kind-e2e`), `release.yml` `52094885635` published signed public multi-arch GHCR images + 9 release assets, `pages.yml` `52029688258` deployed `https://av-elier.github.io/kworkerd/`, and `@main` pinned to `73f193ffd9fe779693cdd3bf73b76f3ce9e0b52c` | Closed |
 | **R7** | Manual **EKS Pod Identity** and **GKE Workload Identity** verification (live bucket read/write + `Purge` `Job` under Worker `serviceAccountName`) | User (AWS/GCP cluster) |
-| **#21** | Published release-to-release manager upgrade matrix (note: `fe041ca -> HEAD` passed live in Step 8.4 Run 4 and Step 9.3 Run 2) | After `v0.1.0` ships |
-| **#23** | Docker Engine execution of `hack/e2e-kind.sh` on GitHub Actions `ubuntu-24.04` | User (Git remote) |
+| **#21** | Published release-to-release manager upgrade matrix (note: `fe041ca -> HEAD` passed live in Step 8.4 Run 4 and Step 9.3 Run 2; `PREV_COMMIT` now optional on initial root commit) | After `v0.2.0` ships |
+| **#23** | **Closed in `v0.1.0` (`8c482ee` / `73f193f`):** Docker Engine `ubuntu-24.04` execution of `hack/e2e-kind.sh` passed in CI run `52094482553` (host-platform `ctr import` fix; `13 PASS / 2 SKIP / 0 FAIL` verified on `00c033d` run `52034668833` / `8c482ee` run `52031161234`) | Closed |
 | **#16** | Multi-release upstream `workerd` DO/SQLite/WebSocket matrix & metric-driven HPA with `metrics-server` | Post-`v0.1.0` |
 | **#4** | `spec.source.oci.reference` CRD regex allows uppercase (`^[a-zA-Z0-9]`); `oras-go/v2` `registry.ParseReference` rejects uppercase repo path segments at staging time (`ExitUsage = 2` → `StagingFailed`). Tightening the regex breaks `v1alpha1` schema compatibility | Post-`v1alpha1` |
 | **#8** | Historical Windows `podman-machine-default` 2 GiB note (WSL `FedoraLinux-43` has `14852 MiB`) | Archived / user host note |
-| **#12** | `RefCache` leader-only gating (`NeedLeaderElection`) | Post-`v0.1.0` hardening |
+| **#12** | **Closed in `11.6`:** `RefCache` wrapped in `leaderOnlyCache` (`NeedLeaderElection() == true`), `ReaderFailOnMissingInformer: true`, migrated to `PartialObjectMetadata` (`as=PartialObjectMetadata` verified on wire), owned-`Secret` watch, `RequeueAfter == 0` on healthy Workers, SHA-256 `appliedMemo`, and `--worker-concurrency`/`--store-concurrency` (default `4`) | Closed |
 | **#14** | `workers: patch` also authorizes `spec` patches (`ValidatingAdmissionPolicy` documented in [security.md §3](security.md#3-rbac-posture--accepted-v1alpha1-risks)) | Post-`v0.1.0` / operator policy |
 | **#15** | Same-bucket `ClusterStore` recreation `storeUID` boundary during `Purge` | Post-`v1alpha1` |
-| **#17** | Scale-to-zero fast path ahead of `ClusterKeyMissing`/`StoreReady=False`/`InputsReady=False` (documented in [operations.md §4](operations.md#4-workerd-upgrade--rollback-runbook-18-17-caveat)) | Post-`v0.1.0` |
-| **#20** | Transient first-bind race (`worker.go:312` creates `Deployment` before `WriteStatus` persists pin/prefix) | Post-`v0.1.0` |
+| **#17** | **Closed in `11.2`:** `scaleDownIfSuspended` scales managed, Worker-controlled `Deployment`s to `replicas: 0` (`paused: false`) across `Degraded` store/key/input/apply exits when `spec.runtime.replicas: 0`, preserving the `Degraded` condition and leaving foreign/unowned `Deployment`s untouched | Closed |
+| **#20** | **Closed in `11.2`:** First-bind `status.storeName` and `status.bucketPrefix` persist with `observedGeneration` unadvanced before creating projections or children, followed by a direct store re-read (note: pre-existing default-store deletion interleaving in `binding_envtest_test.go:600-655` remains outside `#20` until a `ClusterStore`/claim protocol change) | Closed (`default-store` interleaving remains open) |

@@ -140,7 +140,11 @@ func runExtract(t *testing.T, stageRoot, tmpRoot *os.Root, blob []byte, gz bool,
 		t.Fatal(err)
 	}
 	defer func() { _ = tmpRoot.Remove(name) }()
-	return extractLayer(tmpRoot, name, gz, stageRoot, st)
+	comp := compressNone
+	if gz {
+		comp = compressGzip
+	}
+	return extractLayer(tmpRoot, name, comp, stageRoot, st)
 }
 
 func TestExtractLayerWhiteoutsAndReplacement(t *testing.T) {

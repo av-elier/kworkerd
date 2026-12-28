@@ -11,7 +11,7 @@ Only application code, bundle config, and a single `Worker` manifest live in you
 | `src/index.ts` | ESM TypeScript Worker reading `env.LOG_LEVEL` and optional `env.API_TOKEN.get()` (zero runtime deps) |
 | `wrangler.json` | Native Wrangler config with `"no_bundle": true`, `compatibility_date`, default `vars`, and `secrets_store_secrets` |
 | `Containerfile` | `FROM scratch` artifact copying `dist/` to `/` (no `workerd` runtime inside) |
-| `.github/workflows/release.yml` | Calls `av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@main` (pin to the published `v0.1.0` commit SHA) |
+| `.github/workflows/release.yml` | Calls `av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@73f193ffd9fe779693cdd3bf73b76f3ce9e0b52c` (`v0.1.0`) |
 | `deploy/worker.yaml` | `kworkerd.io/v1alpha1` `Worker` manifest with env overlay, `secretsStoreRefs`, and digest-pinned `oci.reference` |
 
 ## What `dist/` Must Contain
@@ -21,7 +21,7 @@ The staging init container copies the OCI root into a RAM-backed `/app` volume a
 - `dist/index.js` — pre-bundled ESM entrypoint matching `"main"` in `wrangler.json`
 - `dist/wrangler.json` — valid JSON/JSONC with:
   - `"no_bundle": true`
-  - `"compatibility_date"` within the pinned `workerd` range (`2024-04-03`..`2026-12-31`; default `2026-12-17`)
+  - `"compatibility_date"` as a valid `YYYY-MM-DD` date `>= "2024-04-03"` (default `"2026-12-17"`; runtime enforces today UTC and its binary ceiling, `"2027-01-06"` on `workerd 2026-12-23`)
   - `"main"` pointing at a clean relative file inside the bundle (no `..`, leading `/`, or symlinks)
   - `"name"` matching `deploy/worker.yaml`'s `metadata.name` (the stager enforces `name=<metadata.name>` in `/app/wrangler.json` so one digest promotes cleanly across Workers/namespaces)
   - only supported top-level keys (19 cluster keys plus 8 deploy-only keys; `secrets` is rejected)
@@ -64,7 +64,7 @@ The staging init container copies the OCI root into a RAM-backed `/app` volume a
 
 On every push to `main` (skipping commits whose message contains `[pin]`):
 
-1. `.github/workflows/release.yml` calls `av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@main` (pin `@main` to the published `v0.1.0` commit SHA once available).
+1. `.github/workflows/release.yml` calls `av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@73f193ffd9fe779693cdd3bf73b76f3ce9e0b52c` (`v0.1.0`).
 2. The `release` job runs `build` to populate `dist/`, builds `Containerfile`, and pushes `ghcr.io/<org>/<repo>:<commit-sha>` using only `GITHUB_TOKEN` (`packages: write`; only `ghcr.io` is permitted with `GITHUB_TOKEN`).
 3. The `pin` job updates `spec.source.oci.reference` in `deploy/worker.yaml` to the pushed `@sha256:...` digest and commits `[pin] <image>@sha256:...` back to the branch (`contents: write`).
 4. GitOps (Flux or Argo CD) reconciles `deploy/worker.yaml` and rolls out the new digest (`maxSurge: 1, maxUnavailable: 0`). CI never receives `ClusterStore` bucket credentials or Kubernetes cluster credentials.

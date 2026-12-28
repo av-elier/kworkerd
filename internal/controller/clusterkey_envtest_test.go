@@ -144,8 +144,8 @@ func TestClusterKeyLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first reconcile wa: %v", err)
 	}
-	if res.RequeueAfter != 5*time.Second {
-		t.Fatalf("RequeueAfter = %s, want 5s on Workload Identity store", res.RequeueAfter)
+	if res.RequeueAfter != 0 {
+		t.Fatalf("RequeueAfter = %s, want 0 on healthy Workload Identity store", res.RequeueAfter)
 	}
 	if _, err := reconciler.Reconcile(t.Context(), req(wb.Name)); err != nil {
 		t.Fatalf("first reconcile wb: %v", err)
@@ -178,8 +178,8 @@ func TestClusterKeyLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second reconcile wa: %v", err)
 	}
-	if res.RequeueAfter != 5*time.Second {
-		t.Fatalf("second RequeueAfter = %s, want 5s", res.RequeueAfter)
+	if res.RequeueAfter != 0 {
+		t.Fatalf("second RequeueAfter = %s, want 0", res.RequeueAfter)
 	}
 	waAfter := getClusterKeyWorker(t, c, ns, wa.Name)
 	secAAfter := &corev1.Secret{}

@@ -1,9 +1,14 @@
 package stager
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
@@ -637,7 +643,7 @@ func TestStageOCIDigestMismatchAndAuthAndTimeouts(t *testing.T) {
 				}, nil
 			})
 		}
-		hubCreds, _, err := parseDockerConfig([]byte(`{"auths":{"https://index.docker.io/v1/":{"username":"u","password":"p"}}}`))
+		hubCreds, _, _, err := parseDockerConfig([]byte(`{"auths":{"https://index.docker.io/v1/":{"username":"u","password":"p"}}}`), "registry-1.docker.io")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -696,7 +702,7 @@ func TestStageOCIDigestMismatchAndAuthAndTimeouts(t *testing.T) {
 		}
 		// Full auth.Client 401 -> auth.docker.io/token -> 200 Bearer exchange with
 		// bare auths["index.docker.io"].
-		bareCreds, _, err := parseDockerConfig([]byte(`{"auths":{"index.docker.io":{"username":"hubuser","password":"hubpass"}}}`))
+		bareCreds, _, _, err := parseDockerConfig([]byte(`{"auths":{"index.docker.io":{"username":"hubuser","password":"hubpass"}}}`), "registry-1.docker.io")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -945,4 +951,280 @@ func TestClearDirEntriesAndMainDotPrefix(t *testing.T) {
 	if err := validateMainExists(appRoot, map[string]any{"main": "./missing.js"}); stagercontract.ExitCodeOf(err) != stagercontract.ExitWranglerJsonInvalid {
 		t.Fatalf("missing main must return ExitWranglerJsonInvalid, got %v", err)
 	}
+}
+
+func makeZstdTarBlob(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw, err := zstd.NewWriter(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(zw)
+	for name, content := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestStageOCIZstdCustomCAAndRealms(t *testing.T) {
+	t.Run("zstd OCI layer happy path and decompression bomb rejected", func(t *testing.T) {
+		reg := newFakeRegistry()
+		layerBytes := makeZstdTarBlob(t, map[string][]byte{
+			"wrangler.json": []byte(`{"main":"index.js","no_bundle":true,"compatibility_date":"2026-12-17"}`),
+			"index.js":      []byte(`export default { fetch() { return new Response("zstd-ok"); } };`),
+		})
+		ld := reg.putBlob(v1.MediaTypeImageLayerZstd, layerBytes)
+		manifest := mustMarshal(t, v1.Manifest{
+			Versioned: ocispec.Versioned{SchemaVersion: 2},
+			MediaType: v1.MediaTypeImageManifest,
+			Config:    reg.putBlob(v1.MediaTypeImageConfig, []byte(`{}`)),
+			Layers:    []v1.Descriptor{ld},
+		})
+		md := reg.putManifest(v1.MediaTypeImageManifest, manifest)
+		srv := httptest.NewServer(reg.handler())
+		t.Cleanup(srv.Close)
+		ref := strings.TrimPrefix(srv.URL, "http://") + "/org/zstd-app@" + md.Digest.String()
+
+		appDir, tmpDir := t.TempDir(), t.TempDir()
+		res, err := StageOCI(t.Context(), OCIOptions{
+			WorkerName: "zstd-wk", AppDir: appDir, TmpDir: tmpDir,
+			Reference: ref, AppDirSizeLimit: 1 << 20, AllowHTTPRegistry: true,
+		})
+		if err != nil || res.Files != 2 {
+			t.Fatalf("zstd StageOCI = (%+v, %v)", res, err)
+		}
+
+		// Bomb: tiny compressed zstd layer expands past 4096-byte appDirSizeLimit.
+		bombBytes := makeZstdTarBlob(t, map[string][]byte{
+			"wrangler.json": []byte(`{"main":"index.js","no_bundle":true,"compatibility_date":"2026-12-17"}`),
+			"index.js":      bytes.Repeat([]byte("a"), 128<<10),
+		})
+		if len(bombBytes) >= 4096 {
+			t.Fatalf("expected bomb blob < 4096 bytes compressed, got %d", len(bombBytes))
+		}
+		bombReg := newFakeRegistry()
+		bld := bombReg.putBlob(v1.MediaTypeImageLayerZstd, bombBytes)
+		bm := mustMarshal(t, v1.Manifest{
+			Versioned: ocispec.Versioned{SchemaVersion: 2},
+			MediaType: v1.MediaTypeImageManifest,
+			Config:    bombReg.putBlob(v1.MediaTypeImageConfig, []byte(`{}`)),
+			Layers:    []v1.Descriptor{bld},
+		})
+		bmd := bombReg.putManifest(v1.MediaTypeImageManifest, bm)
+		bombSrv := httptest.NewServer(bombReg.handler())
+		t.Cleanup(bombSrv.Close)
+		bombRef := strings.TrimPrefix(bombSrv.URL, "http://") + "/org/zstd-bomb@" + bmd.Digest.String()
+		_, err = StageOCI(t.Context(), OCIOptions{
+			WorkerName: "zstd-bomb", AppDir: t.TempDir(), TmpDir: t.TempDir(),
+			Reference: bombRef, AppDirSizeLimit: 4096, AllowHTTPRegistry: true,
+		})
+		if stagercontract.ExitCodeOf(err) != stagercontract.ExitBundleTooLarge {
+			t.Fatalf("zstd bomb exit code = %d (err=%v), want %d", stagercontract.ExitCodeOf(err), err, stagercontract.ExitBundleTooLarge)
+		}
+
+		// Trailing zstd bomb after valid tiny tar EOF must also be caught by countingStream.
+		var tBuf bytes.Buffer
+		tzw, err := zstd.NewWriter(&tBuf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ttw := tar.NewWriter(tzw)
+		wCfg := []byte(`{"main":"index.js","no_bundle":true,"compatibility_date":"2026-12-17"}`)
+		_ = ttw.WriteHeader(&tar.Header{Name: "wrangler.json", Mode: 0o644, Size: int64(len(wCfg))})
+		_, _ = ttw.Write(wCfg)
+		js := []byte(`export default {};`)
+		_ = ttw.WriteHeader(&tar.Header{Name: "index.js", Mode: 0o644, Size: int64(len(js))})
+		_, _ = ttw.Write(js)
+		_ = ttw.Close()
+		_, _ = tzw.Write(bytes.Repeat([]byte{0}, 128<<10))
+		_ = tzw.Close()
+		tReg := newFakeRegistry()
+		tld := tReg.putBlob(v1.MediaTypeImageLayerZstd, tBuf.Bytes())
+		tm := mustMarshal(t, v1.Manifest{
+			Versioned: ocispec.Versioned{SchemaVersion: 2},
+			MediaType: v1.MediaTypeImageManifest,
+			Config:    tReg.putBlob(v1.MediaTypeImageConfig, []byte(`{}`)),
+			Layers:    []v1.Descriptor{tld},
+		})
+		tmd := tReg.putManifest(v1.MediaTypeImageManifest, tm)
+		tSrv := httptest.NewServer(tReg.handler())
+		t.Cleanup(tSrv.Close)
+		tRef := strings.TrimPrefix(tSrv.URL, "http://") + "/org/zstd-trailer@" + tmd.Digest.String()
+		_, err = StageOCI(t.Context(), OCIOptions{
+			WorkerName: "zstd-trailer", AppDir: t.TempDir(), TmpDir: t.TempDir(),
+			Reference: tRef, AppDirSizeLimit: 4096, AllowHTTPRegistry: true,
+		})
+		if stagercontract.ExitCodeOf(err) != stagercontract.ExitBundleTooLarge {
+			t.Fatalf("zstd trailer bomb exit code = %d (err=%v), want %d", stagercontract.ExitCodeOf(err), err, stagercontract.ExitBundleTooLarge)
+		}
+	})
+
+	t.Run("custom registry CA TLS and cross-origin allowed-bearer-realms", func(t *testing.T) {
+		var authHits int
+		var regTLS *httptest.Server
+		authSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/jwt/auth" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			authHits++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":"realm-tok"}`))
+		}))
+		t.Cleanup(authSrv.Close)
+
+		reg := newFakeRegistry()
+		// Build a valid minimal zstd layer for the TLS + realm pull.
+		zLayer := makeZstdTarBlob(t, map[string][]byte{
+			"wrangler.json": []byte(`{"main":"index.js","no_bundle":true,"compatibility_date":"2026-12-17"}`),
+			"index.js":      []byte(`export default {};`),
+		})
+		zDesc := reg.putBlob(v1.MediaTypeImageLayerZstd, zLayer)
+		manifest := mustMarshal(t, v1.Manifest{
+			Versioned: ocispec.Versioned{SchemaVersion: 2},
+			MediaType: v1.MediaTypeImageManifest,
+			Config:    reg.putBlob(v1.MediaTypeImageConfig, []byte(`{}`)),
+			Layers:    []v1.Descriptor{zDesc},
+		})
+		md := reg.putManifest(v1.MediaTypeImageManifest, manifest)
+		inner := reg.handler()
+		regTLS = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer realm-tok" {
+				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s/jwt/auth",service="reg",scope="repository:org/tls-app:pull"`, authSrv.URL))
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			inner.ServeHTTP(w, r)
+		}))
+		t.Cleanup(regTLS.Close)
+
+		// Combine both self-signed certs into one PEM bundle.
+		var pemBuf bytes.Buffer
+		for _, cert := range []*httptest.Server{regTLS, authSrv} {
+			if err := pem.Encode(&pemBuf, &pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate().Raw}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		caDir := t.TempDir()
+		caFile := filepath.Join(caDir, "ca.crt")
+		if err := os.WriteFile(caFile, pemBuf.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ref := strings.TrimPrefix(regTLS.URL, "https://") + "/org/tls-app@" + md.Digest.String()
+
+		// Without RegistryCAFile, TLS verification fails closed.
+		if _, err := StageOCI(t.Context(), OCIOptions{
+			WorkerName: "tls-wk", AppDir: t.TempDir(), TmpDir: t.TempDir(),
+			Reference: ref, AppDirSizeLimit: 1 << 20, AllowedBearerRealms: authSrv.URL + "/jwt/auth",
+		}); err == nil {
+			t.Fatal("expected TLS failure without RegistryCAFile")
+		}
+		// With RegistryCAFile but without AllowedBearerRealms, cross-origin realm fails closed.
+		if _, err := StageOCI(t.Context(), OCIOptions{
+			WorkerName: "tls-wk", AppDir: t.TempDir(), TmpDir: t.TempDir(),
+			Reference: ref, AppDirSizeLimit: 1 << 20, RegistryCAFile: caFile,
+		}); err == nil {
+			t.Fatal("expected untrusted cross-origin realm rejection")
+		}
+		// With both RegistryCAFile and exact AllowedBearerRealms, pull succeeds end to end.
+		res, err := StageOCI(t.Context(), OCIOptions{
+			WorkerName: "tls-wk", AppDir: t.TempDir(), TmpDir: t.TempDir(),
+			Reference: ref, AppDirSizeLimit: 1 << 20, RegistryCAFile: caFile,
+			AllowedBearerRealms: authSrv.URL + "/jwt/auth",
+		})
+		if err != nil || res.Files != 2 || authHits == 0 {
+			t.Fatalf("TLS + realm StageOCI = (%+v, %v, authHits=%d)", res, err, authHits)
+		}
+
+		// Invalid PEM fails closed with ExitFailed.
+		badCA := filepath.Join(t.TempDir(), "ca.crt")
+		_ = os.WriteFile(badCA, []byte("not-a-cert"), 0o600)
+		if _, err := loadRegistryCAPool(badCA); stagercontract.ExitCodeOf(err) != stagercontract.ExitFailed {
+			t.Fatalf("invalid PEM CA err=%v, want ExitFailed", err)
+		}
+
+		// registrySystemCertPool error fails closed with ExitFailed.
+		origPoolFn := registrySystemCertPool
+		registrySystemCertPool = func() (*x509.CertPool, error) { return nil, errors.New("no system pool") }
+		_, poolErr := loadRegistryCAPool(caFile)
+		registrySystemCertPool = origPoolFn
+		if stagercontract.ExitCodeOf(poolErr) != stagercontract.ExitFailed {
+			t.Fatalf("SystemCertPool error err=%v, want ExitFailed", poolErr)
+		}
+
+		// Non-*http.Transport fails closed when roots != nil.
+		origTrFn := newTransportFn
+		newTransportFn = func() http.RoundTripper {
+			return roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("unused") })
+		}
+		refParsed, perr := registry.ParseReference(ref)
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		pool, lerr := loadRegistryCAPool(caFile)
+		if lerr != nil {
+			t.Fatal(lerr)
+		}
+		_, repoErr := newOCIRepositoryWithOptions(refParsed, nil, false, pool, nil)
+		newTransportFn = origTrFn
+		if stagercontract.ExitCodeOf(repoErr) != stagercontract.ExitFailed {
+			t.Fatalf("non-*http.Transport with roots err=%v, want ExitFailed", repoErr)
+		}
+
+		// Kubelet ..data layout works; direct ca.crt symlink and symlink parent dir fail closed.
+		t.Run("symlinks and kubelet ..data layout", func(t *testing.T) {
+			kubeDir := t.TempDir()
+			tsDir := filepath.Join(kubeDir, "..2026_01_01")
+			if err := os.Mkdir(tsDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(tsDir, "ca.crt"), pemBuf.Bytes(), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("..2026_01_01", filepath.Join(kubeDir, "..data")); err != nil {
+				if runtime.GOOS == "windows" {
+					t.Skipf("symlinks unavailable on Windows: %v", err)
+				}
+				t.Fatal(err)
+			}
+			if _, err := loadRegistryCAPool(filepath.Join(kubeDir, "ca.crt")); err != nil {
+				t.Fatalf("kubelet ..data layout rejected: %v", err)
+			}
+			fileSymDir := t.TempDir()
+			symFile := filepath.Join(fileSymDir, "ca.crt")
+			if err := os.Symlink(caFile, symFile); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := loadRegistryCAPool(symFile); stagercontract.ExitCodeOf(err) != stagercontract.ExitFailed {
+				t.Fatalf("direct ca.crt symlink err=%v, want ExitFailed", err)
+			}
+			realParent := t.TempDir()
+			if err := os.WriteFile(filepath.Join(realParent, "ca.crt"), pemBuf.Bytes(), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			symParent := filepath.Join(t.TempDir(), "symdir")
+			if err := os.Symlink(realParent, symParent); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := loadRegistryCAPool(filepath.Join(symParent, "ca.crt")); stagercontract.ExitCodeOf(err) != stagercontract.ExitFailed {
+				t.Fatalf("symlink parent dir err=%v, want ExitFailed", err)
+			}
+			if root, err := openNonSymlinkDirRoot(symParent+"/", "registry-ca"); err == nil {
+				_ = root.Close()
+				t.Fatal("trailing-slash symlink parent dir bypassed openNonSymlinkDirRoot")
+			}
+		})
+	})
 }

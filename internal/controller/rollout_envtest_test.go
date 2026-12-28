@@ -500,6 +500,128 @@ func TestRolloutStalledPodScopingAndHolderGuard(t *testing.T) {
 		}
 	})
 
+	t.Run("workerd CrashLoopBackOff and OOMKilled set Degraded with InputsReady=True and recover when Ready", func(t *testing.T) {
+		canary := "CANARY_CRASH_MSG"
+		w := createTestWorker(t, direct, ns, "wk-crash", store.Name, nil)
+		reconcileDepWorker(t, r, w)
+		depKey := apitypes.NamespacedName{Namespace: ns, Name: w.Name}
+		dep := &appsv1.Deployment{}
+		if err := direct.Get(t.Context(), depKey, dep); err != nil {
+			t.Fatal(err)
+		}
+		depPatch := ctrlclient.MergeFrom(dep.DeepCopy())
+		if dep.Annotations == nil {
+			dep.Annotations = map[string]string{}
+		}
+		dep.Annotations["deployment.kubernetes.io/revision"] = "1"
+		if err := direct.Patch(t.Context(), dep, depPatch); err != nil {
+			t.Fatal(err)
+		}
+		setDeploymentStatus(t, depKey, func(d *appsv1.Deployment) {
+			d.Status.ObservedGeneration = d.Generation
+			d.Status.Replicas = 2
+			d.Status.UpdatedReplicas = 2
+			d.Status.ReadyReplicas = 1
+			d.Status.AvailableReplicas = 1
+			d.Status.UnavailableReplicas = 1
+			d.Status.Conditions = []appsv1.DeploymentCondition{{
+				Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded",
+			}}
+		})
+		rs := &appsv1.ReplicaSet{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace:       ns,
+				Name:            "wk-crash-rs1",
+				Labels:          dep.Spec.Template.Labels,
+				Annotations:     map[string]string{"deployment.kubernetes.io/revision": "1"},
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(dep, appsv1.SchemeGroupVersion.WithKind("Deployment"))},
+			},
+			Spec: appsv1.ReplicaSetSpec{Selector: dep.Spec.Selector, Template: dep.Spec.Template},
+		}
+		if err := direct.Create(t.Context(), rs); err != nil {
+			t.Fatal(err)
+		}
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace:       ns,
+				Name:            "wk-crash-pod1",
+				Labels:          dep.Spec.Template.Labels,
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))},
+			},
+			Spec: corev1.PodSpec{
+				InitContainers: []corev1.Container{{Name: "stage", Image: "pause"}},
+				Containers:     []corev1.Container{{Name: "workerd", Image: "pause"}},
+			},
+		}
+		if err := direct.Create(t.Context(), pod); err != nil {
+			t.Fatal(err)
+		}
+		setPodStatus := func(appCS corev1.ContainerStatus) {
+			t.Helper()
+			if err := direct.Get(t.Context(), ctrlclient.ObjectKeyFromObject(pod), pod); err != nil {
+				t.Fatal(err)
+			}
+			pod.Status.InitContainerStatuses = []corev1.ContainerStatus{{
+				Name:  "stage",
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}},
+			}}
+			pod.Status.ContainerStatuses = []corev1.ContainerStatus{appCS}
+			if err := direct.Status().Update(t.Context(), pod); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// 1. CrashLoopBackOff beats RolloutStalled, sets InputsReady=True and Phase=Degraded, strips canary.
+		setPodStatus(corev1.ContainerStatus{
+			Name:                 "workerd",
+			Ready:                false,
+			State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: canary}},
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Message: canary}},
+		})
+		_, out := reconcileDepWorker(t, r, w)
+		expectFleetCond(t, out, controller.CondInputsReady, controller.True, "")
+		expectFleetCond(t, out, controller.CondFleetAvailable, controller.False, controller.ReasonWorkerdCrashLoop)
+		expectFleetCond(t, out, controller.CondReady, controller.False, controller.ReasonWorkerdCrashLoop)
+		if out.Status.Phase == nil || *out.Status.Phase != controller.PhaseDegraded {
+			t.Fatalf("phase = %v, want Degraded", out.Status.Phase)
+		}
+		if strings.Contains(controller.FindCondition(out.Status.Conditions, controller.CondFleetAvailable).Message, canary) {
+			t.Fatal("canary leaked into WorkerdCrashLoop message")
+		}
+
+		// 2. Explicit OOMKilled transitions FleetAvailable and Ready to ContainerOOMKilled.
+		setPodStatus(corev1.ContainerStatus{
+			Name:                 "workerd",
+			Ready:                false,
+			State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: canary}},
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled", Message: canary}},
+		})
+		_, out = reconcileDepWorker(t, r, w)
+		expectFleetCond(t, out, controller.CondInputsReady, controller.True, "")
+		expectFleetCond(t, out, controller.CondFleetAvailable, controller.False, controller.ReasonContainerOOMKilled)
+		expectFleetCond(t, out, controller.CondReady, controller.False, controller.ReasonContainerOOMKilled)
+
+		// 3. Recovery: Running && Ready: true with stale OOMKilled LastTerminationState clears Degraded -> Ready!
+		setPodStatus(corev1.ContainerStatus{
+			Name:                 "workerd",
+			Ready:                true,
+			State:                corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 137, Reason: "OOMKilled", Message: canary}},
+		})
+		setDeploymentStatus(t, depKey, func(d *appsv1.Deployment) {
+			d.Status.ReadyReplicas = 2
+			d.Status.AvailableReplicas = 2
+			d.Status.UnavailableReplicas = 0
+			d.Status.Conditions = nil
+		})
+		_, out = reconcileDepWorker(t, r, w)
+		expectFleetCond(t, out, controller.CondFleetAvailable, controller.True, "")
+		expectFleetCond(t, out, controller.CondReady, controller.True, "")
+		if out.Status.Phase == nil || *out.Status.Phase != controller.PhaseReady {
+			t.Fatalf("phase after recovery = %v, want Ready", out.Status.Phase)
+		}
+	})
+
 	t.Run("stager exit codes 10 and 12 map to InputsReady, survive RolloutStalled, tie-break ahead of generic exit 1, preserve on early returns, and clear on recovery and scale 0", func(t *testing.T) {
 		w := createTestWorker(t, direct, ns, "wk-inputs", store.Name, nil)
 		reconcileDepWorker(t, r, w)

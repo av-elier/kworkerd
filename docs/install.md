@@ -12,7 +12,7 @@
 
 ## 1. Verify Release Artifacts (`cosign` + `SHA256SUMS.txt`)
 
-> **Pending first remote tag (`v0.1.0`):** `.github/workflows/release.yml` is authored and locally validated (`actionlint=ok`, shell-guard probes green), but no Git remote or published `v0.1.0` GitHub Release exists yet. Once `v0.1.0` is published, verify every downloaded asset before applying:
+> **Published `v0.1.0` release:** Download assets from [`github.com/av-elier/kworkerd/releases/tag/v0.1.0`](https://github.com/av-elier/kworkerd/releases/tag/v0.1.0) and verify every file before applying:
 
 ```bash
 VERSION=v0.1.0
@@ -142,7 +142,7 @@ The `Worker` `/scale` subresource and any HPA own `spec.runtime.replicas` (defau
 
 See [`examples/clusterstore-s3.yaml`](../examples/clusterstore-s3.yaml), [`examples/worker-inline.yaml`](../examples/worker-inline.yaml), [`examples/worker-inline-do.yaml`](../examples/worker-inline-do.yaml), and [`examples/worker-oci-bundle.yaml`](../examples/worker-oci-bundle.yaml).
 
-For app CI, call [`release-oci-bundle.yml`](../.github/workflows/release-oci-bundle.yml) — pin `@main` to the published `v0.1.0` commit SHA once the public remote/tag exists.
+For app CI, call [`release-oci-bundle.yml`](../.github/workflows/release-oci-bundle.yml) pinned to `@73f193ffd9fe779693cdd3bf73b76f3ce9e0b52c` (`v0.1.0`). See [`examples/oci-app/`](../examples/oci-app/) for a complete copy-pasteable template.
 
 ## 7. Quick Local Demo
 

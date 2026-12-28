@@ -61,7 +61,7 @@ func validateWorkerConfigMapRefName(worker *v1alpha1.Worker, refName, field stri
 	if len(validation.IsDNS1123Subdomain(refName)) > 0 {
 		return fmt.Errorf("%s is not a valid ConfigMap name", field)
 	}
-	if refName == SourceConfigMapName(worker) || refName == EnvOverlayConfigMapName(worker) || refName == StoreCAName(worker) {
+	if refName == SourceConfigMapName(worker) || refName == EnvOverlayConfigMapName(worker) || refName == StoreCAName(worker) || refName == RegistryCAName(worker) {
 		return fmt.Errorf("%s refuses to reference operator-managed ConfigMap", field)
 	}
 	return nil
