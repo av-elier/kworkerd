@@ -908,7 +908,7 @@ jobs:
               <button class="copy-btn" type="button" data-copy-target="code-verify">[copy]</button>
             </div>
             <div class="code-body">
-              <pre id="code-verify"><code># Once v0.1.0 is published on GitHub Releases:
+              <pre id="code-verify"><code># Verify published v0.1.0 release assets from GitHub Releases:
 cosign verify-blob \
   --bundle SHA256SUMS.sigstore.json \
   --certificate-identity "https://github.com/av-elier/kworkerd/.github/workflows/release.yml@refs/tags/v0.1.0" \

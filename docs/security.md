@@ -21,7 +21,7 @@ Generated rules live in [`config/rbac/role.yaml`](../config/rbac/role.yaml) (ver
 
 - **Namespace-scoped `Role` (`kworkerd-controller`):** Strictly leader election (`leases` `get;update` by name `kworkerd-controller` + `create`, and `events` `create;patch`).
 - **Step 9.1 (`#13`) manifest cleanup — NOT a permission reduction:** Removed the redundant `kworkerd-system` `Role`/`RoleBinding` and redundant `kworkerd-controller` `secrets` rules. Effective `ClusterRole` permissions remain unchanged:
-  - `secrets` and `configmaps`: cluster-wide `create;delete;get;list;patch;watch` (needed for credential projection in arbitrary Worker namespaces, `secretsStoreRefs` validation, and the single value-stripping `RefCache`).
+  - `secrets` and `configmaps`: cluster-wide `create;delete;get;list;patch;watch` (needed for credential projection in arbitrary Worker namespaces, `secretsStoreRefs` validation, and the leader-only `PartialObjectMetadata` value-stripping `RefCache`).
   - `serviceaccounts`: cluster-wide `get` only (`list`/`watch`/`patch`/`delete` refused).
   - `secrets`: `update` refused everywhere.
   - `workers`: `get;list;watch;patch` (for `PurgeFinalizer`); `workers/finalizers`: `update` (load-bearing for `OwnerReferencesPermissionEnforcement` on controller `OwnerReference`s).

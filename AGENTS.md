@@ -4,7 +4,7 @@ For layout, commands, API contract, and process rules, see `README.md`, `docs/de
 
 ## Code & Contract Invariants
 
-- **`ContractVersion` skew tests:** when bumping `stagercontract.ContractVersion`, keep prior version mismatch cases (currently `--contract=4`) in `cmd/stager/*_test.go` as old-controller skew tests.
+- **`ContractVersion` skew tests:** when bumping `stagercontract.ContractVersion`, keep prior version mismatch cases (currently keeping `--contract=4` against `ContractVersion=5`) in `cmd/stager/*_test.go` as old-controller skew tests.
 - **`PASS1_RE` parity:** keep `PASS1_RE` byte-for-byte identical between `.github/workflows/ci.yml` and `hack/e2e.sh`.
 - **`<worker>-registry-ca` ordering (`internal/controller/worker.go`):** classify and project **before** `NetworkPolicy`/`Service`/`PDB`/`Deployment` (fail-closed so a foreign ConfigMap is never mounted into `stage`), but keep its `removeByName` cleanup on `OCI -> inline` deferred until **after** `Deployment` SSA succeeds (so live pods never lose their CA mount mid-rollout).
 - **`BearerRealmRule.Matches` (`internal/stagercontract/contract.go`):** never reject `RawQuery` inside `Matches` — `originGuardTransport.RoundTrip` calls it on outgoing `/jwt/auth?service=...&scope=...` token requests. Reject `RawQuery` and `ForceQuery` only in `ParseAllowedBearerRealms` and `allowedBearerRealm`.

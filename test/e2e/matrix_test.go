@@ -2014,7 +2014,7 @@ func TestE2EStagerMismatchAndImagePullBackOff(t *testing.T) {
 	createWorker(t, e, okW)
 	waitWorkerReady(t, e, ns, "ok-stg", 3*time.Minute)
 
-	// (a) Stager contract mismatch (e.g. fe041ca = ContractVersion 3 vs HEAD = 5).
+	// (a) Stager contract mismatch (v0.1.0 / 73f193f = ContractVersion 4 vs HEAD = 5).
 	if e.cfg.StagerMismatchImage != "" {
 		dumpManagerLogs(t, e, "stager-before-mismatch-swap")
 		updateManagerDeployment(t, e, func(dep *appsv1.Deployment) {
@@ -2114,13 +2114,13 @@ func TestE2EManagerUpgradeFromPrev(t *testing.T) {
 	}
 	resA1 := runProbeJob(t, e, ns, "probe-upg-a1", fmt.Sprintf("wget -q -T 5 -O - %q", workerHTTPProbeURL(ns, "upg-a", "/prev")), probeOptions{})
 	if !resA1.Succeeded || !strings.Contains(resA1.Logs, "hello from kworkerd: /prev") {
-		t.Fatalf("upg-a failed under fe041ca manager: ok=%v logs=%q", resA1.Succeeded, resA1.Logs)
+		t.Fatalf("upg-a failed under v0.1.0 (73f193f) manager: ok=%v logs=%q", resA1.Succeeded, resA1.Logs)
 	}
 	upgB := inlineWorker(ns, "upg-b", "", 1, helloInlineCode)
 	createWorker(t, e, upgB)
 	waitWorkerReady(t, e, ns, "upg-b", 3*time.Minute)
 
-	// Upgrade manager + stager back to HEAD (ContractVersion 3 -> 5).
+	// Upgrade manager + stager back to HEAD (ContractVersion 4 -> 5).
 	dumpManagerLogs(t, e, "upgrade-before-head-swap")
 	updateManagerDeployment(t, e, func(dep *appsv1.Deployment) {
 		c := &dep.Spec.Template.Spec.Containers[0]
@@ -2157,7 +2157,7 @@ func TestE2EManagerUpgradeFromPrev(t *testing.T) {
 	if !resA2.Succeeded || !resB2.Succeeded {
 		t.Fatalf("post-upgrade probes failed: a=%v b=%v", resA2.Succeeded, resB2.Succeeded)
 	}
-	t.Log("manager_upgrade_fe041ca_to_head_ok=yes")
+	t.Log("manager_upgrade_v0_1_0_to_head_ok=yes")
 }
 
 func TestE2EWorkerdCrashLoop(t *testing.T) {

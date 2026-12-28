@@ -8,7 +8,7 @@
 >
 > **Authorship:** A human defined the goal, high-level direction, and quality bar, kept steering the agent threads, and learned along the way. From there, **every design and architectural decision, all code, tests, reviews, and documentation in this repository were written by AI agents.**
 >
-> **Current Completeness:** An independent completeness audit ([docs/audit-completeness.md](docs/audit-completeness.md)) rates `v0.1.0` at **~75–80% of the ideal** — strong core architecture, API design, and security engineering, with 6 specific day-2 gaps tracked for `v0.2.0` → `v1.0.0` in [docs/roadmap.md](docs/roadmap.md).
+> **Current Completeness:** An independent post-`v0.1.0` completeness audit ([docs/audit-completeness.md](docs/audit-completeness.md)) rated `v0.1.0` at **~75–80% of the ideal** and identified 6 `P0` day-2 gaps — all 6 are now implemented for **`v0.2.0`** (Block 11 on `main` / `release/v0.2.0`; see [CHANGELOG.md](CHANGELOG.md)), with `v0.3.0` → `v1.0.0` tracked in [docs/roadmap.md](docs/roadmap.md).
 
 Kubernetes-native operator for running [`cloudflare/workerd`](https://github.com/cloudflare/workerd) clusters (Cloudflare Workers, Durable Objects, Facets, KV, D1, R2, Queues, Workflows, Cron Triggers, Secrets Store, Rate Limits, and Static Assets) as slim Custom Resources.
 
@@ -162,7 +162,7 @@ The demo installs `config/crd` and `config/` with `examples/clusterstore-s3.yaml
 
 ## Project Stage
 
-`kworkerd` **`v0.1.0` is published** at [`github.com/av-elier/kworkerd/releases/tag/v0.1.0`](https://github.com/av-elier/kworkerd/releases/tag/v0.1.0) (`73f193f`): all 10 GitHub Actions CI jobs (`lint`, `security` incl. `gitleaks`/`govulncheck`/`actionlint`/`trivy`, `coverage`, `race`, `verify`, `build`, `image`, `test 1.28.3 & 1.35.0`, and `kind-e2e` on Docker Engine `ubuntu-24.04`), signed multi-arch public GHCR images (`release.yml` with Cosign, SLSA provenance, SPDX SBOMs, `install.yaml`, and `SHA256SUMS.txt`), and GitHub Pages (`https://av-elier.github.io/kworkerd/`) are live and green. Testing a live caller repo run of `release-oci-bundle.yml`, real `gs://` GCS, and EKS/GKE Workload Identity (`R7`) remain tracked in [docs/production-readiness.md](docs/production-readiness.md); post-`v0.1.0` day-2 maturity work (`v0.2.0` → `v1.0.0` / `v1beta1`, Blocks 10–14) is tracked in [docs/roadmap.md](docs/roadmap.md) based on [docs/audit-completeness.md](docs/audit-completeness.md).
+`kworkerd` **`v0.1.0` is the latest published release** at [`github.com/av-elier/kworkerd/releases/tag/v0.1.0`](https://github.com/av-elier/kworkerd/releases/tag/v0.1.0) (`73f193f`): all 10 GitHub Actions CI jobs (`lint`, `security` incl. `gitleaks`/`govulncheck`/`actionlint`/`trivy`, `coverage`, `race`, `verify`, `build`, `image`, `test 1.28.3 & 1.35.0`, and `kind-e2e` on Docker Engine `ubuntu-24.04`), signed multi-arch public GHCR images (`release.yml` with Cosign, SLSA provenance, SPDX SBOMs, `install.yaml`, and `SHA256SUMS.txt`), and GitHub Pages (`https://av-elier.github.io/kworkerd/`) are live and green. **Block 11 (`v0.2.0`, `1585dfa`)** closes the 6 `P0` day-2 gaps and is staged for tagging (see [CHANGELOG.md](CHANGELOG.md) for `v0.1.0 → v0.2.0` upgrade notes and `ContractVersion = 5`). Testing a live caller repo run of `release-oci-bundle.yml`, real `gs://` GCS, and EKS/GKE Workload Identity (`R7`) remain tracked in [docs/production-readiness.md](docs/production-readiness.md); `v0.3.0` → `v1.0.0` / `v1beta1` work (Blocks 12–14) is tracked in [docs/roadmap.md](docs/roadmap.md).
 
 ## License
 

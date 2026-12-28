@@ -1,23 +1,23 @@
-# Production Readiness & Support Policy (`v1alpha1` / `v0.1.0`)
+# Production Readiness & Support Policy (`v1alpha1` / `v0.2.0`)
 
-## 1. Local Sign-Off Checklist (Completed on `block-9`)
+## 1. Local & CI Sign-Off Checklist (Block 11 / `v0.2.0`)
 
 | Gate | Status | Evidence |
 | :--- | :---: | :--- |
-| Go & module vulnerability scan (`#19`, `govulncheck@v1.1.4 -show verbose ./...`) | **PASS** | `No vulnerabilities found.` (`GOVULNCHECK_RC=0`; `go1.26.12`, `golang.org/x/net@v0.65.0`, `x/text@v0.45.0`, `x/sys@v0.51.0`, `x/term@v0.49.0`; `tools/go.mod` `go 1.26.12`) — `step-9-1-bump2.log` |
-| Static analysis & lint (`golangci-lint` + `gosec`, `go vet`, `actionlint@v1.7.9`) | **PASS** | `0 issues` ×2, `actionlint=ok`, `uses_pinned=42`, `run_blocks_bash_n=19`, `bang_typo_check=ok` — `verify-9-2-fix.log` *(note: `shellcheck` absent in WSL; run by `actionlint` in CI)* |
-| Unit, API contract, manifest & envtest suites (`1.28.3` & `1.35.0`) | **PASS** | `verify-crds 1.28.3=ok`, `test 1.28.3=ok`, `test 1.35.0=ok`, `coverage_total=80.8% >= 75.0%` (`cmd/manager` `0.0%`) — `verify-9-1-fix.log`, `verify-9-2-fix.log` |
-| Multi-arch `Containerfile` build (`linux/amd64` & `linux/arm64`) | **PASS** | ELF `EM_X86_64` and `EM_AARCH64` verified (`CROSS_ARCH_ELF=OK`) — `probe-9-1-multiarch.log` |
-| Unmodified `install.yaml` `--server-side` + `#13` live RBAC | **PASS** | `T_INSTALL=3.05s` (Run 2; `3.54s` Run 1), `rbac_13_live_ok=yes`, `kworkerd_system_role_absent=yes` — `e2e-9-3-run2/bench.log` |
-| Live `kind` + `Calico v3.33.1` e2e suite (`15` tests, `#22` pre-teardown logs) | **PASS (local)** | Run 2 (`05f7b89`): Part A + `13 PASS / 1 SKIP (gs://) / 1 setup-mismatch FAIL (egress=3 vs 4)`, `pass2_rc=0` (7/7), `#22` `12/12` non-empty logs, `metrics_http=200` (`74899` B), `secret_leaks=0`, `pss_violations=0`, 1 benign `ssa-w` teardown error; Run 4 (`69b246d`, `hack/e2e-kind.sh` only): `TestE2EClusterNetworkPolicyAndAdmission` `PASS` (`143.01s`, `orpe_live_enforced=yes`, `manager_error_lines=0`, `secret_leaks=0`, `pss_violations=0`) |
-| Supply-chain workflows (`release.yml`, `pages.yml`, `ci.yml`, `release-oci-bundle.yml`) | **PASS (static)** | All 42 `uses:` SHA-pinned; `tag_regex_probe=ok`, `e2e_log_disjoint_probe=ok`, `sha256sums_validator_probe=ok`, `pages_tar_dotfile_exclude=ok` |
-| RBAC, Secret handling, PSS `restricted`, `NetworkPolicy` review | **PASS** | Documented in [security.md](security.md); residual accepted `v1alpha1` risks disclosed explicitly |
+| Go & module vulnerability scan (`#19` + `klauspost/compress v1.21.0`, `govulncheck@v1.1.4 ./...`) | **PASS** | `No vulnerabilities found.` (`go1.26.12`; `v0.2.0` local verification + CI `52174058214`) |
+| Static analysis & lint (`golangci-lint` + `gosec`, `go vet`, `actionlint@v1.7.9`) | **PASS** | `0 issues` ×2 locally and in CI `52174058214`; `PASS1_RE` parity verified |
+| Unit, API contract, manifest & envtest suites (`1.28.3` & `1.35.0`) | **PASS** | `verify-crds 1.28.3=ok`, `test 1.28.3=ok`, `test 1.35.0=ok`, `coverage_total=81.8% >= 75.0%` (`scale_test.go` proves `0` idle SSA PATCHes on 50 Workers; `ContractVersion = 5`) |
+| Multi-arch `Containerfile` build (`linux/amd64` & `linux/arm64`) | **PASS** | ELF `EM_X86_64` and `EM_AARCH64` verified (`v0.1.0` published on GHCR; `v0.2.0` ready to tag via unchanged `release.yml`) |
+| Unmodified `install.yaml` `--server-side` + `#13` live RBAC | **PASS** | Verified in `v0.1.0` (`T_INSTALL=3.05s`, `rbac_13_live_ok=yes`, zero CRD/RBAC diff in `v0.2.0`) |
+| Live `kind` + `Calico v3.33.1` e2e suite | **PASS** | Block 11 CI `52174058214`: `14 PASS / 2 SKIP (gs://, PREV_COMMIT) / 0 FAIL` (incl. `TestE2EWorkerdCrashLoop` and batched RustFS `Purge`); `PREV_COMMIT` updated to `73f193f` (`v0.1.0`) to activate live `v0.1.0 -> v0.2.0` upgrade e2e |
+| Supply-chain workflows (`release.yml`, `pages.yml`, `ci.yml`, `release-oci-bundle.yml`) | **PASS** | All `uses:` SHA-pinned; `v0.1.0` `release.yml` `52094885635` and `pages.yml` `52174058223` green; `release.yml` and `config/release/workerd-image.txt` byte-identical to `v0.1.0` |
+| RBAC, Secret handling, PSS `restricted`, `NetworkPolicy` review | **PASS** | Documented in [security.md](security.md); `PartialObjectMetadata` `RefCache`, `ForeignObject` projections, and `v0.2.0` upgrade notes in [CHANGELOG.md](../CHANGELOG.md) |
 
 ## 2. `workerd` Compatibility Matrix
 
 | `workerd` Release | Multi-Arch Index Pin (`config/release/workerd-image.txt`) | V8 Version | Stager `compatibility_date` Bounds | Tested Scope |
 | :--- | :--- | :--- | :--- | :--- |
-| **`2026-12-23`** *(current `v0.1.0` pin)* | `docker.io/cloudflare/workerd@sha256:157a3e0a2cef88b7063c296d035cbdad28616ddd9451fe66656a89cfb1a9a112` | `16.1.169.4` | Stager: `>= 2024-04-03` (default `2026-12-17`); runtime enforces today UTC / ceiling `2027-01-06` | Local `kind` + `Calico v3.33.1` (`linux/amd64` resolution `sha256:bcb59271...` in Step 9.3 Run 2): inline, OCI/ORAS, bare-`<NAME>` Secrets Store, DO SQLite continuity across `workerd -> workerd-v2` label bump, `Purge`, HA failover, custom CA + OTLP |
+| **`2026-12-23`** *(current `v0.1.0` / `v0.2.0` pin)* | `docker.io/cloudflare/workerd@sha256:157a3e0a2cef88b7063c296d035cbdad28616ddd9451fe66656a89cfb1a9a112` | `16.1.169.4` | Stager: `>= 2024-04-03` (default `2026-12-17`); runtime enforces today UTC / ceiling `2027-01-06` | Local `kind` + `Calico v3.33.1` & CI `52174058214`: inline, OCI/ORAS, bare-`<NAME>` Secrets Store, DO SQLite continuity across `workerd -> workerd-v2` label bump, batched `Purge`, `WorkerdCrashLoop`, HA failover, custom CA + OTLP |
 | Upstream `2026-12-17` *(Block 6–8 baseline)* | Prior Block 6–8 pin | — | Historical: `2024-04-03..2026-12-31` | Confirmed bare-`<NAME>` Secrets Store (`WORKERD_SECRET_` removed) |
 
 **Qualifying a new `workerd` release (`#16`):**
@@ -55,7 +55,7 @@ These items **cannot** be closed locally without a Git remote, cloud account, or
 | **#3** | Real caller-repo GHCR push via `release-oci-bundle.yml` and real `gs://` GCS probe/e2e test (`TestE2EGCSRequiresCloudAccount` skipped per R2) | User (app repo + GCP account) |
 | **#5** | **Closed in `v0.1.0` (`73f193f`):** GitHub Actions CI `52094482553` passed `10/10` (`lint`, `security` incl. `gitleaks`/`govulncheck`/`actionlint`/`trivy`, `coverage`, `race`, `verify`, `build`, `image`, `test 1.28.3 & 1.35.0`, `kind-e2e`), `release.yml` `52094885635` published signed public multi-arch GHCR images + 9 release assets, `pages.yml` `52029688258` deployed `https://av-elier.github.io/kworkerd/`, and `@main` pinned to `73f193ffd9fe779693cdd3bf73b76f3ce9e0b52c` | Closed |
 | **R7** | Manual **EKS Pod Identity** and **GKE Workload Identity** verification (live bucket read/write + `Purge` `Job` under Worker `serviceAccountName`) | User (AWS/GCP cluster) |
-| **#21** | Published release-to-release manager upgrade matrix (note: `fe041ca -> HEAD` passed live in Step 8.4 Run 4 and Step 9.3 Run 2; `PREV_COMMIT` now optional on initial root commit) | After `v0.2.0` ships |
+| **#21** | Published release-to-release manager upgrade matrix (`PREV_COMMIT` now defaults to `73f193f` / `v0.1.0` in `hack/e2e-kind.sh` so CI exercises `v0.1.0 -> v0.2.0` live; full multi-release matrix tracked in `14.2`) | Live proof activates on `release/v0.2.0` CI push; full matrix after `v0.2.0` ships |
 | **#23** | **Closed in `v0.1.0` (`8c482ee` / `73f193f`):** Docker Engine `ubuntu-24.04` execution of `hack/e2e-kind.sh` passed in CI run `52094482553` (host-platform `ctr import` fix; `13 PASS / 2 SKIP / 0 FAIL` verified on `00c033d` run `52034668833` / `8c482ee` run `52031161234`) | Closed |
 | **#16** | Multi-release upstream `workerd` DO/SQLite/WebSocket matrix & metric-driven HPA with `metrics-server` | Post-`v0.1.0` |
 | **#4** | `spec.source.oci.reference` CRD regex allows uppercase (`^[a-zA-Z0-9]`); `oras-go/v2` `registry.ParseReference` rejects uppercase repo path segments at staging time (`ExitUsage = 2` → `StagingFailed`). Tightening the regex breaks `v1alpha1` schema compatibility | Post-`v1alpha1` |

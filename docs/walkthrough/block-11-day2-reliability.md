@@ -1,5 +1,7 @@
 # Block 11 & R10 Slice — Day-2 Reliability, Crash Visibility & Compatibility Dates (Revised)
 
+> **Pre-squash SHA note:** Individual Block 11 commit SHAs cited below (`158cb51`, `28505b8`, `169807e`, `672c35e`, `0f0b0d7`, `fbb7031`, `5844bbd`, `9ea0567`, `1a4da52`, `597e60d`, `5dc6fca`) are historical pre-squash IDs. Their verified tree is squashed onto `main` as `1585dfa` on top of `v0.1.0` (`73f193f`).
+
 Revised plan covering the four prioritized pre-pilot items on `main` (original base `e48f1d5`, plan v1 `d7d93d6`):
 1. **11.1 (`P0.1`)** — `workerd` container crash & OOM visibility (`WorkerdCrashLoop`, `ContainerOOMKilled`)
 2. **R10 slice (from `12.2` / `P1.2`)** — Decouple `MaxCompatibilityDate` from the stager binary + safe closed-allowlist Wrangler key/field names in stager stderr
@@ -439,9 +441,17 @@ Zero CRD schema changes and zero RBAC changes (`config/rbac/role.yaml` already g
 | `597e60d` | Consolidated Gemini Helium implementation review fixes (`c90dbe1..1a4da52`, verdict `sound with changes`: 0 Blocker, 1 High, 1 Medium, 3 Low) | High #1 (`<worker>-registry-ca` classified/projected before `NetworkPolicy`/`Service`/`PDB`/`Deployment`), Medium #2 (`filepath.Clean(dir)` in `loadRegistryCAPool` + `openNonSymlinkDirRoot`), Low #3 (`ForceQuery`/`RawPath`/`EscapedPath()`/port canonicalization), Low #4 (`oci_test.go` symlink/SystemCertPool tests, `deployment_envtest_test.go` foreign `Deployment` NotFound + rotation + `unbound()`, `scale_test.go` `leasePolled` + `WorkerConcurrency > 1`), Low #5 (`math.Ceil`, non-`*http.Transport` error, foreign `memoDelete`, stale comment); `gofmt`, `build`, `lint`, `verify-crds`, `govulncheck`, `1.28.3` & `1.35.0` exit `0`; `6/6` mutations killed across `<appDataDir>/brain/4ebf3c24-1928-4c73-9315-04792a68b110/scratch/mutations-11b-helium.log` (`M2`/`M3`), `mutations-11b-helium-r2.log` (`M4`/`M5`/`M6`; `M1_regca_after_dep` `BUILD_FAILED`), and `mutations-11b-helium-m1.log` (`M1_regca_after_dep` killed) |
 | `5dc6fca` | Doc, `ContractVersion=5`, diagram `03`/`06`, and roadmap sync | GitHub Actions `ci` `52174058214` (10/10 green, `kind-e2e` 14 PASS / 2 SKIP / 0 FAIL) and `pages` `52174058223` (2/2 green) |
 
+## Block 11 PM Review & `v0.2.0` Release-Gate Close-Out (`release/v0.2.0`)
+
+- **5 parallel Mistral 5 Flash (`thinking: max`) audits** covered `11.4` Purge, `11.5` OCI Stager + `R10`, `11.1–11.3 & 11.6` Controller, Docs & Release Readiness, and `v0.1.0 (73f193f) -> v0.2.0 (1585dfa)` Upgrade & Release safety:
+  - Code audits: `ready with minor fixes` (0 Blocker / 0 High / 0 Major); caught `PREV_COMMIT` defaulting to absent `fe041ca` instead of `73f193f` (`v0.1.0`) in `hack/e2e-kind.sh:47`.
+  - Docs audit: `not ready` (missing `CHANGELOG.md`, 6 new flags undocumented in `install.md`/`api-reference.md §8`/`operations.md`, stale `development.md:107,111,160`, `production-readiness.md`, `security.md:24`, `business-value.md:55`, `README.md`, `docs/site/index.html`, pre-squash SHA disclaimers).
+- **Block-11 PM review (Gemini 4 Neon, `thought_level: high`):** verdict **`SOUND WITH MINOR DOC & CI-UPGRADE FIXES`** — Go implementation `v0.2.0`-ready, zero CRD/RBAC drift, `ContractVersion = 5` verified. Adopted 3 process corrections for Block 12 in [README.md](README.md): (1) whole-doc contradiction sweep before close-out, (2) 1-line pre-squash SHA mapping note when squashing, (3) `PREV_COMMIT` ancestry check (`git merge-base --is-ancestor`).
+- **Close-out fixes applied on `release/v0.2.0`:** `PREV_COMMIT` -> `73f193f` (`v0.1.0`) + `test/e2e/matrix_test.go` strings; `CHANGELOG.md` created with `v0.1.0 -> v0.2.0` upgrade notes; `docs/api-reference.md §8`, `docs/install.md`, `docs/operations.md`, `docs/production-readiness.md`, `docs/development.md`, `docs/security.md`, `docs/business-value.md`, `docs/roadmap.md`, `README.md`, `docs/site/index.html`, `AGENTS.md`, and `docs/walkthrough/README.md` reconciled.
+
 **Open items carried forward:**
-- Block-level PM review (Gemini 4 Neon) has not yet been run for Block 11.
-- Future image-publishing automation (`preview-images.yml`) tracked under roadmap `13.4` (GHCR currently serves `v0.1.0`).
+- Pre-existing default-store deletion interleaving in `binding_envtest_test.go:600-655` (outside `#20`; accepted `v1alpha1` limit, assigned to `14.1`).
+- Deferred non-blocking code/test polish to Block 12 (`12.6`+): `gcs.go` `ExpiresIn` overflow clamp, `TokenCache.Token` cold-fetch singleflight, `refChangedPredicate` `e.IsInInitialList` startup optimization, structured `Details.Causes` error classification, `role_test.go` parallel teardown flake, `hack/render-install.sh` optional flags (`12.7`), and extra Purge/WWW-Authenticate unit tests.
 - `12.2` remaining Wrangler DX items (allowlist expansion, trailing `/` normalization on `assets.directory`, gating `MinCompatibilityDate` on `secrets_store_secrets`).
-- Pre-existing default-store deletion interleaving in `binding_envtest_test.go:600-655` (outside `#20`).
-- External/cloud gates `#3` (caller-repo GHCR / real `gs://`), `#4` (`v1beta1`), `#14` (VAP), `#15` (`storeUID`), `#16` (multi-release `workerd` matrix), `#21` (published release-to-release upgrades), and `R7` (EKS Pod Identity / GKE WI).
+- Future image-publishing automation (`preview-images.yml`) tracked under roadmap `13.4` (GHCR currently serves `v0.1.0`).
+- External/cloud gates `#3` (caller-repo GHCR / real `gs://`), `#4` (`v1beta1`), `#14` (VAP), `#15` (`storeUID`), `#16` (multi-release upstream `workerd` matrix), `#21` (published release-to-release manager upgrades; partial live `v0.1.0 -> v0.2.0` proof activated via `PREV_COMMIT=73f193f`), and `R7` (EKS Pod Identity / GKE WI).

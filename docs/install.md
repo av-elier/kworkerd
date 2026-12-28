@@ -12,7 +12,7 @@
 
 ## 1. Verify Release Artifacts (`cosign` + `SHA256SUMS.txt`)
 
-> **Published `v0.1.0` release:** Download assets from [`github.com/av-elier/kworkerd/releases/tag/v0.1.0`](https://github.com/av-elier/kworkerd/releases/tag/v0.1.0) and verify every file before applying:
+> **Published `v0.1.0` release** *(latest tagged GHCR images; `v0.2.0` / Block 11 is staged for tagging — see [CHANGELOG.md](../CHANGELOG.md) for `v0.1.0 → v0.2.0` upgrade notes)*: Download assets from [`github.com/av-elier/kworkerd/releases/tag/v0.1.0`](https://github.com/av-elier/kworkerd/releases/tag/v0.1.0) and verify every file before applying:
 
 ```bash
 VERSION=v0.1.0
@@ -117,7 +117,28 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/args/-
         value: --credentials-secret-namespace=kworkerd-creds
+      # Optional v0.2.0 (Block 11) manager tuning flags — see docs/api-reference.md §8:
+      # - op: add
+      #   path: /spec/template/spec/containers/0/args/-
+      #   value: --purge-deadline=10m
+      # - op: add
+      #   path: /spec/template/spec/containers/0/args/-
+      #   value: --registry-ca-configmap=kworkerd-system/registry-ca
+      # - op: add
+      #   path: /spec/template/spec/containers/0/args/-
+      #   value: --registry-ca-key=ca.crt
+      # - op: add
+      #   path: /spec/template/spec/containers/0/args/-
+      #   value: --allowed-bearer-realms=https://auth.corp.example/jwt/auth
+      # - op: add
+      #   path: /spec/template/spec/containers/0/args/-
+      #   value: --worker-concurrency=4
+      # - op: add
+      #   path: /spec/template/spec/containers/0/args/-
+      #   value: --store-concurrency=4
 ```
+
+*(Multiple private registry CAs can be concatenated as PEM blocks inside the single `--registry-ca-configmap` key, up to `1 MiB`. Full flag defaults and validation bounds live in [docs/api-reference.md §8](api-reference.md#8-manager-cli-flags).)*
 
 If a `ClusterStore` points at a private HTTPS S3 endpoint (non-public RFC 1918 IP or custom port), add an **additive** `NetworkPolicy` in `kworkerd-controller` allowing egress to that CIDR/port — never remove the DNS (`:53`) or API-server rules. Avoid `--allow-http-bucket-endpoints=true` and `--allow-http-registry=true` outside local development (`--allow-http-registry` forces plain HTTP for **all** OCI pulls).
 
