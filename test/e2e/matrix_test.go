@@ -2089,7 +2089,7 @@ func TestE2EStagerMismatchAndImagePullBackOff(t *testing.T) {
 func TestE2EManagerUpgradeFromPrev(t *testing.T) {
 	e := loadMatrixEnv(t)
 	if e.cfg.ManagerPrevImage == "" || e.cfg.StagerMismatchImage == "" {
-		t.Skip("E2E_MANAGER_PREV_IMAGE/E2E_STAGER_MISMATCH_IMAGE unset (no prior release commit in git history; set PREV_COMMIT after v0.1.0 ships)")
+		t.Skip("E2E_MANAGER_PREV_IMAGE/E2E_STAGER_MISMATCH_IMAGE unset (PREV_COMMIT absent in git history; ensure fetch-depth: 0 or set PREV_COMMIT)")
 	}
 	ctx := t.Context()
 

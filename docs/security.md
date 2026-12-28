@@ -64,7 +64,7 @@ Generated rules live in [`config/rbac/role.yaml`](../config/rbac/role.yaml) (ver
      validationActions: [Deny]
    ```
    - **Kubernetes `1.28–1.29`:** Use the same manifests with `apiVersion: admissionregistration.k8s.io/v1beta1` (note: `ValidatingAdmissionPolicy` is beta/off-by-default on `1.28–1.29` unless enabled via API server feature gate).
-3. **Frozen-`Deployment` boundary (`#9`):** See [operations.md §5](operations.md#5-frozen-deployment-boundary-9).
+3. **Frozen-`Deployment` boundary (`#9`):** See [operations.md §5](operations.md#5-frozen-deployment-boundary-9--v020-runtime-flags).
 
 ## 4. Network Isolation & `runtimeClassName`
 
