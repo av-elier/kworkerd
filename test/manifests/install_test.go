@@ -301,7 +301,7 @@ func TestRenderInstallDualStackAPICIDR(t *testing.T) {
 // and translation blocks excepted.
 func assertIPv6PublicRule(t *testing.T, egress []any) {
 	t.Helper()
-	const want = "::/0 except ::1/128,fc00::/7,fe80::/10,::ffff:0:0/96,64:ff9b::/96"
+	const want = "::/0 except ::/128,::1/128,fc00::/7,fe80::/10,ff00::/8,::ffff:0:0/96,64:ff9b::/96,64:ff9b:1::/48"
 	count := 0
 	for _, raw := range egress {
 		cidrs, ports := egressRule(t, raw)
@@ -322,7 +322,6 @@ func assertIPv6PublicRule(t *testing.T, egress []any) {
 // Deployment and deletes the PodDisruptionBudget.
 func TestRenderInstallOptionalFlags(t *testing.T) {
 	outDir := t.TempDir()
-	channels := "canary=ghcr.io/x/w@sha256:" + strings.Repeat("4", 64)
 	out, err := runRenderInstall(
 		t,
 		[]string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
@@ -333,7 +332,6 @@ func TestRenderInstallOptionalFlags(t *testing.T) {
 		"--registry-ca-configmap", "ops/reg-ca",
 		"--registry-ca-key", "bundle.crt",
 		"--allowed-bearer-realms", "https://auth.example.com/token",
-		"--workerd-image-channels", channels,
 		"--replicas", "1",
 		"--output-dir", outDir,
 	)
@@ -355,7 +353,6 @@ func TestRenderInstallOptionalFlags(t *testing.T) {
 				"--registry-ca-configmap=ops/reg-ca",
 				"--registry-ca-key=bundle.crt",
 				"--allowed-bearer-realms=https://auth.example.com/token",
-				"--workerd-image-channels=" + channels,
 			} {
 				if !slicesContains(args, want) {
 					t.Errorf("Deployment args missing %q: %v", want, args)
@@ -440,9 +437,34 @@ func TestRenderInstallValidationFailures(t *testing.T) {
 			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--registry-ca-key", "bundle.crt"},
 		},
 		{
+			name: "replicas int64 overflow",
+			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--replicas", "9223372036854775808"},
+		},
+		{
 			name: "replicas out of range",
 			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
 			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--replicas", "11"},
+		},
+		{
+			name: "purge deadline float rounding below 15s",
+			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--purge-deadline", "14.9999999999999999999s"},
+		},
+		{
+			name: "registry ca key double dot prefix",
+			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--registry-ca-configmap", "ops/reg-ca", "--registry-ca-key", "..hidden"},
+		},
+		{
+			name: "allowed bearer realm http query fragment",
+			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--allowed-bearer-realms", "http://evil.example/tok?q=1#f"},
+		},
+		{
+			name: "placeholder api cidr rejected",
+			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--api-cidr", "192.0.2.0/24"},
 		},
 		{
 			name: "replicas not an integer",

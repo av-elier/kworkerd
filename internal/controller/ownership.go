@@ -343,7 +343,8 @@ func apiStatusCauses(err error) []metav1.StatusCause {
 // preferring the structured causes over the message text.
 func isBinaryDataInvalid(err error) bool {
 	for _, cause := range apiStatusCauses(err) {
-		if strings.EqualFold(cause.Field, "binaryData") || strings.HasPrefix(cause.Field, "binaryData.") ||
+		low := strings.ToLower(cause.Field)
+		if low == "binarydata" || strings.HasPrefix(low, "binarydata.") || strings.HasPrefix(low, "binarydata[") ||
 			strings.Contains(cause.Message, "binaryData") {
 			return true
 		}
@@ -372,6 +373,6 @@ func IsImmutableFieldError(err error) bool {
 			return true
 		}
 	}
-	message := err.Error()
+	message := strings.ToLower(err.Error())
 	return strings.Contains(message, "immutable") || strings.Contains(message, "may not change") || strings.Contains(message, "may not be updated")
 }

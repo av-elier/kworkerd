@@ -182,20 +182,33 @@ func (c *TokenCache) Token(ctx context.Context, account *ServiceAccount) (string
 	}
 	c.mutex.Unlock()
 
-	token, expiresIn, err := c.fetchToken(ctx, account, tokenURL, client, timeout, now)
+	var (
+		token     string
+		expiresIn time.Duration
+		err       error
+		completed bool
+	)
+	defer func() {
+		c.mutex.Lock()
+		// Pointer identity: an Invalidate may have detached this flight and a
+		// newer one may already occupy the key.
+		if c.inflight[key] == call {
+			delete(c.inflight, key)
+		}
+		if completed && err == nil && c.gen[key] == gen {
+			c.tokens[key] = gcpToken{Token: token, ExpiresAt: now.Add(expiresIn)}
+		}
+		if !completed {
+			call.err = &ProbeError{Step: "token exchange", Status: "aborted"}
+		} else {
+			call.token, call.err = token, err
+		}
+		c.mutex.Unlock()
+		close(call.done)
+	}()
 
-	c.mutex.Lock()
-	// Pointer identity: an Invalidate may have detached this flight and a
-	// newer one may already occupy the key.
-	if c.inflight[key] == call {
-		delete(c.inflight, key)
-	}
-	if err == nil && c.gen[key] == gen {
-		c.tokens[key] = gcpToken{Token: token, ExpiresAt: now.Add(expiresIn)}
-	}
-	call.token, call.err = token, err
-	c.mutex.Unlock()
-	close(call.done)
+	token, expiresIn, err = c.fetchToken(ctx, account, tokenURL, client, timeout, now)
+	completed = true
 	return token, err
 }
 

@@ -13,7 +13,6 @@
 #     [--purge-deadline <15s..1h>] \
 #     [--registry-ca-configmap <ns/name> [--registry-ca-key <key>]] \
 #     [--allowed-bearer-realms <csv>] \
-#     [--workerd-image-channels <csv>] \
 #     [--replicas <1..10>] \
 #     [--output-dir <dir>]
 #
@@ -47,7 +46,6 @@ PURGE_DEADLINE=""
 REGISTRY_CA_CONFIGMAP=""
 REGISTRY_CA_KEY=""
 ALLOWED_BEARER_REALMS=""
-WORKERD_IMAGE_CHANNELS=""
 REPLICAS=""
 OUTPUT_DIR="${REPO_ROOT}/dist"
 
@@ -60,7 +58,6 @@ SEEN_PURGE=0
 SEEN_REGCM=0
 SEEN_REGKEY=0
 SEEN_REALMS=0
-SEEN_CHANNELS=0
 SEEN_REPLICAS=0
 SEEN_OUT=0
 
@@ -162,15 +159,6 @@ while [ $# -gt 0 ]; do
       ;;
     --allowed-bearer-realms=*)
       set_once SEEN_REALMS ALLOWED_BEARER_REALMS "--allowed-bearer-realms" "${1#*=}"
-      shift
-      ;;
-    --workerd-image-channels)
-      [ $# -ge 2 ] || die "--workerd-image-channels requires a value"
-      set_once SEEN_CHANNELS WORKERD_IMAGE_CHANNELS "--workerd-image-channels" "$2"
-      shift 2
-      ;;
-    --workerd-image-channels=*)
-      set_once SEEN_CHANNELS WORKERD_IMAGE_CHANNELS "--workerd-image-channels" "${1#*=}"
       shift
       ;;
     --replicas)
@@ -285,6 +273,8 @@ for item in items:
         raise SystemExit(f"FATAL: invalid --api-cidr entry {item!r}: {exc}")
     if net.prefixlen == 0:
         raise SystemExit(f"FATAL: --api-cidr must not cover the whole address space: {item!r}")
+    if str(net) in ("192.0.2.0/24", "::/128"):
+        raise SystemExit(f"FATAL: --api-cidr must not be placeholder/unspecified {item!r}")
     if str(net) != item:
         raise SystemExit(f"FATAL: --api-cidr entry must be a canonical CIDR without host bits (got {item!r}, want {net})")
     cidrs.append(item)
@@ -312,14 +302,24 @@ fi
 if [ "${SEEN_PURGE}" -eq 1 ]; then
   check_single_line "--purge-deadline" "${PURGE_DEADLINE}"
   python3 - "${PURGE_DEADLINE}" <<'PY'
+from decimal import Decimal
 import re, sys
 raw = sys.argv[1]
 if not re.fullmatch(r"([0-9]+(?:\.[0-9]+)?(?:ns|us|ms|s|m|h))+", raw):
     raise SystemExit(f"FATAL: --purge-deadline must be a Go duration (e.g. 30s, 5m, 1h): {raw!r}")
-unit_seconds = {"ns": 1e-9, "us": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0}
-total = sum(float(amount) * unit_seconds[unit]
-            for amount, unit in re.findall(r"([0-9]+(?:\.[0-9]+)?)(ns|us|ms|s|m|h)", raw))
-if not 15.0 <= total <= 3600.0:
+unit_ns = {
+    "ns": Decimal(1),
+    "us": Decimal(1_000),
+    "ms": Decimal(1_000_000),
+    "s": Decimal(1_000_000_000),
+    "m": Decimal(60_000_000_000),
+    "h": Decimal(3_600_000_000_000),
+}
+total_ns = 0
+for amount, unit in re.findall(r"([0-9]+(?:\.[0-9]+)?)(ns|us|ms|s|m|h)", raw):
+    # Match Go time.ParseDuration truncation toward zero at nanosecond precision.
+    total_ns += int(Decimal(amount) * unit_ns[unit])
+if not 15_000_000_000 <= total_ns <= 3_600_000_000_000:
     raise SystemExit(f"FATAL: --purge-deadline must be between 15s and 1h (got {raw!r})")
 PY
 fi
@@ -347,44 +347,51 @@ if [ "${SEEN_REGKEY}" -eq 1 ]; then
   if [ "${SEEN_REGCM}" -ne 1 ]; then
     die "--registry-ca-key requires --registry-ca-configmap"
   fi
-  if ! printf '%s' "${REGISTRY_CA_KEY}" | grep -Eq '^[-._a-zA-Z0-9]+$'; then
-    die "--registry-ca-key must match [-._a-zA-Z0-9]+ (got: ${REGISTRY_CA_KEY})"
-  fi
+  python3 - "${REGISTRY_CA_KEY}" <<'PY'
+import re, sys
+key = sys.argv[1]
+# Match stagercontract.ValidConfigKey: ASCII [-._a-zA-Z0-9]+, <=253, not ".", "..", or ".."-prefixed.
+if not (1 <= len(key) <= 253) or not re.fullmatch(r"[-._a-zA-Z0-9]+", key) or key in (".", "..") or key.startswith(".."):
+    raise SystemExit(f"FATAL: --registry-ca-key is not a valid ConfigMap key: {key!r}")
+PY
 fi
 
 if [ "${SEEN_REALMS}" -eq 1 ]; then
   check_single_line "--allowed-bearer-realms" "${ALLOWED_BEARER_REALMS}"
   python3 - "${ALLOWED_BEARER_REALMS}" <<'PY'
 import sys
+from urllib.parse import urlsplit
 raw = sys.argv[1]
 if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in raw):
     raise SystemExit(f"FATAL: --allowed-bearer-realms contains whitespace or control characters: {raw!r}")
 if "*" in raw:
     raise SystemExit(f"FATAL: --allowed-bearer-realms must not contain wildcards: {raw!r}")
-if any(item == "" for item in raw.split(",")):
-    raise SystemExit(f"FATAL: --allowed-bearer-realms has an empty entry: {raw!r}")
-PY
-fi
-
-if [ "${SEEN_CHANNELS}" -eq 1 ]; then
-  check_single_line "--workerd-image-channels" "${WORKERD_IMAGE_CHANNELS}"
-  python3 - "${WORKERD_IMAGE_CHANNELS}" <<'PY'
-import sys
-raw = sys.argv[1]
-if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in raw):
-    raise SystemExit(f"FATAL: --workerd-image-channels contains whitespace or control characters: {raw!r}")
-if any(item == "" for item in raw.split(",")):
-    raise SystemExit(f"FATAL: --workerd-image-channels has an empty entry: {raw!r}")
+items = raw.split(",")
+if len(items) > 32:
+    raise SystemExit(f"FATAL: --allowed-bearer-realms accepts at most 32 entries (got {len(items)})")
+for item in items:
+    if item == "":
+        raise SystemExit(f"FATAL: --allowed-bearer-realms has an empty entry: {raw!r}")
+    u = urlsplit(item)
+    if u.scheme != "https" or not u.hostname:
+        raise SystemExit(f"FATAL: --allowed-bearer-realms entries must be https:// origins with optional path (got {item!r})")
+    if u.username is not None or u.password is not None or "@" in u.netloc:
+        raise SystemExit(f"FATAL: --allowed-bearer-realms must not contain userinfo (got {item!r})")
+    if u.query or u.fragment or "?" in item or "#" in item:
+        raise SystemExit(f"FATAL: --allowed-bearer-realms must not contain query or fragment (got {item!r})")
+    try:
+        port = u.port
+    except ValueError:
+        raise SystemExit(f"FATAL: --allowed-bearer-realms has invalid port (got {item!r})")
+    if port is not None and not (1 <= port <= 65535):
+        raise SystemExit(f"FATAL: --allowed-bearer-realms port out of range (got {item!r})")
 PY
 fi
 
 if [ "${SEEN_REPLICAS}" -eq 1 ]; then
   check_single_line "--replicas" "${REPLICAS}"
-  if ! printf '%s' "${REPLICAS}" | grep -Eq '^[1-9][0-9]*$'; then
+  if ! printf '%s' "${REPLICAS}" | LC_ALL=C grep -Eq '^([1-9]|10)$'; then
     die "--replicas must be an integer between 1 and 10 (got: ${REPLICAS})"
-  fi
-  if [ "${REPLICAS}" -gt 10 ]; then
-    die "--replicas must be between 1 and 10 (got: ${REPLICAS})"
   fi
 fi
 
@@ -436,10 +443,10 @@ cp -R "${REPO_ROOT}/config" "${TMP_DIR}/config"
 # is located by its cidr (192.0.2.0/24), never by list index, with a
 # stdlib-only indentation scan so no PyYAML dependency is assumed.
 mkdir -p "${TMP_DIR}/overlay"
-python3 - "${TMP_DIR}/config" "${TMP_DIR}/overlay" "${MANAGER_IMAGE}" "${STAGER_IMAGE}" "${WORKERD_IMAGE}" "${CREDENTIALS_NS}" "${API_CIDR}" "${PURGE_DEADLINE}" "${REGISTRY_CA_CONFIGMAP}" "${REGISTRY_CA_KEY}" "${ALLOWED_BEARER_REALMS}" "${WORKERD_IMAGE_CHANNELS}" "${REPLICAS}" <<'PY'
+python3 - "${TMP_DIR}/config" "${TMP_DIR}/overlay" "${MANAGER_IMAGE}" "${STAGER_IMAGE}" "${WORKERD_IMAGE}" "${CREDENTIALS_NS}" "${API_CIDR}" "${PURGE_DEADLINE}" "${REGISTRY_CA_CONFIGMAP}" "${REGISTRY_CA_KEY}" "${ALLOWED_BEARER_REALMS}" "${REPLICAS}" <<'PY'
 import ipaddress, json, os, re, sys
 (cfg_dir, ov_dir, mgr, stg, wkd, creds_ns, api_cidr, purge_deadline,
- reg_cm, reg_key, realms, channels, replicas) = sys.argv[1:14]
+ reg_cm, reg_key, realms, replicas) = sys.argv[1:13]
 
 dep = open(os.path.join(cfg_dir, "manager", "deployment.yaml"), encoding="utf-8").read()
 if not re.search(r'^\s*-\s*name:\s*manager\s*$', dep, re.M):
@@ -461,7 +468,6 @@ for flag, value in [
     ("--registry-ca-configmap", reg_cm),
     ("--registry-ca-key", reg_key),
     ("--allowed-bearer-realms", realms),
-    ("--workerd-image-channels", channels),
 ]:
     if value:
         ops.append({
@@ -531,7 +537,8 @@ if api_cidr:
             "path": "/spec/egress/-",
             "value": {
                 "to": [{"ipBlock": {"cidr": "::/0", "except": [
-                    "::1/128", "fc00::/7", "fe80::/10", "::ffff:0:0/96", "64:ff9b::/96",
+                    "::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8",
+                    "::ffff:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48",
                 ]}}],
                 "ports": [{"protocol": "TCP", "port": 443}],
             },

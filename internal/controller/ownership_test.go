@@ -333,6 +333,16 @@ func TestIsBinaryDataInvalidStructuredCauses(t *testing.T) {
 	})) {
 		t.Error("a cause message naming binaryData is not recognized")
 	}
+	if !isBinaryDataInvalid(invalid(metav1.StatusCause{
+		Type: metav1.CauseTypeFieldValueDuplicate, Field: "binaryData[ca.crt]", Message: "duplicate key",
+	})) {
+		t.Error("a bracketed binaryData[key] cause field is not recognized")
+	}
+	if !isBinaryDataInvalid(invalid(metav1.StatusCause{
+		Type: metav1.CauseTypeFieldValueDuplicate, Field: "BINARYDATA.ca", Message: "duplicate key",
+	})) {
+		t.Error("a case-insensitive binaryData.key cause field is not recognized")
+	}
 	if isBinaryDataInvalid(invalid(metav1.StatusCause{
 		Type: metav1.CauseTypeFieldValueInvalid, Field: "data", Message: "must be UTF-8",
 	})) {

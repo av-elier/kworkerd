@@ -592,25 +592,37 @@ func TestManagerRunsUnderItsRole(t *testing.T) {
 	})
 	// The run is over before the log is read, so that the events of the
 	// release of the lease are covered too. A clean run logs no error.
+	// Snapshot the byte offset before stop() so shutdown-only skips cannot
+	// hide a genuine mid-run lease error.
+	preStopLen := len(logs.String())
 	stop()
-	for _, line := range strings.Split(logs.String(), "\n") {
-		// Under -race scheduling delays, controller-runtime can emit this benign
-		// shutdown-only line when releasing the lease after stop() engages.
-		if strings.Contains(line, `"msg":"error received after stop sequence was engaged"`) &&
-			strings.Contains(line, `"err":"leader election lost"`) {
-			continue
-		}
-		// Releasing the lease after stop() can also log a benign retrieval
-		// failure on the already-cancelled teardown context. This skip lives
-		// inside the post-stop() loop only, so a genuine mid-run lease error
-		// is never hidden.
-		if strings.Contains(line, `"leaderelection"`) &&
-			strings.Contains(line, `"msg":"Error retrieving lease lock"`) &&
-			strings.Contains(line, `"err":"context canceled"`) {
-			continue
-		}
-		if strings.Contains(line, "\"level\":\"ERROR\"") || strings.Contains(strings.ToLower(line), "forbidden") {
-			t.Errorf("the manager logged an error under its role:\n%s", line)
+	allLogs := logs.String()
+	for _, segment := range []struct {
+		text     string
+		shutdown bool
+	}{
+		{text: allLogs[:min(preStopLen, len(allLogs))], shutdown: false},
+		{text: allLogs[min(preStopLen, len(allLogs)):], shutdown: true},
+	} {
+		for _, line := range strings.Split(segment.text, "\n") {
+			if segment.shutdown {
+				// Under -race scheduling delays, controller-runtime can emit this benign
+				// shutdown-only line when releasing the lease after stop() engages.
+				if strings.Contains(line, `"msg":"error received after stop sequence was engaged"`) &&
+					strings.Contains(line, `"err":"leader election lost"`) {
+					continue
+				}
+				// Releasing the lease after stop() can also log a benign retrieval
+				// failure on the already-cancelled teardown context.
+				if strings.Contains(line, `"logger":"leaderelection"`) &&
+					strings.Contains(line, `"msg":"Error retrieving lease lock"`) &&
+					strings.Contains(line, `"err":"context canceled"`) {
+					continue
+				}
+			}
+			if strings.Contains(line, "\"level\":\"ERROR\"") || strings.Contains(strings.ToLower(line), "forbidden") {
+				t.Errorf("the manager logged an error under its role:\n%s", line)
+			}
 		}
 	}
 	if strings.Contains(logs.String(), hexKey) {

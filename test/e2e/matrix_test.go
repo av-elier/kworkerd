@@ -1948,7 +1948,7 @@ export default {
 	updateManagerDeployment(t, e, func(dep *appsv1.Deployment) {
 		setContainerEnv(&dep.Spec.Template.Spec.Containers[0], "WORKERD_IMAGE", e.cfg.WorkerdV2Image)
 	})
-	if err := waitManagerRolloutReady(ctx, e, 1); err != nil {
+	if err := waitManagerRolloutReady(ctx, e, 2); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2020,7 +2020,7 @@ func TestE2EStagerMismatchAndImagePullBackOff(t *testing.T) {
 		updateManagerDeployment(t, e, func(dep *appsv1.Deployment) {
 			setContainerEnv(&dep.Spec.Template.Spec.Containers[0], "STAGER_IMAGE", e.cfg.StagerMismatchImage)
 		})
-		if err := waitManagerRolloutReady(ctx, e, 1); err != nil {
+		if err := waitManagerRolloutReady(ctx, e, 2); err != nil {
 			t.Fatal(err)
 		}
 		badW := inlineWorker(ns, "bad-stg", "", 1, helloInlineCode)
@@ -2041,7 +2041,7 @@ func TestE2EStagerMismatchAndImagePullBackOff(t *testing.T) {
 	updateManagerDeployment(t, e, func(dep *appsv1.Deployment) {
 		setContainerEnv(&dep.Spec.Template.Spec.Containers[0], "STAGER_IMAGE", unpullable)
 	})
-	if err := waitManagerRolloutReady(ctx, e, 1); err != nil {
+	if err := waitManagerRolloutReady(ctx, e, 2); err != nil {
 		t.Fatal(err)
 	}
 	pullW := inlineWorker(ns, "pull-stg", "", 1, helloInlineCode)
@@ -2109,7 +2109,7 @@ func TestE2EManagerUpgradeFromPrev(t *testing.T) {
 		c.Image = e.cfg.ManagerPrevImage
 		setContainerEnv(c, "STAGER_IMAGE", e.cfg.StagerMismatchImage)
 	})
-	if err := waitManagerRolloutReady(ctx, e, 1); err != nil {
+	if err := waitManagerRolloutReady(ctx, e, 2); err != nil {
 		t.Fatal(err)
 	}
 	resA1 := runProbeJob(t, e, ns, "probe-upg-a1", fmt.Sprintf("wget -q -T 5 -O - %q", workerHTTPProbeURL(ns, "upg-a", "/prev")), probeOptions{})
@@ -2127,7 +2127,7 @@ func TestE2EManagerUpgradeFromPrev(t *testing.T) {
 		c.Image = e.cfg.ManagerImage
 		setContainerEnv(c, "STAGER_IMAGE", e.cfg.StagerImage)
 	})
-	if err := waitManagerRolloutReady(ctx, e, 1); err != nil {
+	if err := waitManagerRolloutReady(ctx, e, 2); err != nil {
 		t.Fatal(err)
 	}
 	// Wait for both Deployments to actually roll onto HEAD stagerImage (not stale phase=Ready).

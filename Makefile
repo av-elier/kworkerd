@@ -47,7 +47,7 @@ demo:
 
 install-yaml:
 	@if [ -z "$(MANAGER_IMAGE)" ] || [ -z "$(STAGER_IMAGE)" ]; then \
-		echo "usage: make install-yaml MANAGER_IMAGE=<ref@sha256:...> STAGER_IMAGE=<ref@sha256:...> [WORKERD_IMAGE=...] [API_CIDR=...] [CREDENTIALS_SECRET_NAMESPACE=...] [PURGE_DEADLINE=...] [REGISTRY_CA_CONFIGMAP=...] [REGISTRY_CA_KEY=...] [ALLOWED_BEARER_REALMS=...] [WORKERD_IMAGE_CHANNELS=...] [REPLICAS=...] [OUTPUT_DIR=...]" >&2; \
+		echo "usage: make install-yaml MANAGER_IMAGE=<ref@sha256:...> STAGER_IMAGE=<ref@sha256:...> [WORKERD_IMAGE=...] [API_CIDR=...] [CREDENTIALS_SECRET_NAMESPACE=...] [PURGE_DEADLINE=...] [REGISTRY_CA_CONFIGMAP=...] [REGISTRY_CA_KEY=...] [ALLOWED_BEARER_REALMS=...] [REPLICAS=...] [OUTPUT_DIR=...]" >&2; \
 		exit 1; \
 	fi
 	./hack/render-install.sh \
@@ -60,6 +60,5 @@ install-yaml:
 		$(if $(REGISTRY_CA_CONFIGMAP),--registry-ca-configmap "$(REGISTRY_CA_CONFIGMAP)") \
 		$(if $(REGISTRY_CA_KEY),--registry-ca-key "$(REGISTRY_CA_KEY)") \
 		$(if $(ALLOWED_BEARER_REALMS),--allowed-bearer-realms "$(ALLOWED_BEARER_REALMS)") \
-		$(if $(WORKERD_IMAGE_CHANNELS),--workerd-image-channels "$(WORKERD_IMAGE_CHANNELS)") \
 		$(if $(REPLICAS),--replicas "$(REPLICAS)") \
 		$(if $(OUTPUT_DIR),--output-dir "$(OUTPUT_DIR)")
