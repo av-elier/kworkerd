@@ -4,6 +4,13 @@
 # towards the API server, towards DNS, and towards the buckets its
 # ClusterStores name on 443.
 #
+# This base is deliberately NOT composed into the default config/ (see
+# config/manager/kustomization.yaml): the placeholder below would block
+# the API server on any enforcing network plugin, so the default
+# install.yaml omits the policy and installs cleanly. An overlay that
+# wants the egress lockdown names this directory and replaces the
+# placeholder; hack/render-install.sh --api-cidr does exactly that.
+#
 # The base alone does not start (the manager refuses an image that is not
 # pinned by digest), and the base alone does not reach the API server
 # either: the CIDR below is the documentation range of RFC 5737, which

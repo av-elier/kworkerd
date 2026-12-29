@@ -8,9 +8,25 @@
 #     --manager-image ghcr.io/av-elier/kworkerd-manager@sha256:<64-hex> \
 #     --stager-image ghcr.io/av-elier/kworkerd-stager@sha256:<64-hex> \
 #     [--workerd-image docker.io/cloudflare/workerd@sha256:<64-hex>] \
-#     [--api-cidr <ipv4/prefix>] \
+#     [--api-cidr <cidr>[,<cidr>...]] \
 #     [--credentials-secret-namespace <dns-1123-ns>] \
+#     [--purge-deadline <15s..1h>] \
+#     [--registry-ca-configmap <ns/name> [--registry-ca-key <key>]] \
+#     [--allowed-bearer-realms <csv>] \
+#     [--workerd-image-channels <csv>] \
+#     [--replicas <1..10>] \
 #     [--output-dir <dir>]
+#
+# --api-cidr accepts 1..4 comma-separated canonical IPv4 and/or IPv6 CIDRs
+# (for example 10.96.0.1/32, fd00:10:96::1/128, or both). Without it the
+# manager NetworkPolicy is OMITTED: its base config/networkpolicy holds the
+# RFC 5737 placeholder 192.0.2.0/24, which routes nowhere and would block
+# API-server access on any enforcing network plugin, so the default
+# install.yaml installs cleanly. With it, config/networkpolicy joins the
+# overlay and the placeholder rule is replaced non-positionally (the rule
+# is located by its cidr, never by list index); any IPv6 CIDR also appends
+# an IPv6 public-bucket egress rule (TCP 443 to ::/0 with the private,
+# loopback, link-local, and translation blocks excepted).
 #
 # Tool selection:
 #   REQUIRE_PINNED_KUSTOMIZE=1 enforces kustomize v5.8.3 and ignores
@@ -27,6 +43,12 @@ STAGER_IMAGE=""
 WORKERD_IMAGE=""
 API_CIDR=""
 CREDENTIALS_NS=""
+PURGE_DEADLINE=""
+REGISTRY_CA_CONFIGMAP=""
+REGISTRY_CA_KEY=""
+ALLOWED_BEARER_REALMS=""
+WORKERD_IMAGE_CHANNELS=""
+REPLICAS=""
 OUTPUT_DIR="${REPO_ROOT}/dist"
 
 SEEN_MGR=0
@@ -34,6 +56,12 @@ SEEN_STG=0
 SEEN_WKD=0
 SEEN_CIDR=0
 SEEN_CREDS=0
+SEEN_PURGE=0
+SEEN_REGCM=0
+SEEN_REGKEY=0
+SEEN_REALMS=0
+SEEN_CHANNELS=0
+SEEN_REPLICAS=0
 SEEN_OUT=0
 
 die() {
@@ -98,6 +126,60 @@ while [ $# -gt 0 ]; do
       ;;
     --credentials-secret-namespace=*)
       set_once SEEN_CREDS CREDENTIALS_NS "--credentials-secret-namespace" "${1#*=}"
+      shift
+      ;;
+    --purge-deadline)
+      [ $# -ge 2 ] || die "--purge-deadline requires a value"
+      set_once SEEN_PURGE PURGE_DEADLINE "--purge-deadline" "$2"
+      shift 2
+      ;;
+    --purge-deadline=*)
+      set_once SEEN_PURGE PURGE_DEADLINE "--purge-deadline" "${1#*=}"
+      shift
+      ;;
+    --registry-ca-configmap)
+      [ $# -ge 2 ] || die "--registry-ca-configmap requires a value"
+      set_once SEEN_REGCM REGISTRY_CA_CONFIGMAP "--registry-ca-configmap" "$2"
+      shift 2
+      ;;
+    --registry-ca-configmap=*)
+      set_once SEEN_REGCM REGISTRY_CA_CONFIGMAP "--registry-ca-configmap" "${1#*=}"
+      shift
+      ;;
+    --registry-ca-key)
+      [ $# -ge 2 ] || die "--registry-ca-key requires a value"
+      set_once SEEN_REGKEY REGISTRY_CA_KEY "--registry-ca-key" "$2"
+      shift 2
+      ;;
+    --registry-ca-key=*)
+      set_once SEEN_REGKEY REGISTRY_CA_KEY "--registry-ca-key" "${1#*=}"
+      shift
+      ;;
+    --allowed-bearer-realms)
+      [ $# -ge 2 ] || die "--allowed-bearer-realms requires a value"
+      set_once SEEN_REALMS ALLOWED_BEARER_REALMS "--allowed-bearer-realms" "$2"
+      shift 2
+      ;;
+    --allowed-bearer-realms=*)
+      set_once SEEN_REALMS ALLOWED_BEARER_REALMS "--allowed-bearer-realms" "${1#*=}"
+      shift
+      ;;
+    --workerd-image-channels)
+      [ $# -ge 2 ] || die "--workerd-image-channels requires a value"
+      set_once SEEN_CHANNELS WORKERD_IMAGE_CHANNELS "--workerd-image-channels" "$2"
+      shift 2
+      ;;
+    --workerd-image-channels=*)
+      set_once SEEN_CHANNELS WORKERD_IMAGE_CHANNELS "--workerd-image-channels" "${1#*=}"
+      shift
+      ;;
+    --replicas)
+      [ $# -ge 2 ] || die "--replicas requires a value"
+      set_once SEEN_REPLICAS REPLICAS "--replicas" "$2"
+      shift 2
+      ;;
+    --replicas=*)
+      set_once SEEN_REPLICAS REPLICAS "--replicas" "${1#*=}"
       shift
       ;;
     --output-dir)
@@ -178,22 +260,40 @@ validate_digest_image "--manager-image" "${MANAGER_IMAGE}"
 validate_digest_image "--stager-image" "${STAGER_IMAGE}"
 validate_digest_image "--workerd-image" "${WORKERD_IMAGE}"
 
-if [ -n "${API_CIDR}" ]; then
+# --api-cidr: 1..4 comma-separated canonical IPv4/IPv6 CIDRs. Prints the
+# address family (v4, v6, or dual) for the install.yaml header note.
+API_FAMILY=""
+if [ "${SEEN_CIDR}" -eq 1 ]; then
   check_single_line "--api-cidr" "${API_CIDR}"
-  python3 - "${API_CIDR}" <<'PY'
+  API_FAMILY="$(python3 - "${API_CIDR}" <<'PY'
 import ipaddress, sys
 raw = sys.argv[1]
-try:
-    net = ipaddress.ip_network(raw, strict=False)
-except ValueError as exc:
-    raise SystemExit(f"FATAL: invalid --api-cidr {raw!r}: {exc}")
-if net.version != 4:
-    raise SystemExit(f"FATAL: --api-cidr must be IPv4 until NetworkPolicy supports IPv6 (got {raw!r})")
-if net.prefixlen == 0:
-    raise SystemExit(f"FATAL: --api-cidr must not be {raw!r}")
-if str(net) != raw:
-    raise SystemExit(f"FATAL: --api-cidr must be canonical network CIDR (got {raw!r}, want {net})")
+if raw == "":
+    raise SystemExit("FATAL: --api-cidr must not be empty")
+items = raw.split(",")
+if len(items) > 4:
+    raise SystemExit(f"FATAL: --api-cidr accepts at most 4 CIDRs (got {len(items)}): {raw!r}")
+cidrs = []
+for item in items:
+    if item == "":
+        raise SystemExit(f"FATAL: --api-cidr has an empty entry (leading, trailing, or double comma): {raw!r}")
+    if any(c.isspace() for c in item):
+        raise SystemExit(f"FATAL: --api-cidr entry contains whitespace: {item!r}")
+    try:
+        net = ipaddress.ip_network(item, strict=False)
+    except ValueError as exc:
+        raise SystemExit(f"FATAL: invalid --api-cidr entry {item!r}: {exc}")
+    if net.prefixlen == 0:
+        raise SystemExit(f"FATAL: --api-cidr must not cover the whole address space: {item!r}")
+    if str(net) != item:
+        raise SystemExit(f"FATAL: --api-cidr entry must be a canonical CIDR without host bits (got {item!r}, want {net})")
+    cidrs.append(item)
+if len(set(cidrs)) != len(cidrs):
+    raise SystemExit(f"FATAL: --api-cidr holds duplicate entries: {raw!r}")
+families = {ipaddress.ip_network(c).version for c in cidrs}
+print("dual" if len(families) > 1 else ("v6" if families == {6} else "v4"))
 PY
+)"
 fi
 
 if [ -n "${CREDENTIALS_NS}" ]; then
@@ -206,6 +306,85 @@ if [ -n "${CREDENTIALS_NS}" ]; then
   fi
   if [ "${CREDENTIALS_NS}" = "kworkerd-controller" ]; then
     die "--credentials-secret-namespace must not equal kworkerd-controller"
+  fi
+fi
+
+if [ "${SEEN_PURGE}" -eq 1 ]; then
+  check_single_line "--purge-deadline" "${PURGE_DEADLINE}"
+  python3 - "${PURGE_DEADLINE}" <<'PY'
+import re, sys
+raw = sys.argv[1]
+if not re.fullmatch(r"([0-9]+(?:\.[0-9]+)?(?:ns|us|ms|s|m|h))+", raw):
+    raise SystemExit(f"FATAL: --purge-deadline must be a Go duration (e.g. 30s, 5m, 1h): {raw!r}")
+unit_seconds = {"ns": 1e-9, "us": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0}
+total = sum(float(amount) * unit_seconds[unit]
+            for amount, unit in re.findall(r"([0-9]+(?:\.[0-9]+)?)(ns|us|ms|s|m|h)", raw))
+if not 15.0 <= total <= 3600.0:
+    raise SystemExit(f"FATAL: --purge-deadline must be between 15s and 1h (got {raw!r})")
+PY
+fi
+
+if [ "${SEEN_REGCM}" -eq 1 ]; then
+  check_single_line "--registry-ca-configmap" "${REGISTRY_CA_CONFIGMAP}"
+  python3 - "${REGISTRY_CA_CONFIGMAP}" <<'PY'
+import re, sys
+raw = sys.argv[1]
+if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in raw):
+    raise SystemExit(f"FATAL: --registry-ca-configmap contains whitespace or control characters: {raw!r}")
+if raw.count("/") != 1:
+    raise SystemExit(f"FATAL: --registry-ca-configmap must be <namespace>/<name> (got {raw!r})")
+ns, name = raw.split("/")
+label = r"[a-z0-9]([-a-z0-9]*[a-z0-9])?"
+if not re.fullmatch(label, ns) or len(ns) > 63:
+    raise SystemExit(f"FATAL: --registry-ca-configmap namespace {ns!r} is not a DNS-1123 label")
+if not re.fullmatch(label + r"(\." + label + r")*", name) or len(name) > 253:
+    raise SystemExit(f"FATAL: --registry-ca-configmap name {name!r} is not a DNS-1123 subdomain")
+PY
+fi
+
+if [ "${SEEN_REGKEY}" -eq 1 ]; then
+  check_single_line "--registry-ca-key" "${REGISTRY_CA_KEY}"
+  if [ "${SEEN_REGCM}" -ne 1 ]; then
+    die "--registry-ca-key requires --registry-ca-configmap"
+  fi
+  if ! printf '%s' "${REGISTRY_CA_KEY}" | grep -Eq '^[-._a-zA-Z0-9]+$'; then
+    die "--registry-ca-key must match [-._a-zA-Z0-9]+ (got: ${REGISTRY_CA_KEY})"
+  fi
+fi
+
+if [ "${SEEN_REALMS}" -eq 1 ]; then
+  check_single_line "--allowed-bearer-realms" "${ALLOWED_BEARER_REALMS}"
+  python3 - "${ALLOWED_BEARER_REALMS}" <<'PY'
+import sys
+raw = sys.argv[1]
+if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in raw):
+    raise SystemExit(f"FATAL: --allowed-bearer-realms contains whitespace or control characters: {raw!r}")
+if "*" in raw:
+    raise SystemExit(f"FATAL: --allowed-bearer-realms must not contain wildcards: {raw!r}")
+if any(item == "" for item in raw.split(",")):
+    raise SystemExit(f"FATAL: --allowed-bearer-realms has an empty entry: {raw!r}")
+PY
+fi
+
+if [ "${SEEN_CHANNELS}" -eq 1 ]; then
+  check_single_line "--workerd-image-channels" "${WORKERD_IMAGE_CHANNELS}"
+  python3 - "${WORKERD_IMAGE_CHANNELS}" <<'PY'
+import sys
+raw = sys.argv[1]
+if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in raw):
+    raise SystemExit(f"FATAL: --workerd-image-channels contains whitespace or control characters: {raw!r}")
+if any(item == "" for item in raw.split(",")):
+    raise SystemExit(f"FATAL: --workerd-image-channels has an empty entry: {raw!r}")
+PY
+fi
+
+if [ "${SEEN_REPLICAS}" -eq 1 ]; then
+  check_single_line "--replicas" "${REPLICAS}"
+  if ! printf '%s' "${REPLICAS}" | grep -Eq '^[1-9][0-9]*$'; then
+    die "--replicas must be an integer between 1 and 10 (got: ${REPLICAS})"
+  fi
+  if [ "${REPLICAS}" -gt 10 ]; then
+    die "--replicas must be between 1 and 10 (got: ${REPLICAS})"
   fi
 fi
 
@@ -252,11 +431,15 @@ cp -R "${REPO_ROOT}/api" "${TMP_DIR}/api"
 cp -R "${REPO_ROOT}/config" "${TMP_DIR}/config"
 
 # Verify positional patch indices against the copied base manifests so base
-# reordering can never silently swap WORKERD_IMAGE / STAGER_IMAGE or drop rules.
+# reordering can never silently swap WORKERD_IMAGE / STAGER_IMAGE. The
+# NetworkPolicy patch is deliberately NON-positional: the placeholder rule
+# is located by its cidr (192.0.2.0/24), never by list index, with a
+# stdlib-only indentation scan so no PyYAML dependency is assumed.
 mkdir -p "${TMP_DIR}/overlay"
-python3 - "${TMP_DIR}/config" "${TMP_DIR}/overlay" "${MANAGER_IMAGE}" "${STAGER_IMAGE}" "${WORKERD_IMAGE}" "${CREDENTIALS_NS}" "${API_CIDR}" <<'PY'
-import json, os, re, sys
-cfg_dir, ov_dir, mgr, stg, wkd, creds_ns, api_cidr = sys.argv[1:8]
+python3 - "${TMP_DIR}/config" "${TMP_DIR}/overlay" "${MANAGER_IMAGE}" "${STAGER_IMAGE}" "${WORKERD_IMAGE}" "${CREDENTIALS_NS}" "${API_CIDR}" "${PURGE_DEADLINE}" "${REGISTRY_CA_CONFIGMAP}" "${REGISTRY_CA_KEY}" "${ALLOWED_BEARER_REALMS}" "${WORKERD_IMAGE_CHANNELS}" "${REPLICAS}" <<'PY'
+import ipaddress, json, os, re, sys
+(cfg_dir, ov_dir, mgr, stg, wkd, creds_ns, api_cidr, purge_deadline,
+ reg_cm, reg_key, realms, channels, replicas) = sys.argv[1:14]
 
 dep = open(os.path.join(cfg_dir, "manager", "deployment.yaml"), encoding="utf-8").read()
 if not re.search(r'^\s*-\s*name:\s*manager\s*$', dep, re.M):
@@ -265,25 +448,94 @@ env_names = re.findall(r'^\s*-\s*name:\s*(SYSTEM_NAMESPACE|WORKERD_IMAGE|STAGER_
 if env_names != ["SYSTEM_NAMESPACE", "WORKERD_IMAGE", "STAGER_IMAGE"]:
     raise SystemExit(f"FATAL: unexpected deployment.yaml env order: {env_names}")
 
-np = open(os.path.join(cfg_dir, "manager", "networkpolicy.yaml"), encoding="utf-8").read()
-if "cidr: 192.0.2.0/24" not in np or "k8s-app: kube-dns" not in np:
-    raise SystemExit("FATAL: networkpolicy.yaml structure changed; refusing positional JSON patch")
-
 ops = [
     {"op": "replace", "path": "/spec/template/spec/containers/0/image", "value": mgr},
     {"op": "replace", "path": "/spec/template/spec/containers/0/env/1/value", "value": wkd},
     {"op": "replace", "path": "/spec/template/spec/containers/0/env/2/value", "value": stg},
 ]
-if creds_ns:
-    ops.append({
-        "op": "add",
-        "path": "/spec/template/spec/containers/0/args/-",
-        "value": f"--credentials-secret-namespace={creds_ns}",
-    })
+if replicas:
+    ops.append({"op": "replace", "path": "/spec/replicas", "value": int(replicas)})
+for flag, value in [
+    ("--credentials-secret-namespace", creds_ns),
+    ("--purge-deadline", purge_deadline),
+    ("--registry-ca-configmap", reg_cm),
+    ("--registry-ca-key", reg_key),
+    ("--allowed-bearer-realms", realms),
+    ("--workerd-image-channels", channels),
+]:
+    if value:
+        ops.append({
+            "op": "add",
+            "path": "/spec/template/spec/containers/0/args/-",
+            "value": f"{flag}={value}",
+        })
 open(os.path.join(ov_dir, "manager-patch.json"), "w", encoding="utf-8", newline="\n").write(json.dumps(ops, indent=2) + "\n")
 
 if api_cidr:
-    np_ops = [{"op": "replace", "path": "/spec/egress/0/to/0/ipBlock/cidr", "value": api_cidr}]
+    cidrs = api_cidr.split(",")
+    np = open(os.path.join(cfg_dir, "networkpolicy", "networkpolicy.yaml"), encoding="utf-8").read()
+    if "k8s-app: kube-dns" not in np:
+        raise SystemExit("FATAL: networkpolicy.yaml structure changed; refusing to patch")
+    # Locate the egress rules by indentation (no PyYAML assumed): the single
+    # 'egress:' key, then the list items that share the indent of the first
+    # '- ' line under it. Each rule's cidr keys are matched inside its block.
+    lines = np.splitlines()
+    egress_at = [i for i, l in enumerate(lines) if re.match(r'^\s+egress:\s*(#.*)?$', l)]
+    if len(egress_at) != 1:
+        raise SystemExit(f"FATAL: networkpolicy.yaml must hold exactly one 'egress:' key (found {len(egress_at)})")
+    start = egress_at[0]
+    egress_indent = len(lines[start]) - len(lines[start].lstrip())
+    items = []  # (item indent, [line indices of the rule block])
+    i = start + 1
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        if stripped == "" or stripped.startswith("#"):
+            i += 1
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent <= egress_indent:
+            break
+        if re.match(r'^\s*-\s', line) and (not items or indent == items[0][0]):
+            items.append((indent, [i]))
+        elif items:
+            items[-1][1].append(i)
+        else:
+            raise SystemExit(f"FATAL: unexpected content under 'egress:' at line {i + 1}: {line!r}")
+        i += 1
+    if not items:
+        raise SystemExit("FATAL: networkpolicy.yaml holds an empty egress list")
+    placeholder = []  # (rule index, occurrences of the placeholder cidr)
+    ipv6_public_present = False
+    for idx, (_, idxs) in enumerate(items):
+        rule_cidrs = []
+        for li in idxs:
+            m = re.match(r'^\s*cidr:\s*["\']?([^"\'\s#]+)["\']?\s*(#.*)?$', lines[li])
+            if m:
+                rule_cidrs.append(m.group(1))
+        if "192.0.2.0/24" in rule_cidrs:
+            placeholder.append((idx, rule_cidrs.count("192.0.2.0/24")))
+        if "::/0" in rule_cidrs:
+            ipv6_public_present = True
+    if len(placeholder) != 1 or placeholder[0][1] != 1:
+        raise SystemExit(f"FATAL: networkpolicy.yaml must hold the placeholder cidr 192.0.2.0/24 in exactly one egress rule (found {placeholder})")
+    rule_index = placeholder[0][0]
+    np_ops = [{
+        "op": "replace",
+        "path": f"/spec/egress/{rule_index}/to",
+        "value": [{"ipBlock": {"cidr": c}} for c in cidrs],
+    }]
+    if any(ipaddress.ip_network(c).version == 6 for c in cidrs) and not ipv6_public_present:
+        np_ops.append({
+            "op": "add",
+            "path": "/spec/egress/-",
+            "value": {
+                "to": [{"ipBlock": {"cidr": "::/0", "except": [
+                    "::1/128", "fc00::/7", "fe80::/10", "::ffff:0:0/96", "64:ff9b::/96",
+                ]}}],
+                "ports": [{"protocol": "TCP", "port": 443}],
+            },
+        })
     open(os.path.join(ov_dir, "np-patch.json"), "w", encoding="utf-8", newline="\n").write(json.dumps(np_ops, indent=2) + "\n")
 PY
 
@@ -292,6 +544,9 @@ PY
   echo "kind: Kustomization"
   echo "resources:"
   echo "  - ../config"
+  if [ -n "${API_CIDR}" ]; then
+    echo "  - ../config/networkpolicy"
+  fi
   echo "patches:"
   echo "  - target:"
   echo "      group: apps"
@@ -309,6 +564,22 @@ PY
     echo "      namespace: kworkerd-controller"
     echo "    path: np-patch.json"
   fi
+  if [ "${SEEN_REPLICAS}" -eq 1 ] && [ "${REPLICAS}" = "1" ]; then
+    # A single replica cannot honour minAvailable: 1; drop the budget.
+    echo "  - target:"
+    echo "      group: policy"
+    echo "      version: v1"
+    echo "      kind: PodDisruptionBudget"
+    echo "      name: kworkerd-controller"
+    echo "      namespace: kworkerd-controller"
+    echo "    patch: |-"
+    echo "      \$patch: delete"
+    echo "      apiVersion: policy/v1"
+    echo "      kind: PodDisruptionBudget"
+    echo "      metadata:"
+    echo "        name: kworkerd-controller"
+    echo "        namespace: kworkerd-controller"
+  fi
 } > "${TMP_DIR}/overlay/kustomization.yaml"
 
 mkdir -p "${OUTPUT_DIR}"
@@ -322,9 +593,9 @@ if LC_ALL=C grep -qE '(^|\s)(image|value):.*:dev([[:space:]]|$)' "${TMP_DIR}/con
   die "rendered output still contains a mutable :dev image reference"
 fi
 
-API_CIDR_NOTE="192.0.2.0/24 (RFC 5737 placeholder — MUST be replaced with your cluster API server CIDR before use)"
+NP_SUFFIX=""
 if [ -n "${API_CIDR}" ]; then
-  API_CIDR_NOTE="${API_CIDR}"
+  NP_SUFFIX=", NetworkPolicy"
 fi
 
 {
@@ -334,10 +605,24 @@ fi
 } > "${CRDS_OUT}"
 
 {
-  echo "# kworkerd v1alpha1 combined install manifest (CRDs first, then RBAC, namespaces, manager, NetworkPolicy)."
+  echo "# kworkerd v1alpha1 combined install manifest (CRDs first, then RBAC, namespaces, manager${NP_SUFFIX})."
   echo "# Generated by hack/render-install.sh."
   echo "# Apply with: kubectl apply --server-side -f install.yaml"
-  echo "# API-server egress CIDR: ${API_CIDR_NOTE}"
+  if [ -n "${API_CIDR}" ]; then
+    echo "# API-server egress CIDR(s): ${API_CIDR} (manager NetworkPolicy included; the RFC 5737 placeholder is replaced)."
+    if [ "${API_FAMILY}" != "v4" ]; then
+      echo "# IPv6 is admitted: an extra egress rule allows public buckets on TCP 443 over ::/0"
+      echo "# (loopback, private, link-local, and translation blocks excepted)."
+    fi
+  else
+    echo "# The manager NetworkPolicy is OMITTED by default: its base config/networkpolicy holds"
+    echo "# the RFC 5737 placeholder 192.0.2.0/24, which routes nowhere and would block"
+    echo "# API-server access on any enforcing network plugin, so this manifest installs"
+    echo "# cleanly without it. To enforce the egress lockdown, re-render with"
+    echo "# --api-cidr <cidr>[,<cidr>...] (1..4 canonical IPv4/IPv6 CIDRs), or apply"
+    echo "# config/networkpolicy/ through a kustomize overlay that replaces the placeholder"
+    echo "# with your cluster's API-server CIDR."
+  fi
   cat "${TMP_DIR}/crds.yaml"
   echo "---"
   cat "${TMP_DIR}/controller.yaml"

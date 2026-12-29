@@ -225,7 +225,7 @@ func TestOCIConfigValidation(t *testing.T) {
 		`{"main":"index.js","no_bundle":false,"compatibility_date":"2026-01-01"}`,
 		`{"main":"index.js","no_bundle":"true","compatibility_date":"2026-01-01"}`,
 		`{"main":"index.js","no_bundle":true}`,
-		`{"main":"index.js","no_bundle":true,"compatibility_date":"2024-04-02"}`,
+		`{"main":"index.js","no_bundle":true,"compatibility_date":"2021-11-02"}`,
 	} {
 		_, _, err := ValidateAndNormalizeConfig([]byte(bad), ConfigOptions{WorkerName: "wk", Inline: false})
 		if stagercontract.ExitCodeOf(err) != stagercontract.ExitWranglerJsonInvalid {
@@ -237,6 +237,111 @@ func TestOCIConfigValidation(t *testing.T) {
 	_, _, err = ValidateAndNormalizeConfig([]byte(raw), ConfigOptions{WorkerName: "BAD_NAME", Inline: false})
 	if stagercontract.ExitCodeOf(err) != stagercontract.ExitUsage {
 		t.Fatalf("invalid worker name got %v, want ExitUsage", err)
+	}
+}
+
+func TestCompatibilityDateFloors(t *testing.T) {
+	const secretsEntry = `"secrets_store_secrets":[{"binding":"API_TOKEN","store_id":"default","secret_name":"api-token"}]`
+	for _, tc := range []struct {
+		name    string
+		raw     string
+		inline  bool
+		wantErr bool
+	}{
+		// General floor: MinCompatibilityDate = 2021-11-03.
+		{"inline min date accepted", `{"compatibility_date":"2021-11-03"}`, true, false},
+		{"oci min date accepted", `{"main":"index.js","no_bundle":true,"compatibility_date":"2021-11-03"}`, false, false},
+		{"inline below min rejected", `{"compatibility_date":"2021-11-02"}`, true, true},
+		{"oci below min rejected", `{"main":"index.js","no_bundle":true,"compatibility_date":"2021-11-02"}`, false, true},
+		// 2024-04-02 sits between the general floor and the secrets-store floor.
+		{"inline 2024-04-02 no secrets accepted", `{"compatibility_date":"2024-04-02"}`, true, false},
+		{"oci 2024-04-02 no secrets accepted", `{"main":"index.js","no_bundle":true,"compatibility_date":"2024-04-02"}`, false, false},
+		{"inline 2024-04-02 empty secrets accepted", `{"compatibility_date":"2024-04-02","secrets_store_secrets":[]}`, true, false},
+		{"oci 2024-04-02 empty secrets accepted", `{"main":"index.js","no_bundle":true,"compatibility_date":"2024-04-02","secrets_store_secrets":[]}`, false, false},
+		{"inline 2024-04-02 non-empty secrets rejected", `{"compatibility_date":"2024-04-02",` + secretsEntry + `}`, true, true},
+		{"oci 2024-04-02 non-empty secrets rejected", `{"main":"index.js","no_bundle":true,"compatibility_date":"2024-04-02",` + secretsEntry + `}`, false, true},
+		{"inline 2024-04-03 non-empty secrets accepted", `{"compatibility_date":"2024-04-03",` + secretsEntry + `}`, true, false},
+		{"oci 2024-04-03 non-empty secrets accepted", `{"main":"index.js","no_bundle":true,"compatibility_date":"2024-04-03",` + secretsEntry + `}`, false, false},
+		// Only a non-empty array is gated; other JSON types keep the existing
+		// contract and fail inside workerd itself if invalid.
+		{"inline 2024-04-02 non-array secrets not gated", `{"compatibility_date":"2024-04-02","secrets_store_secrets":"x"}`, true, false},
+		{"inline 2024-04-02 null secrets not gated", `{"compatibility_date":"2024-04-02","secrets_store_secrets":null}`, true, false},
+		// Inline mode injects DefaultCompatibilityDate when the date is
+		// omitted, which satisfies the secrets-store floor.
+		{"inline omitted date with non-empty secrets accepted", `{` + secretsEntry + `}`, true, false},
+		// Format checks are unchanged: calendar validity only, no upper bound.
+		{"inline month 13 rejected", `{"compatibility_date":"2026-13-01"}`, true, true},
+		{"oci month 13 rejected", `{"main":"index.js","no_bundle":true,"compatibility_date":"2026-13-01"}`, false, true},
+		{"inline future date accepted", `{"compatibility_date":"2027-01-01"}`, true, false},
+		{"oci future date accepted", `{"main":"index.js","no_bundle":true,"compatibility_date":"2027-01-01"}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := ValidateAndNormalizeConfig([]byte(tc.raw), ConfigOptions{WorkerName: "wk", Inline: tc.inline})
+			if tc.wantErr {
+				if got := stagercontract.ExitCodeOf(err); got != stagercontract.ExitWranglerJsonInvalid {
+					t.Fatalf("exit=%d err=%v, want 10", got, err)
+				}
+			} else if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+
+	// The secrets-store floor failure carries one fixed message.
+	_, _, err := ValidateAndNormalizeConfig(
+		[]byte(`{"compatibility_date":"2024-04-02",`+secretsEntry+`}`),
+		ConfigOptions{WorkerName: "wk", Inline: true},
+	)
+	if err == nil || err.Error() != "wrangler.json secrets_store_secrets requires compatibility_date >= 2024-04-03" {
+		t.Fatalf("secrets floor err=%v, want fixed message", err)
+	}
+}
+
+func TestNormalizeAssetsDirPath(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"public/", "public"},
+		{"./public/", "public"},
+		{"public/sub/", "public/sub"},
+		{"public", "public"},
+		{"./public", "public"},
+		{"dist/assets", "dist/assets"},
+	} {
+		got, err := normalizeAssetsDirPath(tc.raw)
+		if err != nil || got != tc.want {
+			t.Errorf("normalizeAssetsDirPath(%q) = (%q, %v), want (%q, nil)", tc.raw, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"/", "./", "public//", "../dir/", "../public/", `public\`, "", ".", "./.", "a//b/", ".//"} {
+		if _, err := normalizeAssetsDirPath(bad); stagercontract.ExitCodeOf(err) != stagercontract.ExitWranglerJsonInvalid {
+			t.Errorf("normalizeAssetsDirPath(%q) should be rejected with 10, err=%v", bad, err)
+		}
+	}
+
+	// validateBundleRelPath itself stays strict: a trailing slash is still
+	// rejected there (main and extract.go tar entries rely on this).
+	if _, err := validateBundleRelPath("public/", true, "assets.directory"); stagercontract.ExitCodeOf(err) != stagercontract.ExitWranglerJsonInvalid {
+		t.Errorf("validateBundleRelPath must stay strict about trailing slash, err=%v", err)
+	}
+	// main keeps strict validation: index.js/ is rejected.
+	_, _, err := ValidateAndNormalizeConfig([]byte(`{"main":"index.js/","no_bundle":true,"compatibility_date":"2026-01-01"}`), ConfigOptions{WorkerName: "wk", Inline: false})
+	if stagercontract.ExitCodeOf(err) != stagercontract.ExitWranglerJsonInvalid {
+		t.Fatalf("main with trailing slash must be rejected, err=%v", err)
+	}
+
+	// The normalized directory is written back into the canonical config.
+	canonical, cfg, err := ValidateAndNormalizeConfig(
+		[]byte(`{"main":"index.js","no_bundle":true,"compatibility_date":"2026-01-01","assets":{"directory":"./public/"}}`),
+		ConfigOptions{WorkerName: "wk", Inline: false},
+	)
+	if err != nil {
+		t.Fatalf("trailing-slash assets.directory rejected: %v", err)
+	}
+	assets, ok := cfg["assets"].(map[string]any)
+	if !ok || assets["directory"] != "public" {
+		t.Fatalf("cfg assets.directory = %v, want public", cfg["assets"])
+	}
+	if !strings.Contains(string(canonical), `"directory":"public"`) {
+		t.Fatalf("canonical wrangler.json not normalized: %s", string(canonical))
 	}
 }
 
@@ -256,6 +361,13 @@ func TestValidateAssetsDir(t *testing.T) {
 	cfg := map[string]any{"assets": map[string]any{"directory": "./public"}}
 	if err := ValidateAssetsDir(root, cfg); err != nil {
 		t.Fatalf("valid assets dir failed: %v", err)
+	}
+
+	// A single trailing slash is normalized before walking.
+	for _, dir := range []string{"public/", "./public/", "public/sub/"} {
+		if err := ValidateAssetsDir(root, map[string]any{"assets": map[string]any{"directory": dir}}); err != nil {
+			t.Fatalf("trailing-slash assets dir %q failed: %v", dir, err)
+		}
 	}
 
 	// Missing directory -> error.

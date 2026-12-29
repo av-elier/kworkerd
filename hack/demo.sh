@@ -91,6 +91,7 @@ if [ "${1:-}" != "--show" ]; then
   cat > "$OVERLAY/kustomization.yaml" <<EOF
 resources:
   - config
+  - config/networkpolicy
 images:
   - name: ghcr.io/av-elier/kworkerd-manager
     newTag: dev

@@ -273,6 +273,84 @@ func TestIsImmutableFieldError(t *testing.T) {
 	}
 }
 
+// syntheticStatusError builds a synthetic API Status error whose top-level
+// message never repeats its structured causes.
+func syntheticStatusError(reason metav1.StatusReason, code int32, message string, causes ...metav1.StatusCause) error {
+	return &apierrors.StatusError{ErrStatus: metav1.Status{
+		Status:  metav1.StatusFailure,
+		Code:    code,
+		Reason:  reason,
+		Message: message,
+		Details: &metav1.StatusDetails{Kind: "secrets", Name: "s", Causes: causes},
+	}}
+}
+
+func TestIsImmutableFieldErrorStructuredCauses(t *testing.T) {
+	// Only the structured Details.Causes carry the immutability signal; the
+	// top-level message does not repeat it.
+	invalid := syntheticStatusError(metav1.StatusReasonInvalid, 422, `Secret "s" is invalid`, metav1.StatusCause{
+		Type:    metav1.CauseTypeFieldValueInvalid,
+		Field:   "type",
+		Message: "field is immutable",
+	})
+	if !IsImmutableFieldError(invalid) {
+		t.Errorf("an Invalid whose cause calls the field immutable is not recognized: %v", invalid)
+	}
+	forbidden := syntheticStatusError(metav1.StatusReasonForbidden, 403, `Secret "s" is forbidden`, metav1.StatusCause{
+		Type:    metav1.CauseTypeForbidden,
+		Message: "the data may not be updated when immutable is set",
+	})
+	if !IsImmutableFieldError(forbidden) {
+		t.Errorf("a Forbidden whose cause signals immutability is not recognized: %v", forbidden)
+	}
+	other := syntheticStatusError(metav1.StatusReasonInvalid, 422, `Secret "s" is invalid`, metav1.StatusCause{
+		Type:    metav1.CauseTypeFieldValueInvalid,
+		Field:   "data",
+		Message: "must be base64",
+	})
+	if IsImmutableFieldError(other) {
+		t.Errorf("an unrelated cause is taken for an immutable field: %v", other)
+	}
+}
+
+func TestIsBinaryDataInvalidStructuredCauses(t *testing.T) {
+	invalid := func(causes ...metav1.StatusCause) error {
+		return syntheticStatusError(metav1.StatusReasonInvalid, 422, `ConfigMap "c" is invalid`, causes...)
+	}
+	// The message text never mentions binaryData; only the causes do.
+	if !isBinaryDataInvalid(invalid(metav1.StatusCause{
+		Type: metav1.CauseTypeFieldValueInvalid, Field: "binaryData", Message: "duplicate key",
+	})) {
+		t.Error("a cause on the binaryData field is not recognized")
+	}
+	if !isBinaryDataInvalid(invalid(metav1.StatusCause{
+		Type: metav1.CauseTypeFieldValueInvalid, Field: "binaryData.ca.crt", Message: "duplicate key",
+	})) {
+		t.Error("a cause on a binaryData subfield is not recognized")
+	}
+	if !isBinaryDataInvalid(invalid(metav1.StatusCause{
+		Type: metav1.CauseTypeFieldValueDuplicate, Field: "data", Message: "binaryData holds the same key",
+	})) {
+		t.Error("a cause message naming binaryData is not recognized")
+	}
+	if isBinaryDataInvalid(invalid(metav1.StatusCause{
+		Type: metav1.CauseTypeFieldValueInvalid, Field: "data", Message: "must be UTF-8",
+	})) {
+		t.Error("an unrelated cause is taken for binaryData")
+	}
+	// Fallback: no causes, the message text names binaryData.
+	plain := &apierrors.StatusError{ErrStatus: metav1.Status{
+		Status:  metav1.StatusFailure,
+		Code:    422,
+		Reason:  metav1.StatusReasonInvalid,
+		Message: `ConfigMap "c" is invalid: binaryData: duplicate key`,
+		Details: &metav1.StatusDetails{Kind: "configmaps", Name: "c"},
+	}}
+	if !isBinaryDataInvalid(plain) {
+		t.Error("the message fallback for binaryData is lost")
+	}
+}
+
 func fieldCauses(name, message string) field.ErrorList {
 	return field.ErrorList{field.Invalid(field.NewPath(name), "", message)}
 }

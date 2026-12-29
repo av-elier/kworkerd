@@ -153,6 +153,12 @@ func TestRefChangedPredicateAndMapping(t *testing.T) {
 		!pred.Update(event.TypedUpdateEvent[ctrlclient.Object]{ObjectOld: oldS, ObjectNew: nil}) {
 		t.Fatal("nil ObjectOld/ObjectNew must pass safely")
 	}
+	if pred.Create(event.TypedCreateEvent[ctrlclient.Object]{Object: oldS, IsInInitialList: true}) {
+		t.Fatal("a create replayed from the initial list must be filtered")
+	}
+	if !pred.Create(event.TypedCreateEvent[ctrlclient.Object]{Object: oldS, IsInInitialList: false}) {
+		t.Fatal("a real create must pass")
+	}
 
 	w := &v1alpha1.Worker{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenants", Name: "wk", UID: "wuid"},

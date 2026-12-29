@@ -255,9 +255,19 @@ func ValidConfigKey(key string) bool {
 // comparison is performed inside the stager). --workerd-image owns both the
 // future-date check (today UTC) and the binary ceiling (2027-01-06 on workerd
 // 2026-12-23), surfacing rejected dates as WorkerdCrashLoop.
+//
+// MinCompatibilityDate was lowered from 2024-04-03 to 2021-11-03 in Block
+// 12.2: a live probe on the pinned workerd 2026-12-23 image verified that
+// 2020-01-01, 2021-11-03, and 2023-01-01 all pass workerd config validation,
+// so the general floor no longer couples to the Secrets Store requirement.
+// MinSecretsStoreCompatibilityDate is the separate, higher floor enforced
+// only when secrets_store_secrets is present and non-empty: per
+// `workerd serve --help`, "secrets_store_secrets and ratelimits use JS RPC
+// and need compatibility_date >= 2024-04-03 (or the rpc flag)".
 const (
-	MinCompatibilityDate     = "2024-04-03"
-	DefaultCompatibilityDate = "2026-12-17"
+	MinCompatibilityDate             = "2021-11-03"
+	MinSecretsStoreCompatibilityDate = "2024-04-03"
+	DefaultCompatibilityDate         = "2026-12-17"
 )
 
 // Exit codes emitted by cmd/stager. Codes 1, 2, 137 (OOMKilled), and 143

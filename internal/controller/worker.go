@@ -1095,7 +1095,7 @@ func (r *WorkerReconciler) applyProjection(ctx context.Context, worker *v1alpha1
 	if cond, rerr := r.refused(patchErr, desired); cond != nil {
 		return cond, rerr
 	}
-	if snap.kind == "ConfigMap" && apierrors.IsInvalid(patchErr) && strings.Contains(patchErr.Error(), "binaryData") {
+	if snap.kind == "ConfigMap" && apierrors.IsInvalid(patchErr) && isBinaryDataInvalid(patchErr) {
 		rmOps := []jsonPatchOperation{
 			{Op: "test", Path: "/metadata/uid", Value: uidBytes},
 			{Op: "test", Path: "/metadata/resourceVersion", Value: rvBytes},

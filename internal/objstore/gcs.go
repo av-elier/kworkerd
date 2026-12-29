@@ -23,6 +23,10 @@ import (
 
 const defaultGCPMetadataURL = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
 
+// maxTokenExpiresInSeconds clamps the expires_in of a token answer so a huge
+// or malicious value cannot overflow the time.Duration multiplication.
+const maxTokenExpiresInSeconds = 86400
+
 // GCSTarget is what probes and prefix purge need to reach the JSON API for gs://.
 type GCSTarget struct {
 	BaseURL         string
@@ -97,11 +101,25 @@ func privateKey(account *ServiceAccount) (*rsa.PrivateKey, error) {
 	return key, nil
 }
 
+// inflightToken is one cold token fetch shared by every caller that missed
+// the cache for the same key while it ran.
+type inflightToken struct {
+	done  chan struct{}
+	token string
+	err   error
+}
+
 // TokenCache keeps one access token per service-account key and renews it
 // shortly before expiry. It is safe for concurrent use.
 type TokenCache struct {
 	mutex  sync.Mutex
 	tokens map[string]gcpToken
+	// inflight holds the cold fetch running for a key, if any, so concurrent
+	// misses share one HTTP exchange instead of stampeding the token endpoint.
+	inflight map[string]*inflightToken
+	// gen counts the Invalidates of a key: a fetch that started before an
+	// Invalidate must not cache its answer afterwards.
+	gen map[string]uint64
 	// TokenURL overrides oauth2.googleapis.com/token for tests.
 	TokenURL string
 	// HTTP posts the assertion.
@@ -115,11 +133,21 @@ type TokenCache struct {
 
 // Token returns an access token for the service account. It keeps
 // http.ErrUseLastResponse and rejects 3xx statuses before reading the body.
+// Concurrent cold misses for the same key share one fetch: late callers wait
+// on the in-flight call, but never past the cancellation of their own ctx.
+// The fetch itself runs on the leader caller's ctx, so cancelling the leader
+// cancels that shared attempt for its waiters.
 func (c *TokenCache) Token(ctx context.Context, account *ServiceAccount) (string, error) {
 	key := tokenKey(account)
 	c.mutex.Lock()
 	if c.tokens == nil {
 		c.tokens = map[string]gcpToken{}
+	}
+	if c.inflight == nil {
+		c.inflight = map[string]*inflightToken{}
+	}
+	if c.gen == nil {
+		c.gen = map[string]uint64{}
 	}
 	if c.Now == nil {
 		c.Now = time.Now
@@ -134,6 +162,18 @@ func (c *TokenCache) Token(ctx context.Context, account *ServiceAccount) (string
 		c.mutex.Unlock()
 		return token.Token, nil
 	}
+	if call, flying := c.inflight[key]; flying {
+		c.mutex.Unlock()
+		select {
+		case <-call.done:
+			return call.token, call.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	call := &inflightToken{done: make(chan struct{})}
+	c.inflight[key] = call
+	gen := c.gen[key]
 	tokenURL := c.tokenURL()
 	client := c.HTTP
 	timeout := c.RequestTimeout
@@ -142,9 +182,29 @@ func (c *TokenCache) Token(ctx context.Context, account *ServiceAccount) (string
 	}
 	c.mutex.Unlock()
 
+	token, expiresIn, err := c.fetchToken(ctx, account, tokenURL, client, timeout, now)
+
+	c.mutex.Lock()
+	// Pointer identity: an Invalidate may have detached this flight and a
+	// newer one may already occupy the key.
+	if c.inflight[key] == call {
+		delete(c.inflight, key)
+	}
+	if err == nil && c.gen[key] == gen {
+		c.tokens[key] = gcpToken{Token: token, ExpiresAt: now.Add(expiresIn)}
+	}
+	call.token, call.err = token, err
+	c.mutex.Unlock()
+	close(call.done)
+	return token, err
+}
+
+// fetchToken runs one token-exchange POST and returns the access token and
+// its lifetime. It never touches the cache.
+func (c *TokenCache) fetchToken(ctx context.Context, account *ServiceAccount, tokenURL string, client *http.Client, timeout time.Duration, now time.Time) (string, time.Duration, error) {
 	assertion, err := SignAssertion(account, tokenURL, now)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:jwt-bearer"}, "assertion": {assertion}}
 	if client == nil {
@@ -157,7 +217,7 @@ func (c *TokenCache) Token(ctx context.Context, account *ServiceAccount) (string
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := client.Do(req)
@@ -165,38 +225,41 @@ func (c *TokenCache) Token(ctx context.Context, account *ServiceAccount) (string
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
-		return "", &ProbeError{Step: "request of the probe for an access token", Status: "did not answer in time or could not be reached"}
+		return "", 0, &ProbeError{Step: "request of the probe for an access token", Status: "did not answer in time or could not be reached"}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return "", StatusError("request for an access token", resp.StatusCode)
+		return "", 0, StatusError("request for an access token", resp.StatusCode)
 	}
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
 	if resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == http.StatusBadRequest && strings.Contains(string(data), `"invalid_grant"`) {
-			return "", &ProbeError{Step: "request for an access token", Status: "answered HTTP 400 invalid_grant", CredentialsRefused: true}
+			return "", 0, &ProbeError{Step: "request for an access token", Status: "answered HTTP 400 invalid_grant", CredentialsRefused: true}
 		}
-		return "", StatusError("request for an access token", resp.StatusCode)
+		return "", 0, StatusError("request for an access token", resp.StatusCode)
 	}
 	var body struct {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int64  `json:"expires_in"`
 	}
 	if err := json.Unmarshal(data, &body); err != nil || body.AccessToken == "" {
-		return "", errors.New("answered without an access token")
+		return "", 0, errors.New("answered without an access token")
 	}
 	expiresIn := time.Hour
 	if body.ExpiresIn > 0 {
-		expiresIn = time.Duration(body.ExpiresIn) * time.Second
+		seconds := body.ExpiresIn
+		if seconds > maxTokenExpiresInSeconds {
+			seconds = maxTokenExpiresInSeconds
+		}
+		expiresIn = time.Duration(seconds) * time.Second
 	}
-	c.mutex.Lock()
-	c.tokens[key] = gcpToken{Token: body.AccessToken, ExpiresAt: now.Add(expiresIn)}
-	c.mutex.Unlock()
-	return body.AccessToken, nil
+	return body.AccessToken, expiresIn, nil
 }
 
 // Invalidate evicts any cached token for account so the next Token call
-// fetches a fresh one (e.g. after an HTTP 401 from GCS).
+// fetches a fresh one (e.g. after an HTTP 401 from GCS). A fetch already in
+// flight for the key is detached: its answer is neither cached nor handed to
+// callers that arrive after this Invalidate, which start a fresh fetch at once.
 func (c *TokenCache) Invalidate(account *ServiceAccount) {
 	if account == nil {
 		return
@@ -204,6 +267,10 @@ func (c *TokenCache) Invalidate(account *ServiceAccount) {
 	key := tokenKey(account)
 	c.mutex.Lock()
 	delete(c.tokens, key)
+	if c.gen != nil {
+		c.gen[key]++
+	}
+	delete(c.inflight, key)
 	c.mutex.Unlock()
 }
 

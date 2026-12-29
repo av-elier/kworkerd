@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -325,6 +326,31 @@ func own(object, owner ctrlclient.Object, component string, scheme *runtime.Sche
 	return controllerutil.SetControllerReference(owner, object, scheme)
 }
 
+// apiStatusCauses returns the structured causes of an API Status error, and
+// nil for any other error or an answer without details.
+func apiStatusCauses(err error) []metav1.StatusCause {
+	var apiStatus apierrors.APIStatus
+	if !errors.As(err, &apiStatus) {
+		return nil
+	}
+	if details := apiStatus.Status().Details; details != nil {
+		return details.Causes
+	}
+	return nil
+}
+
+// isBinaryDataInvalid reports whether an Invalid answer names binaryData,
+// preferring the structured causes over the message text.
+func isBinaryDataInvalid(err error) bool {
+	for _, cause := range apiStatusCauses(err) {
+		if strings.EqualFold(cause.Field, "binaryData") || strings.HasPrefix(cause.Field, "binaryData.") ||
+			strings.Contains(cause.Message, "binaryData") {
+			return true
+		}
+	}
+	return strings.Contains(err.Error(), "binaryData")
+}
+
 // IsImmutableFieldError reports whether the API server refused an update
 // of a field that cannot change: the selector of a Deployment, the type
 // or the immutable flag of a Secret, clusterIP. The caller reports it as
@@ -335,6 +361,16 @@ func IsImmutableFieldError(err error) bool {
 	// in the answer.
 	if !apierrors.IsInvalid(err) && !apierrors.IsForbidden(err) {
 		return false
+	}
+	// Prefer the structured causes: the top-level message may not repeat
+	// them. The substring check on err.Error() remains the fallback for
+	// answers that carry no causes.
+	for _, cause := range apiStatusCauses(err) {
+		message := strings.ToLower(cause.Message)
+		if strings.Contains(message, "immutable") || strings.Contains(message, "may not change") ||
+			strings.Contains(message, "may not be updated") {
+			return true
+		}
 	}
 	message := err.Error()
 	return strings.Contains(message, "immutable") || strings.Contains(message, "may not change") || strings.Contains(message, "may not be updated")

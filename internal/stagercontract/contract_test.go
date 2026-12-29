@@ -75,9 +75,18 @@ func TestValidWorkerName(t *testing.T) {
 }
 
 func TestCompatibilityDateOrder(t *testing.T) {
-	if MinCompatibilityDate > DefaultCompatibilityDate {
-		t.Fatalf("compatibility date order violated: min=%s default=%s",
-			MinCompatibilityDate, DefaultCompatibilityDate)
+	if MinCompatibilityDate != "2021-11-03" {
+		t.Fatalf("MinCompatibilityDate = %q, want 2021-11-03", MinCompatibilityDate)
+	}
+	if MinSecretsStoreCompatibilityDate != "2024-04-03" {
+		t.Fatalf("MinSecretsStoreCompatibilityDate = %q, want 2024-04-03", MinSecretsStoreCompatibilityDate)
+	}
+	if DefaultCompatibilityDate != "2026-12-17" {
+		t.Fatalf("DefaultCompatibilityDate = %q, want 2026-12-17", DefaultCompatibilityDate)
+	}
+	if MinCompatibilityDate >= MinSecretsStoreCompatibilityDate || MinSecretsStoreCompatibilityDate > DefaultCompatibilityDate {
+		t.Fatalf("compatibility date order violated: min=%s secretsMin=%s default=%s",
+			MinCompatibilityDate, MinSecretsStoreCompatibilityDate, DefaultCompatibilityDate)
 	}
 }
 

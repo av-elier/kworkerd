@@ -89,11 +89,12 @@ func stripValues(object any) (any, error) {
 	return object, nil
 }
 
-// refChangedPredicate skips resync no-op updates while admitting creates,
+// refChangedPredicate skips resync no-op updates and the creates replayed
+// from the initial list at watch startup, while admitting real creates,
 // deletes, generic events, and updates whose UID or ResourceVersion changed.
 func refChangedPredicate() predicate.TypedPredicate[ctrlclient.Object] {
 	return predicate.TypedFuncs[ctrlclient.Object]{
-		CreateFunc:  func(event.TypedCreateEvent[ctrlclient.Object]) bool { return true },
+		CreateFunc:  func(e event.TypedCreateEvent[ctrlclient.Object]) bool { return !e.IsInInitialList },
 		DeleteFunc:  func(event.TypedDeleteEvent[ctrlclient.Object]) bool { return true },
 		GenericFunc: func(event.TypedGenericEvent[ctrlclient.Object]) bool { return true },
 		UpdateFunc: func(e event.TypedUpdateEvent[ctrlclient.Object]) bool {

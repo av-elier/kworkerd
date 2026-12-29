@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -1243,5 +1244,306 @@ func TestReadPinnedRegularFileCrossPlatform(t *testing.T) {
 	}
 	if _, err := readPinnedRegularFile(filepath.Join(plainDir, "missing"), 64); err == nil {
 		t.Fatal("expected missing file error")
+	}
+}
+
+// newTestServiceAccount returns a service account with a fresh RSA key for
+// the token-exchange tests.
+func newTestServiceAccount(t *testing.T) *ServiceAccount {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &ServiceAccount{
+		ClientEmail:  "test@example.iam.gserviceaccount.com",
+		PrivateKeyID: "test-key-id",
+		PrivateKey:   string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})),
+	}
+}
+
+// TestTokenCacheExpiresInClampAndDefault checks that a huge expires_in is
+// clamped instead of overflowing the duration multiplication, and that a
+// non-positive expires_in keeps the one-hour default.
+func TestTokenCacheExpiresInClampAndDefault(t *testing.T) {
+	sa := newTestServiceAccount(t)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	newCache := func(expiresIn int64, calls *atomic.Int64) (*TokenCache, *time.Time) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := calls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": fmt.Sprintf("tok-%d", n),
+				"expires_in":   expiresIn,
+			})
+		}))
+		t.Cleanup(srv.Close)
+		clock := now
+		return &TokenCache{TokenURL: srv.URL, HTTP: srv.Client(), Now: func() time.Time { return clock }}, &clock
+	}
+
+	t.Run("huge expires_in is clamped to 24h, not overflowed", func(t *testing.T) {
+		var calls atomic.Int64
+		tc, clock := newCache(math.MaxInt64, &calls)
+		tok, err := tc.Token(t.Context(), sa)
+		if err != nil || tok != "tok-1" || calls.Load() != 1 {
+			t.Fatalf("first token = (%q, %v, calls %d)", tok, err, calls.Load())
+		}
+		// 23 hours in, the clamped 24h token is still cached. An overflowed
+		// (negative) lifetime would have expired it immediately.
+		*clock = now.Add(23 * time.Hour)
+		tok, err = tc.Token(t.Context(), sa)
+		if err != nil || tok != "tok-1" || calls.Load() != 1 {
+			t.Fatalf("token at +23h = (%q, %v, calls %d), want the cached tok-1", tok, err, calls.Load())
+		}
+		// Past the 24h clamp the token is renewed.
+		*clock = now.Add(24*time.Hour + 2*time.Minute)
+		tok, err = tc.Token(t.Context(), sa)
+		if err != nil || tok != "tok-2" || calls.Load() != 2 {
+			t.Fatalf("token past the clamp = (%q, %v, calls %d), want a renewed tok-2", tok, err, calls.Load())
+		}
+	})
+
+	t.Run("non-positive expires_in keeps the one-hour default", func(t *testing.T) {
+		var calls atomic.Int64
+		tc, clock := newCache(0, &calls)
+		if _, err := tc.Token(t.Context(), sa); err != nil {
+			t.Fatal(err)
+		}
+		*clock = now.Add(30 * time.Minute)
+		tok, err := tc.Token(t.Context(), sa)
+		if err != nil || tok != "tok-1" || calls.Load() != 1 {
+			t.Fatalf("token at +30m = (%q, %v, calls %d), want the cached tok-1", tok, err, calls.Load())
+		}
+		*clock = now.Add(61 * time.Minute)
+		tok, err = tc.Token(t.Context(), sa)
+		if err != nil || tok != "tok-2" || calls.Load() != 2 {
+			t.Fatalf("token at +61m = (%q, %v, calls %d), want a renewed tok-2", tok, err, calls.Load())
+		}
+	})
+}
+
+// TestTokenCacheColdFetchSingleflight checks that concurrent cold misses
+// share one fetch, that an Invalidate mid-flight keeps the stale answer out
+// of the cache, and that a waiter can cancel its own wait.
+func TestTokenCacheColdFetchSingleflight(t *testing.T) {
+	sa := newTestServiceAccount(t)
+
+	t.Run("Invalidate on a zero-value cache is a safe no-op", func(t *testing.T) {
+		(&TokenCache{}).Invalidate(sa)
+		(&TokenCache{}).Invalidate(nil)
+	})
+
+	t.Run("concurrent cold misses share one fetch", func(t *testing.T) {
+		var calls atomic.Int64
+		hit := make(chan struct{})
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) == 1 {
+				close(hit)
+			}
+			<-release
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "shared", "expires_in": 3600})
+		}))
+		t.Cleanup(srv.Close)
+		tc := &TokenCache{TokenURL: srv.URL, HTTP: srv.Client()}
+
+		const goroutines = 16
+		start := make(chan struct{})
+		errs := make(chan error, goroutines)
+		var wg sync.WaitGroup
+		for i := 0; i < goroutines; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				tok, err := tc.Token(context.Background(), sa)
+				if err != nil || tok != "shared" {
+					errs <- fmt.Errorf("token = (%q, %v)", tok, err)
+					return
+				}
+				errs <- nil
+			}()
+		}
+		close(start)
+		<-hit // the leader's fetch is in flight and held
+		// Give every caller time to pile onto the in-flight call.
+		time.Sleep(100 * time.Millisecond)
+		close(release)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Error(err)
+			}
+		}
+		if calls.Load() != 1 {
+			t.Fatalf("token endpoint hit %d times, want exactly 1", calls.Load())
+		}
+	})
+
+	t.Run("Invalidate mid-flight does not cache the stale token", func(t *testing.T) {
+		var calls atomic.Int64
+		firstHit := make(chan struct{})
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := calls.Add(1)
+			if n == 1 {
+				close(firstHit)
+				<-release
+				_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "stale", "expires_in": 3600})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": fmt.Sprintf("fresh-%d", n), "expires_in": 3600})
+		}))
+		t.Cleanup(srv.Close)
+		tc := &TokenCache{TokenURL: srv.URL, HTTP: srv.Client()}
+
+		leaderDone := make(chan error, 1)
+		go func() {
+			tok, err := tc.Token(context.Background(), sa)
+			if err != nil || tok != "stale" {
+				leaderDone <- fmt.Errorf("leader token = (%q, %v)", tok, err)
+				return
+			}
+			leaderDone <- nil
+		}()
+		<-firstHit // the fetch is in flight
+		tc.Invalidate(sa)
+		close(release)
+		if err := <-leaderDone; err != nil {
+			t.Fatal(err)
+		}
+		// The stale answer must not be cached: the next call fetches anew.
+		tok, err := tc.Token(t.Context(), sa)
+		if err != nil || tok != "fresh-2" || calls.Load() != 2 {
+			t.Fatalf("after Invalidate mid-flight = (%q, %v, calls %d), want fresh-2 with 2 calls", tok, err, calls.Load())
+		}
+		// The fresh answer is cached.
+		tok, err = tc.Token(t.Context(), sa)
+		if err != nil || tok != "fresh-2" || calls.Load() != 2 {
+			t.Fatalf("fresh token not cached = (%q, %v, calls %d)", tok, err, calls.Load())
+		}
+	})
+
+	t.Run("a waiter cancellation returns ctx.Err", func(t *testing.T) {
+		var calls atomic.Int64
+		firstHit := make(chan struct{})
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			close(firstHit)
+			<-release
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok", "expires_in": 3600})
+		}))
+		t.Cleanup(srv.Close)
+		tc := &TokenCache{TokenURL: srv.URL, HTTP: srv.Client()}
+
+		leaderDone := make(chan error, 1)
+		go func() {
+			_, err := tc.Token(context.Background(), sa)
+			leaderDone <- err
+		}()
+		<-firstHit // the leader's fetch is in flight and held
+
+		ctx, cancel := context.WithCancel(context.Background())
+		waiterDone := make(chan error, 1)
+		go func() {
+			_, err := tc.Token(ctx, sa)
+			waiterDone <- err
+		}()
+		// Let the waiter block on the in-flight call, then cancel its ctx.
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+		if err := <-waiterDone; !errors.Is(err, context.Canceled) {
+			t.Fatalf("waiter error = %v, want context.Canceled", err)
+		}
+		close(release)
+		if err := <-leaderDone; err != nil {
+			t.Fatalf("leader error = %v", err)
+		}
+	})
+}
+
+// TestPurgeGCSDeleteEscapesObjectName checks that a GCS DELETE escapes an
+// object name holding +, & and = exactly once, as url.PathEscape does.
+func TestPurgeGCSDeleteEscapesObjectName(t *testing.T) {
+	const prefix = "ns/w1/"
+	name := "ns/w1/a+b&c=d.txt"
+	var deletedPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]string{{"name": name}}})
+			return
+		}
+		deletedPath = r.URL.EscapedPath()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	res, err := PurgeGCS(t.Context(), &GCSTarget{
+		BaseURL: srv.URL,
+		Bucket:  "my-gcs",
+		Token:   func(context.Context) (string, error) { return "tok", nil },
+		HTTP:    srv.Client(),
+	}, prefix, 10)
+	if err != nil || res.Deleted != 1 {
+		t.Fatalf("purge = (%+v, %v)", res, err)
+	}
+	want := "/storage/v1/b/my-gcs/o/" + url.PathEscape(name)
+	// url.PathEscape encodes a path segment: / becomes %2F while the
+	// sub-delims +, & and = stay literal, as RFC 3986 allows in a segment.
+	if want != "/storage/v1/b/my-gcs/o/ns%2Fw1%2Fa+b&c=d.txt" {
+		t.Fatalf("unexpected PathEscape output %q", want)
+	}
+	if deletedPath != want {
+		t.Fatalf("DELETE path = %q, want %q", deletedPath, want)
+	}
+}
+
+// TestChunkS3DeleteBatchesEscapedLength checks that the delete batching
+// counts the XML-escaped length of keys near MaxDeleteBodyBytes and never
+// exceeds it.
+func TestChunkS3DeleteBatchesEscapedLength(t *testing.T) {
+	// "&" escapes to "&amp;" (5 bytes), "<" to "&lt;" and ">" to "&gt;"
+	// (4 bytes each).
+	amp := strings.Repeat("&", 838844) // escaped: 4,194,220 bytes
+	tricky := "<>&"                    // escaped: "&lt;&gt;&amp;", 13 bytes
+
+	batches, err := chunkS3DeleteBatches([]string{amp, tricky}, MaxDeleteBatchSize, MaxDeleteBodyBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// By raw length both keys would fit in one 4 MiB batch (838,939 bytes
+	// with overhead); two batches prove the escaped length is counted.
+	if len(batches) != 2 {
+		t.Fatalf("got %d batches, want 2: the escaped length must push %q into its own batch", len(batches), tricky)
+	}
+	if len(batches[0].keys) != 1 || batches[0].keys[0] != amp ||
+		len(batches[1].keys) != 1 || batches[1].keys[0] != tricky {
+		t.Fatalf("batch keys = %d and %d, want [amp] and [tricky]", len(batches[0].keys), len(batches[1].keys))
+	}
+	for i, batch := range batches {
+		if len(batch.body) > MaxDeleteBodyBytes {
+			t.Errorf("batch %d body is %d bytes, over MaxDeleteBodyBytes %d", i, len(batch.body), MaxDeleteBodyBytes)
+		}
+	}
+	if !strings.Contains(string(batches[0].body), "&amp;") {
+		t.Error("batch 0 body does not hold the escaped &amp;")
+	}
+	if !strings.Contains(string(batches[1].body), "&lt;&gt;&amp;") {
+		t.Errorf("batch 1 body does not hold the escaped key: %q", batches[1].body)
+	}
+
+	// A single key whose escaped form alone exceeds the limit is refused;
+	// its raw length (1 MiB) would fit.
+	tooBig := strings.Repeat("<", 1048576) // escaped: 4,194,304 bytes
+	if _, err := chunkS3DeleteBatches([]string{tooBig}, MaxDeleteBatchSize, MaxDeleteBodyBytes); err == nil {
+		t.Fatal("expected a key-exceeded-limit error for an escaped key over MaxDeleteBodyBytes")
+	} else if !strings.Contains(err.Error(), "exceeded request size limit") {
+		t.Fatalf("error = %v, want the key-exceeded-limit status", err)
 	}
 }

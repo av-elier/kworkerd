@@ -122,6 +122,47 @@ func TestRunPurgeCLI(t *testing.T) {
 		}
 	})
 
+	t.Run("fractional purge-deadline 15.5s accepted and round-trips", func(t *testing.T) {
+		dir := t.TempDir()
+		credsPath := filepath.Join(dir, "creds")
+		if err := os.WriteFile(credsPath, []byte("AWS_ACCESS_KEY_ID=AK\nAWS_SECRET_ACCESS_KEY="+canary+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				_, _ = fmt.Fprintf(w, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>ns/w1/k1</Key></Contents></ListBucketResult>`)
+				return
+			}
+			if r.Method == http.MethodPost && r.URL.Query().Has("delete") {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`<DeleteResult/>`))
+				return
+			}
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}))
+		t.Cleanup(srv.Close)
+
+		code, outStr, errStr, procStr := captureRun(t, []string{
+			"purge", "--contract=5",
+			"--bucket-prefix=s3://mybucket/ns/w1/",
+			"--worker-namespace=ns", "--worker-name=w1",
+			"--endpoint=" + srv.URL,
+			"--creds-file=" + credsPath,
+			"--allow-http-bucket-endpoints=true",
+			"--purge-deadline=15.5s",
+		})
+		if code != stagercontract.ExitOK {
+			t.Fatalf("fractional deadline code=%d stderr=%q", code, errStr)
+		}
+		if outStr != "purged bucket=mybucket deleted=1 pages=1\n" {
+			t.Fatalf("stdout = %q", outStr)
+		}
+		if strings.Contains(outStr+errStr+procStr, canary) {
+			t.Fatalf("canary leaked: out=%q err=%q proc=%q", outStr, errStr, procStr)
+		}
+	})
+
 	t.Run("GCS happy paths with key file and ambient metadata", func(t *testing.T) {
 		gcsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodGet {

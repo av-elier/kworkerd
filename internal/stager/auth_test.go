@@ -283,6 +283,41 @@ func TestValidateWWWAuthenticateAndRedirect(t *testing.T) {
 		}
 	})
 
+	t.Run("WWW-Authenticate honors extra allowed bearer realm rules", func(t *testing.T) {
+		extra, err := stagercontract.ParseAllowedBearerRealms("https://auth.corp.example/v2/token", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Matching origin+path accepted even though cross-origin vs the registry.
+		if err := validateWWWAuthenticate(
+			[]string{`Bearer realm="https://auth.corp.example/v2/token",service="reg"`},
+			"https://ghcr.io:443", false, extra,
+		); err != nil {
+			t.Fatalf("matching extra realm rejected: %v", err)
+		}
+		// Wrong path on the same allowlisted origin rejected.
+		if err := validateWWWAuthenticate(
+			[]string{`Bearer realm="https://auth.corp.example/other"`},
+			"https://ghcr.io:443", false, extra,
+		); err == nil {
+			t.Fatal("wrong-path extra realm must be rejected")
+		}
+		// Wrong origin rejected even with the extra rule present.
+		if err := validateWWWAuthenticate(
+			[]string{`Bearer realm="https://evil.example/v2/token"`},
+			"https://ghcr.io:443", false, extra,
+		); err == nil {
+			t.Fatal("wrong-origin realm must be rejected")
+		}
+		// Without the extra rule the same realm is refused.
+		if err := validateWWWAuthenticate(
+			[]string{`Bearer realm="https://auth.corp.example/v2/token"`},
+			"https://ghcr.io:443", false,
+		); err == nil {
+			t.Fatal("extra realm without a matching rule must be rejected")
+		}
+	})
+
 	t.Run("originGuardTransport enforces path pinning on built-in and allowlisted realms", func(t *testing.T) {
 		okRT := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}
 		extra, err := stagercontract.ParseAllowedBearerRealms("https://auth.corp.example/v2/token", false)

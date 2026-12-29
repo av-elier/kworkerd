@@ -600,6 +600,15 @@ func TestManagerRunsUnderItsRole(t *testing.T) {
 			strings.Contains(line, `"err":"leader election lost"`) {
 			continue
 		}
+		// Releasing the lease after stop() can also log a benign retrieval
+		// failure on the already-cancelled teardown context. This skip lives
+		// inside the post-stop() loop only, so a genuine mid-run lease error
+		// is never hidden.
+		if strings.Contains(line, `"leaderelection"`) &&
+			strings.Contains(line, `"msg":"Error retrieving lease lock"`) &&
+			strings.Contains(line, `"err":"context canceled"`) {
+			continue
+		}
 		if strings.Contains(line, "\"level\":\"ERROR\"") || strings.Contains(strings.ToLower(line), "forbidden") {
 			t.Errorf("the manager logged an error under its role:\n%s", line)
 		}

@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# The manager NetworkPolicy, kept OUT of the default config/ composition
+# (see config/manager/kustomization.yaml): its API-server block is the
+# RFC 5737 placeholder 192.0.2.0/24, which routes nowhere and would
+# block the API server on any enforcing network plugin. Name this
+# directory from an overlay that replaces the placeholder with the
+# cluster's API-server CIDR; hack/render-install.sh --api-cidr builds
+# exactly such an overlay.
+resources:
+  - networkpolicy.yaml

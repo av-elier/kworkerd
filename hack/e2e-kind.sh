@@ -655,6 +655,7 @@ TOML
   cat > "${overlay}/kustomization.yaml" <<YAML
 resources:
   - config
+  - config/networkpolicy
 images:
   - name: ghcr.io/av-elier/kworkerd-manager
     newTag: e2e

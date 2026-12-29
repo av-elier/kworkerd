@@ -2,7 +2,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
 # The manager: its namespaces, its service account, its Deployment, and
-# its NetworkPolicy.
+# its PodDisruptionBudget.
 # The base alone does not start: the manager refuses an image that is not
 # pinned by digest, so a release overlay pins all three images. The
 # manager image is set through `images`. The workerd and stager images
@@ -31,14 +31,18 @@ kind: Kustomization
 #                     - name: STAGER_IMAGE
 #                       value: ghcr.io/av-elier/kworkerd-stager@sha256:...
 # RBAC is the sibling base config/rbac; the root config/kustomization.yaml
-# composes both. The NetworkPolicy of this base holds an address block
-# that does not route: a release overlay sets the address of the API
-# server (see networkpolicy.yaml).
+# composes both. The manager NetworkPolicy is deliberately NOT part of
+# this base: its API-server block is the RFC 5737 placeholder
+# 192.0.2.0/24, which routes nowhere and would block the API server on
+# any enforcing network plugin, so the default config/ and install.yaml
+# omit it and install cleanly. An overlay that wants the egress lockdown
+# names the sibling base config/networkpolicy and replaces the
+# placeholder (hack/render-install.sh --api-cidr does exactly that).
 resources:
   - namespace.yaml
   - serviceaccount.yaml
   - deployment.yaml
-  - networkpolicy.yaml
+  - pdb.yaml
 images:
   - name: ghcr.io/av-elier/kworkerd-manager
     newTag: dev

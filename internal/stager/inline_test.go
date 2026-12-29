@@ -119,8 +119,8 @@ func TestStageInlineInvalidWranglerAndCompatBounds(t *testing.T) {
 		{"null root", `null`, stagercontract.ExitWranglerJsonInvalid},
 		{"trailing garbage", `{"vars":{"x":"` + canary + `"}} trailing`, stagercontract.ExitWranglerJsonInvalid},
 		{"non-string compat date", `{"compatibility_date":20260101}`, stagercontract.ExitWranglerJsonInvalid},
-		{"bad calendar date", `{"compatibility_date":"2026-13-45"}`, stagercontract.ExitWranglerJsonInvalid},
-		{"below min date", `{"compatibility_date":"2024-04-02"}`, stagercontract.ExitWranglerJsonInvalid},
+		{"bad calendar date", `{"compatibility_date":"2026-13-01"}`, stagercontract.ExitWranglerJsonInvalid},
+		{"below min date", `{"compatibility_date":"2021-11-02"}`, stagercontract.ExitWranglerJsonInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srcDir, appDir := setupDirs(t)
@@ -159,6 +159,48 @@ func TestStageInlineInvalidWranglerAndCompatBounds(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("date %s rejected: %v", dt, err)
 			}
+		})
+	}
+}
+
+func TestStageInlineSecretsStoreCompatFloor(t *testing.T) {
+	const secretsEntry = `"secrets_store_secrets":[{"binding":"API_TOKEN","store_id":"default","secret_name":"api-token"}]`
+	for _, tc := range []struct {
+		name    string
+		content string
+		wantErr int
+	}{
+		{"min date without secrets accepted", `{"compatibility_date":"2021-11-03"}`, 0},
+		{"2024-04-02 without secrets accepted", `{"compatibility_date":"2024-04-02"}`, 0},
+		{"2024-04-02 with empty secrets accepted", `{"compatibility_date":"2024-04-02","secrets_store_secrets":[]}`, 0},
+		{"2024-04-02 with non-empty secrets rejected", `{"compatibility_date":"2024-04-02",` + secretsEntry + `}`, stagercontract.ExitWranglerJsonInvalid},
+		{"2024-04-03 with non-empty secrets accepted", `{"compatibility_date":"2024-04-03",` + secretsEntry + `}`, 0},
+		{"omitted date with non-empty secrets gets default and is accepted", `{` + secretsEntry + `}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srcDir, appDir := setupDirs(t)
+			writeFile(t, srcDir, "index.js", "export default {};\n")
+			writeFile(t, srcDir, "wrangler.json", tc.content)
+
+			_, err := StageInline(InlineOptions{
+				WorkerName:      "hello",
+				AppDir:          appDir,
+				SourceDir:       srcDir,
+				AppDirSizeLimit: 4096,
+			})
+			if tc.wantErr == 0 {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if got := stagercontract.ExitCodeOf(err); got != tc.wantErr {
+				t.Fatalf("exit code = %d (err=%v), want %d", got, err, tc.wantErr)
+			}
+			if err.Error() != "wrangler.json secrets_store_secrets requires compatibility_date >= 2024-04-03" {
+				t.Fatalf("err = %q, want fixed secrets-store floor message", err.Error())
+			}
+			assertDirEmpty(t, appDir)
 		})
 	}
 }

@@ -61,6 +61,13 @@ var (
 	// Wrangler/Cloudflare top-level keys that the stager may safely name in
 	// stderr when rejecting a config. Unknown or secret-like key names fall
 	// back to a generic fixed message so canaries and secrets never leak.
+	//
+	// Keep this list closed: a live probe on the pinned workerd 2026-12-23
+	// image (Block 12.2) confirmed that rules, limits, dev, placement, build,
+	// find_additional_modules, tsconfig, and minify ALL fail with rc=1
+	// ("unknown field ..."), so none of them may move into
+	// allowedTopLevelKeys. The full workerd field list is exactly the
+	// allowedTopLevelKeys set plus "secrets" (intentionally excluded).
 	knownUnsupportedWranglerKeys = map[string]struct{}{
 		"rules":                     {},
 		"limits":                    {},
@@ -120,7 +127,9 @@ var (
 // ValidateAndNormalizeConfig strips JSONC, parses strictly, rejects duplicate
 // keys (exit 11 for direct children of top-level vars, exit 10 otherwise),
 // enforces the top-level allowlist, validates triggers, main, assets, and vars
-// binding names, applies inline or OCI field rules, and returns canonical JSON.
+// binding names, applies inline or OCI field rules (including the
+// secrets_store_secrets compatibility-date floor and assets.directory
+// trailing-slash normalization), and returns canonical JSON.
 // All returned errors are *stagercontract.StagerError carrying fixed messages,
 // except unsupported top-level keys in knownUnsupportedWranglerKeys (sorted
 // deterministically) and known relative-path field names ("main",
@@ -192,6 +201,25 @@ func ValidateAndNormalizeConfig(raw []byte, opts ConfigOptions) ([]byte, map[str
 		}
 		if dateStr, ok := rawDate.(string); !ok || !validCompatibilityDate(dateStr) {
 			return nil, nil, invalidWranglerErr("wrangler.json compatibility_date is invalid or earlier than supported minimum")
+		}
+	}
+
+	// Block 12.2: a present, non-empty secrets_store_secrets array requires
+	// compatibility_date >= MinSecretsStoreCompatibilityDate (per
+	// `workerd serve --help`: secrets_store_secrets and ratelimits use JS RPC
+	// and need compatibility_date >= 2024-04-03 or the rpc flag). Only a
+	// non-empty array is gated; other JSON types keep the existing contract
+	// and fail inside workerd itself if invalid. ratelimits is deliberately
+	// NOT gated here because users may satisfy its JS RPC requirement with
+	// compatibility_flags: ["rpc"]. In inline mode an omitted
+	// compatibility_date was already replaced by DefaultCompatibilityDate
+	// above, which satisfies the floor; in OCI mode it is required, so the
+	// value below is always a validated date string at this point.
+	if rawSecrets, present := cfg["secrets_store_secrets"]; present {
+		if slice, ok := rawSecrets.([]any); ok && len(slice) > 0 {
+			if dateStr, _ := cfg["compatibility_date"].(string); dateStr < stagercontract.MinSecretsStoreCompatibilityDate {
+				return nil, nil, invalidWranglerErr("wrangler.json secrets_store_secrets requires compatibility_date >= 2024-04-03")
+			}
 		}
 	}
 
@@ -271,8 +299,14 @@ func validateAssetsField(cfg map[string]any, inline bool) error {
 	if !ok {
 		return invalidWranglerErr("wrangler.json assets.directory must be a string")
 	}
-	if _, err := validateBundleRelPath(dirStr, true, "assets.directory"); err != nil {
+	normalized, err := normalizeAssetsDirPath(dirStr)
+	if err != nil {
 		return err
+	}
+	if normalized != dirStr {
+		// Write the canonical path back so the wrangler.json staged into
+		// /app never carries the trailing slash.
+		assets["directory"] = normalized
 	}
 	return nil
 }
@@ -342,6 +376,22 @@ func validateBundleRelPath(raw string, allowDotPrefix bool, fieldName string) (s
 	return s, nil
 }
 
+// normalizeAssetsDirPath accepts an assets.directory value carrying at most
+// one trailing "/" (a common wrangler.json idiom) and returns the canonical
+// relative path. A single trailing slash is stripped only when the raw value
+// is longer than one character, is not exactly "./", and does not end in
+// "//", so "/", "./", "public//", "../public/", and `public\` stay rejected.
+// validateBundleRelPath itself remains 100% strict (main and extract.go tar
+// entries keep rejecting trailing slashes); validateAssetsField writes the
+// normalized value back into the canonical wrangler.json.
+func normalizeAssetsDirPath(raw string) (string, error) {
+	trimmed := raw
+	if len(raw) > 1 && raw != "./" && strings.HasSuffix(raw, "/") && !strings.HasSuffix(raw, "//") {
+		trimmed = strings.TrimSuffix(raw, "/")
+	}
+	return validateBundleRelPath(trimmed, true, "assets.directory")
+}
+
 // ValidateAssetsDir verifies that an OCI bundle's assets.directory exists as a
 // real (non-symlink) directory inside root and contains no symlinks anywhere
 // beneath it (preventing links to ../wrangler.json or outside assets.directory).
@@ -363,7 +413,7 @@ func ValidateAssetsDir(root *os.Root, cfg map[string]any) error {
 	if !ok {
 		return invalidWranglerErr("wrangler.json assets.directory must be a string")
 	}
-	cleanDir, err := validateBundleRelPath(dirStr, true, "assets.directory")
+	cleanDir, err := normalizeAssetsDirPath(dirStr)
 	if err != nil {
 		return err
 	}

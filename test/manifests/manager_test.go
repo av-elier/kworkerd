@@ -27,10 +27,23 @@ func managerDir() string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "config", "manager"))
 }
 
+// networkPolicyDir is config/networkpolicy, the sibling base that holds the
+// manager NetworkPolicy OUTSIDE the default config/ composition: its
+// API-server block is the RFC 5737 placeholder, so the default install
+// omits the policy and an overlay that wants it names this directory.
+func networkPolicyDir() string {
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "config", "networkpolicy"))
+}
+
 func read(t *testing.T, name string) []*unstructured.Unstructured {
+	return readFrom(t, managerDir(), name)
+}
+
+func readFrom(t *testing.T, dir, name string) []*unstructured.Unstructured {
 	t.Helper()
-	// #nosec G304 -- test reads repository manifest file from fixed managerDir().
-	data, err := os.ReadFile(filepath.Join(managerDir(), name))
+	// #nosec G304 -- test reads repository manifest file from fixed config dirs.
+	data, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +71,7 @@ func deploymentOf(t *testing.T) *unstructured.Unstructured {
 func TestManagerBaseObjects(t *testing.T) {
 	kinds := map[string]int{}
 	deployment := deploymentOf(t)
-	for _, file := range []string{"namespace.yaml", "serviceaccount.yaml", "deployment.yaml", "networkpolicy.yaml"} {
+	for _, file := range []string{"namespace.yaml", "serviceaccount.yaml", "deployment.yaml", "pdb.yaml"} {
 		for _, doc := range read(t, file) {
 			kinds[doc.GetKind()]++
 			if !strings.HasPrefix(doc.GetName(), "kworkerd-") {
@@ -66,6 +79,23 @@ func TestManagerBaseObjects(t *testing.T) {
 			}
 			if doc.GetKind() != "Namespace" && doc.GetNamespace() != "kworkerd-controller" {
 				t.Errorf("%s: %s %s lives in %q, want kworkerd-controller", file, doc.GetKind(), doc.GetName(), doc.GetNamespace())
+			}
+		}
+	}
+	// The manager base deliberately holds NO NetworkPolicy: the policy
+	// lives in the sibling config/networkpolicy base, so the default
+	// config/ composition omits it and installs cleanly.
+	managerFiles, err := filepath.Glob(filepath.Join(managerDir(), "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range managerFiles {
+		if filepath.Base(path) == "kustomization.yaml" {
+			continue
+		}
+		for _, doc := range readFrom(t, managerDir(), filepath.Base(path)) {
+			if doc.GetKind() == "NetworkPolicy" {
+				t.Errorf("config/manager holds NetworkPolicy %s; want it only in config/networkpolicy", doc.GetName())
 			}
 		}
 	}
@@ -81,17 +111,48 @@ func TestManagerBaseObjects(t *testing.T) {
 			t.Errorf("the base creates a namespace %q", doc.GetName())
 		}
 	}
-	for kind, want := range map[string]int{"Namespace": 2, "ServiceAccount": 1, "Deployment": 1, "NetworkPolicy": 1} {
+	for kind, want := range map[string]int{"Namespace": 2, "ServiceAccount": 1, "Deployment": 1, "PodDisruptionBudget": 1, "NetworkPolicy": 0} {
 		if kinds[kind] != want {
 			t.Errorf("the base holds %d objects of kind %s, want %d", kinds[kind], kind, want)
 		}
 	}
-	if got, _, _ := unstructured.NestedString(deployment.Object, "spec", "strategy", "type"); got != "Recreate" {
-		t.Errorf("spec.strategy.type is %q, want Recreate", got)
+	if got, _, _ := unstructured.NestedString(deployment.Object, "spec", "strategy", "type"); got != "RollingUpdate" {
+		t.Errorf("spec.strategy.type is %q, want RollingUpdate", got)
+	}
+	// maxUnavailable: 0 with a leader-gated readiness would deadlock the
+	// rollout; the probe is a plain ping, so the standby is Ready too.
+	if got, _, _ := unstructured.NestedFieldNoCopy(deployment.Object, "spec", "strategy", "rollingUpdate", "maxSurge"); fmt.Sprint(got) != "1" {
+		t.Errorf("spec.strategy.rollingUpdate.maxSurge is %v, want 1", got)
+	}
+	if got, _, _ := unstructured.NestedFieldNoCopy(deployment.Object, "spec", "strategy", "rollingUpdate", "maxUnavailable"); fmt.Sprint(got) != "0" {
+		t.Errorf("spec.strategy.rollingUpdate.maxUnavailable is %v, want 0", got)
 	}
 	// A YAML document holds int values, not int64: compare the printed form.
-	if replicas, _, _ := unstructured.NestedFieldNoCopy(deployment.Object, "spec", "replicas"); fmt.Sprint(replicas) != "1" {
-		t.Errorf("spec.replicas is %v, want 1", replicas)
+	if replicas, _, _ := unstructured.NestedFieldNoCopy(deployment.Object, "spec", "replicas"); fmt.Sprint(replicas) != "2" {
+		t.Errorf("spec.replicas is %v, want 2", replicas)
+	}
+	// The two replicas spread across hosts when the scheduler can.
+	constraints, _, _ := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "topologySpreadConstraints")
+	if len(constraints) != 1 {
+		t.Fatalf("topologySpreadConstraints has %d entries, want 1", len(constraints))
+	}
+	constraint, ok := constraints[0].(map[string]any)
+	if !ok {
+		t.Fatalf("topologySpreadConstraints[0] is %T, want a mapping", constraints[0])
+	}
+	if got, _, _ := unstructured.NestedFieldNoCopy(constraint, "maxSkew"); fmt.Sprint(got) != "1" {
+		t.Errorf("topologySpreadConstraints maxSkew is %v, want 1", got)
+	}
+	if got, _, _ := unstructured.NestedString(constraint, "topologyKey"); got != "kubernetes.io/hostname" {
+		t.Errorf("topologySpreadConstraints topologyKey is %q, want kubernetes.io/hostname", got)
+	}
+	if got, _, _ := unstructured.NestedString(constraint, "whenUnsatisfiable"); got != "ScheduleAnyway" {
+		t.Errorf("topologySpreadConstraints whenUnsatisfiable is %q, want ScheduleAnyway", got)
+	}
+	selector, _, _ := unstructured.NestedStringMap(deployment.Object, "spec", "selector", "matchLabels")
+	spreadSelector, _, _ := unstructured.NestedStringMap(constraint, "labelSelector", "matchLabels")
+	if labels(spreadSelector) != labels(selector) {
+		t.Errorf("topologySpreadConstraints selects %v, the Deployment selects %v", spreadSelector, selector)
 	}
 	if automount, _, _ := unstructured.NestedBool(deployment.Object, "spec", "template", "spec", "automountServiceAccountToken"); !automount {
 		t.Error("the Deployment does not keep its service-account token")
@@ -240,7 +301,7 @@ patches:
 		}
 	}
 	for kind, want := range map[string]int{
-		"Namespace": 2, "ServiceAccount": 1, "Deployment": 1, "NetworkPolicy": 1,
+		"Namespace": 2, "ServiceAccount": 1, "Deployment": 1, "PodDisruptionBudget": 1, "NetworkPolicy": 0,
 		"ClusterRole": 1, "Role": 1, "ClusterRoleBinding": 1, "RoleBinding": 1,
 	} {
 		if kinds[kind] != want {
@@ -324,6 +385,44 @@ func TestManagerPodIsAcceptedUnderRestricted(t *testing.T) {
 	}
 }
 
+// TestManagerPodDisruptionBudget checks that the base holds a
+// PodDisruptionBudget that keeps one manager pod up during voluntary
+// disruptions and selects the pods of the Deployment, and that an API
+// server accepts it.
+func TestManagerPodDisruptionBudget(t *testing.T) {
+	deployment := deploymentOf(t)
+	selector, _, _ := unstructured.NestedStringMap(deployment.Object, "spec", "selector", "matchLabels")
+	var pdb *unstructured.Unstructured
+	for _, doc := range read(t, "pdb.yaml") {
+		if doc.GetKind() == "PodDisruptionBudget" {
+			pdb = doc
+		}
+	}
+	if pdb == nil {
+		t.Fatal("the base holds no PodDisruptionBudget")
+	}
+	if pdb.GetName() != "kworkerd-controller" || pdb.GetNamespace() != "kworkerd-controller" {
+		t.Errorf("the budget is %s/%s, want kworkerd-controller/kworkerd-controller", pdb.GetNamespace(), pdb.GetName())
+	}
+	if got, _, _ := unstructured.NestedFieldNoCopy(pdb.Object, "spec", "minAvailable"); fmt.Sprint(got) != "1" {
+		t.Errorf("spec.minAvailable is %v, want 1", got)
+	}
+	pdbSelector, _, _ := unstructured.NestedStringMap(pdb.Object, "spec", "selector", "matchLabels")
+	if labels(pdbSelector) != labels(selector) {
+		t.Errorf("the budget selects %v, the Deployment selects %v", pdbSelector, selector)
+	}
+
+	h := controlPlane(t)
+	pdb.SetNamespace(h.NewNamespace(t))
+	resource, err := h.ResourceFor(pdb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resource.Create(t.Context(), pdb, metav1.CreateOptions{}); err != nil {
+		t.Errorf("the API server refused the PodDisruptionBudget: %v", err)
+	}
+}
+
 // placeholderCIDR is the address block the base holds for the API server:
 // the documentation range of RFC 5737, which routes nowhere, so that a
 // release overlay has to replace it with the address of the cluster.
@@ -366,23 +465,32 @@ func convert(v any) any {
 	}
 }
 
-// TestManagerNetworkPolicy checks that the NetworkPolicy of the base
-// selects the pods of the Deployment, refuses every ingress, and leaves
-// towards the API server on its two ports from an address block that a
-// release overlay must replace, towards DNS on 53, and towards the
-// buckets on 443 from every address outside the private, link-local,
-// and shared blocks, and that an API server accepts it.
+// TestManagerNetworkPolicy checks that the NetworkPolicy of the
+// config/networkpolicy base selects the pods of the Deployment, refuses
+// every ingress, and leaves towards the API server on its two ports from
+// an address block that a release overlay must replace, towards DNS on 53,
+// and towards the buckets on 443 from every address outside the private,
+// link-local, and shared blocks, and that an API server accepts it.
 func TestManagerNetworkPolicy(t *testing.T) {
 	deployment := deploymentOf(t)
 	template, _, _ := unstructured.NestedMap(deployment.Object, "spec", "template", "metadata", "labels")
+	// The sibling base composes the policy so an overlay can name the
+	// directory (hack/render-install.sh --api-cidr does exactly that).
+	kustomization, err := os.ReadFile(filepath.Join(networkPolicyDir(), "kustomization.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(kustomization), "networkpolicy.yaml") {
+		t.Error("config/networkpolicy/kustomization.yaml does not list networkpolicy.yaml")
+	}
 	var policy *unstructured.Unstructured
-	for _, doc := range read(t, "networkpolicy.yaml") {
+	for _, doc := range readFrom(t, networkPolicyDir(), "networkpolicy.yaml") {
 		if doc.GetKind() == "NetworkPolicy" {
 			policy = doc
 		}
 	}
 	if policy == nil {
-		t.Fatal("the base holds no NetworkPolicy")
+		t.Fatal("config/networkpolicy holds no NetworkPolicy")
 	}
 	selector, _, _ := unstructured.NestedStringMap(policy.Object, "spec", "podSelector", "matchLabels")
 	if len(selector) == 0 || len(selector) != len(template) {
