@@ -26,6 +26,7 @@ Generated rules live in [`config/rbac/role.yaml`](../config/rbac/role.yaml) (ver
   - `secrets`: `update` refused everywhere.
   - `workers`: `get;list;watch;patch` (for `PurgeFinalizer`); `workers/finalizers`: `update` (load-bearing for `OwnerReferencesPermissionEnforcement` on controller `OwnerReference`s).
   - `batch/jobs`: `get;list;watch;create` (`update`/`patch`/`delete` refused).
+  - `events.k8s.io/events` (Block 12.1): cluster-wide `create;patch` so the `events.k8s.io/v1` `EventRecorder` can emit Events about `Worker`s/`ClusterStore`s in their own namespaces; the core `""/events` rule stays confined to the `kworkerd-controller` `Role` (leader-election compatibility).
   - Zero wildcards, zero RBAC writes, zero pod writes, zero `ReplicaSet` writes, zero `Service` deletes.
 
 ### Accepted `v1alpha1` Risks & Hardening Mitigations
@@ -64,14 +65,15 @@ Generated rules live in [`config/rbac/role.yaml`](../config/rbac/role.yaml) (ver
      validationActions: [Deny]
    ```
    - **Kubernetes `1.28–1.29`:** Use the same manifests with `apiVersion: admissionregistration.k8s.io/v1beta1` (note: `ValidatingAdmissionPolicy` is beta/off-by-default on `1.28–1.29` unless enabled via API server feature gate).
-3. **Frozen-`Deployment` boundary (`#9`):** See [operations.md §5](operations.md#5-frozen-deployment-boundary-9--v020-runtime-flags).
+3. **Frozen-`Deployment` boundary (`#9`):** See [operations.md §5](operations.md#5-frozen-deployment-boundary-9--v030-runtime-flags).
 
 ## 4. Network Isolation & `runtimeClassName`
 
 - **Worker `:7000` isolation:** `workerd` cluster RPC is HMAC-authenticated (`WORKERD_CLUSTER_KEY`, 32 bytes) but **unencrypted in transit**. Managed `NetworkPolicy/<name>-cluster` restricts `:7000` strictly to pods of the same Worker. For wire confidentiality, use an encrypted CNI (Cilium/Calico WireGuard) or mTLS service mesh.
 - **Worker `:8787` ingress:** Open when `spec.runtime.networkPolicy.httpIngressFrom` is omitted; scoped when set; deny-all when `[]`.
 - **Worker egress:** Unrestricted by the managed policy (pods reach DNS, object storage, cloud metadata, OTLP, and OCI registries during `stage`). Zero-trust clusters layer an additive default-deny egress policy (verified live in Step 8.4 Run 4 and Step 9.3 Run 2 `TestE2EHTTPIngressFromAndDefaultDenyEgress`).
-- **Controller `NetworkPolicy`:** `ingress: []`; egress strictly to API server (`--api-cidr`, ports `443`/`6443`), CoreDNS (`53` UDP/TCP), and public TCP `443` (excluding RFC 1918, link-local, and CGNAT `100.64.0.0/10`). Metrics bind to `127.0.0.1:8080` by default.
+- **Controller `NetworkPolicy`:** opt-in since `v0.3.0` — [`config/networkpolicy/networkpolicy.yaml`](../config/networkpolicy/networkpolicy.yaml) is kept out of the default `install.yaml` (its API-server egress block is a cluster-specific CIDR, RFC 5737 placeholder in the base) and rendered by `hack/render-install.sh --api-cidr` (dual-stack IPv4/IPv6, 1–4 CIDRs). When applied: `ingress: []`; egress strictly to API server (ports `443`/`6443`), CoreDNS (`53` UDP/TCP), and public TCP `443` (excluding RFC 1918, link-local, and CGNAT `100.64.0.0/10`). Metrics bind to `127.0.0.1:8080` by default.
+- **Pod metadata guards (`v0.3.0`, Block 12.4):** `spec.runtime.podAnnotations` (`MaxProperties=64`) and `spec.runtime.podLabels` (`MaxProperties=32`) merge onto the managed workerd pod template **only** — never onto `Deployment`/`Service`/`NetworkPolicy`/`PDB` selectors — and CEL rejects keys under the reserved `kworkerd.io/` prefix (annotations, labels, Service annotations) or `app.kubernetes.io/` prefix (labels), so a tenant cannot spoof operator identity labels or inject operator-keyed annotations; the controller also strips such keys defensively.
 - **`runtimeClassName`:** Upstream `workerd` is not a hardened multi-tenant sandbox. Set `spec.runtime.runtimeClassName` (e.g., `gvisor` or `kata`) for untrusted/AI-agent code. (`Purge` `Job`s intentionally omit `runtimeClassName` because they run only the operator's distroless stager binary.)
 
 ## 5. Stager Hardening & Supply Chain

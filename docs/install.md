@@ -12,7 +12,7 @@
 
 ## 1. Verify Release Artifacts (`cosign` + `SHA256SUMS.txt`)
 
-> **Published `v0.2.0` release** *(see [CHANGELOG.md](../CHANGELOG.md) for `v0.1.0 → v0.2.0` upgrade notes)*: Download assets from [`github.com/av-elier/kworkerd/releases/tag/v0.2.0`](https://github.com/av-elier/kworkerd/releases/tag/v0.2.0) and verify every file before applying:
+> **Published `v0.2.0` release** *(latest published tag; `v0.3.0` / Block 12 is implemented on `block-12-v0.3.0` and awaits its tag — see [CHANGELOG.md](../CHANGELOG.md) for `v0.1.0 → v0.2.0` and unreleased `v0.2.0 → v0.3.0` upgrade notes)*: Download assets from [`github.com/av-elier/kworkerd/releases/tag/v0.2.0`](https://github.com/av-elier/kworkerd/releases/tag/v0.2.0) and verify every file before applying:
 
 ```bash
 VERSION=v0.2.0
@@ -44,23 +44,26 @@ Each release also publishes per-arch SPDX JSON SBOMs (`kworkerd-{manager,stager}
 
 ## 2. Render `install.yaml` from Source (or Use Release Assets)
 
-The base `config/manager/networkpolicy.yaml` contains RFC 5737 placeholder `192.0.2.0/24` for API-server egress so you **must** supply your cluster's API-server CIDR (post-DNAT node IP `/32` or Service CIDR depending on CNI evaluation order).
+Since `v0.3.0` the default `install.yaml` **omits the manager `NetworkPolicy`** (opt-in [`config/networkpolicy/networkpolicy.yaml`](../config/networkpolicy/networkpolicy.yaml), whose API-server egress block held the RFC 5737 placeholder `192.0.2.0/24` that routes nowhere). Pass `--api-cidr` to render the opt-in egress lockdown for your cluster's API-server CIDR (post-DNAT node IP `/32` or Service CIDR depending on CNI evaluation order; dual-stack IPv4/IPv6, 1–4 comma-separated CIDRs):
 
 ```bash
 # Requires kustomize v5.8.3 (or ALLOW_AMBIENT_KUSTOMIZE=1 to use kubectl kustomize locally).
 make install-yaml \
   MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:<MANAGER_DIGEST>" \
   STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:<STAGER_DIGEST>" \
-  API_CIDR="<API_SERVER_IPV4_CIDR>" \
+  API_CIDR="<API_SERVER_CIDR>[,<CIDR>...]" \
   OUTPUT_DIR=./dist
 ```
 
 Optional overrides supported by [`hack/render-install.sh`](../hack/render-install.sh):
 - `WORKERD_IMAGE` — defaults to the single-line digest pin in [`config/release/workerd-image.txt`](../config/release/workerd-image.txt) (`docker.io/cloudflare/workerd@sha256:157a3e0a2cef88b7063c296d035cbdad28616ddd9451fe66656a89cfb1a9a112`).
+- `WORKERD_IMAGE_CHANNELS` — comma-separated `<channel>=<digest-ref>` pairs (max 16) wiring `--workerd-image-channels` for staged `workerd` rollouts (`stable` defaults to `WORKERD_IMAGE`); pairs with `spec.runtime.channel` on Workers.
+- `REPLICAS` — manager replica count (`1..10`, default `2` HA with `RollingUpdate` + `PDB`); pass `REPLICAS=1` on single-replica clusters (the PDB is then omitted).
+- `API_CIDR` — optional; when set, renders the opt-in `config/networkpolicy/` overlay (dual-stack IPv4/IPv6). When unset, the default `install.yaml` installs cleanly with no manager `NetworkPolicy`.
 - `CREDENTIALS_SECRET_NAMESPACE` — appends `--credentials-secret-namespace=<ns>` (must differ from `kworkerd-controller`). Because Step 9.1 (#13) removed the redundant `kworkerd-system` `Role`/`RoleBinding`, changing this flag requires **no RBAC patch**.
 - `REQUIRE_PINNED_KUSTOMIZE=1` — enforces exact `kustomize v5.8.3` and ignores `ALLOW_AMBIENT_KUSTOMIZE` / `KUSTOMIZE_CMD` (always enabled in `release.yml`).
 
-`hack/render-install.sh` applies JSON 6902 patches (preserving unkeyed `egress` and `args` lists and rejecting `:dev` leaks, invalid digests, non-IPv4/`0.0.0.0/0` CIDRs, duplicate flags, and invalid namespaces).
+`hack/render-install.sh` applies JSON 6902 patches (preserving unkeyed `egress` and `args` lists and rejecting `:dev` leaks, invalid digests, non-canonical/`0.0.0.0/0` CIDRs, duplicate flags, and invalid namespaces).
 
 ## 3. Install or Upgrade (CRDs First, Server-Side Apply)
 
@@ -95,7 +98,9 @@ kind: Kustomization
 resources:
   - install.yaml
 patches:
-  # Replace placeholder API-server CIDR (index 0, rule 0):
+  # NetworkPolicy CIDR patch — ONLY applies when install.yaml was rendered
+  # WITH API_CIDR (opt-in config/networkpolicy/); the default install.yaml
+  # omits the manager NetworkPolicy, so prefer re-rendering with --api-cidr:
   - target:
       group: networking.k8s.io
       version: v1
@@ -144,13 +149,12 @@ If a `ClusterStore` points at a private HTTPS S3 endpoint (non-public RFC 1918 I
 
 ### Opt-In Prometheus Metrics Exposure & Alerts
 
-By default, manager metrics bind to `127.0.0.1:8080` behind `NetworkPolicy` `ingress: []`. To scrape metrics with Prometheus Operator:
+By default, manager metrics bind to `127.0.0.1:8080` behind `NetworkPolicy` `ingress: []`. Since `v0.3.0` the controllers emit 6 custom `kworkerd_*` metrics (see [operations.md §7](operations.md#7-custom-kworkerd_-metrics-shipped-in-v030--block-121)). To scrape metrics with Prometheus Operator, apply the three shipped opt-in files together (after the manager itself):
 
-1. Patch `--metrics-bind-address=127.0.0.1:8080` to `--metrics-bind-address=:8080` and add a `metrics` container port (`8080`).
-2. Add a `Service` exposing port `8080` in `kworkerd-controller`.
-3. Add an **additive** `NetworkPolicy` allowing `Ingress` TCP `8080` strictly from your Prometheus namespace/pod selector.
-4. Apply the opt-in [`config/monitoring/prometheusrule.yaml`](../config/monitoring/prometheusrule.yaml) (kept outside `install.yaml` so clusters without the `PrometheusRule` CRD can apply `install.yaml` directly) and a matching `ServiceMonitor`.
-5. Ensure `kube-state-metrics` runs with `--metric-labels-allowlist=jobs=[app.kubernetes.io/managed-by,app.kubernetes.io/component]` so `KworkerdPurgeFailed` can join `kube_job_labels`.
+1. [`config/monitoring/metrics-overlay.yaml`](../config/monitoring/metrics-overlay.yaml) — strategic-merge patch that binds `--metrics-bind-address=:8080`, declares the `metrics` container port, and opens exactly one ingress hole (TCP `8080` from your Prometheus namespace/pod selector).
+2. [`config/monitoring/service.yaml`](../config/monitoring/service.yaml) — the metrics `Service` exposing port `8080` in `kworkerd-controller`.
+3. [`config/monitoring/servicemonitor.yaml`](../config/monitoring/servicemonitor.yaml) — the `ServiceMonitor` (requires the `monitoring.coreos.com/v1` CRD of the Prometheus Operator).
+4. Apply the opt-in [`config/monitoring/prometheusrule.yaml`](../config/monitoring/prometheusrule.yaml) (kept outside `install.yaml` so clusters without the `PrometheusRule` CRD can apply `install.yaml` directly) — 7 alerts; `KworkerdPurgeFailed`, `KworkerdWorkerDegraded`, and `KworkerdStoreUnreachable` read the custom `kworkerd_*` series directly, so **no `kube-state-metrics` label allowlist is needed** anymore (only `KworkerdManagerDown` still requires `kube-state-metrics` itself).
 
 ## 5. GitOps Field Ownership (`spec.runtime.replicas`, D7)
 

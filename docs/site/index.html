@@ -67,6 +67,7 @@
             </div>
             <p class="hero-status">
               <span class="status-tag">[PASS]</span> Remote GitHub Actions CI <code>10/10</code> on <code>v0.2.0</code> (<code>35b8903</code>: <code>envtest 1.28.3 &amp; 1.35.0</code>, <code>81.8%</code> coverage, <code>race</code>, <code>gitleaks</code>, <code>govulncheck</code>, <code>actionlint</code>, <code>trivy</code>, <code>kind-e2e</code> <code>15 PASS / 1 SKIP / 0 FAIL</code> incl. live <code>v0.1.0 &rarr; v0.2.0</code> upgrade) + signed public multi-arch GHCR images &amp; <code>install.yaml</code>.
+              <span class="status-tag status-tag--pending">[V0.3.0 ON BRANCH]</span> Block 12 implemented on <code>block-12-v0.3.0</code> (ready to tag): Events + <code>kworkerd_*</code> metrics &amp; 7 alerts, <code>StartupProbe</code>, <code>--workerd-image-channels</code>, HA manager (<code>replicas: 2</code> + <code>RollingUpdate</code> + <code>PDB</code>), <code>spec.s3.addressingStyle</code>, opt-in <code>config/networkpolicy/</code> — <code>v0.2.0</code> (<code>35b8903</code>) remains the latest published GHCR tag.
               <span class="status-tag status-tag--pending">[PENDING]</span> Live caller run of <code>release-oci-bundle.yml</code>, real <code>gs://</code> GCS, and EKS/GKE Workload Identity (<code>R7</code>).
             </p>
           </div>
@@ -419,7 +420,7 @@
             <rect class="d-accent-bar" x="280" y="176" width="302" height="3"/>
             <rect class="d-header-bg" x="281" y="179" width="300" height="25"/>
             <text class="d-title d-title--sm d-title--k8s" x="292" y="196">kworkerd-controller</text>
-            <text class="d-mono d-mono--sm" x="572" y="196" text-anchor="end">replicas: 1 · Recreate</text>
+            <text class="d-mono d-mono--sm" x="572" y="196" text-anchor="end">replicas: 2 · RollingUpdate</text>
             <text class="d-sub d-sub--sm" x="292" y="218">Reconciles ClusterStore + Worker CRDs</text>
             <text class="d-mono d-mono--sm" x="292" y="234">Value-stripping RefCache + kworkerd-hmac-key</text>
 
@@ -812,11 +813,13 @@
               <button class="copy-btn" type="button" data-copy-target="code-install">[copy]</button>
             </div>
             <div class="code-body">
-              <pre id="code-install"><code># Render install.yaml with your cluster API-server IPv4 CIDR (no :dev leaks):
+              <pre id="code-install"><code># Render install.yaml (digests below are the published v0.2.0 pins; v0.3.0 awaits tag).
+# Default install.yaml OMITS the manager NetworkPolicy; API_CIDR (dual-stack
+# IPv4/IPv6, 1-4 CIDRs, no :dev leaks) renders the opt-in config/networkpolicy/ lockdown:
 make install-yaml \
   MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:2000e4fe2bfc31b796b1897d5a6b54f7d4bafccab011d048efe820e24e70df6b" \
   STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:5384d137f34bdda831bd5c21509cf66a21dbea548d2fe10716af26ca4a1f2ab0" \
-  API_CIDR="10.96.0.1/32" \
+  API_CIDR="10.96.0.1/32" \  # optional; omit for no manager NetworkPolicy
   OUTPUT_DIR=./dist
 
 # CRDs-first server-side apply:
@@ -827,7 +830,7 @@ kubectl -n kworkerd-controller rollout status deployment/kworkerd-controller --t
           <aside class="marginalia">
             <p class="marginalia-label">NOTES &middot; INSTALL FLAGS</p>
             <p><code>--server-side</code> is required so CRDs do not exceed the <code>256 KiB</code> client-side annotation limit.</p>
-            <p><code>API_CIDR</code> replaces the RFC 5737 placeholder <code>192.0.2.0/24</code> in the manager <code>NetworkPolicy</code>; <code>hack/render-install.sh</code> rejects <code>:dev</code> tags and <code>0.0.0.0/0</code>.</p>
+            <p>Since <code>v0.3.0</code> the default <code>install.yaml</code> <strong>omits</strong> the manager <code>NetworkPolicy</code> (opt-in <code>config/networkpolicy/</code>, whose API-server block held the RFC 5737 placeholder <code>192.0.2.0/24</code>). Pass <code>API_CIDR</code> (dual-stack IPv4/IPv6, 1&ndash;4 CIDRs) to render the egress lockdown; <code>hack/render-install.sh</code> rejects <code>:dev</code> tags, non-canonical CIDRs, and <code>0.0.0.0/0</code>. Optional flags: <code>WORKERD_IMAGE_CHANNELS</code>, <code>REPLICAS=1</code>.</p>
             <a class="marginalia-link" href="https://github.com/av-elier/kworkerd/blob/main/docs/install.md">Full install guide &rarr;</a>
           </aside>
         </div>
@@ -1010,7 +1013,7 @@ sha256sum -c SHA256SUMS.txt</code></pre>
             </li>
             <li class="plaque-item">
               <span class="plaque-marker">[PENDING EXTERNAL GATES]</span>
-              <p><code>v0.2.0</code> CI (<code>10/10</code>) and signed public GHCR release artifacts are live. A live app-repo caller run of <code>release-oci-bundle.yml</code>, real <code>gs://</code> GCS e2e, and EKS Pod Identity / GKE Workload Identity verification (<code>R7</code>) remain pending cloud/app setup.</p>
+              <p><code>v0.2.0</code> (<code>35b8903</code>) CI (<code>10/10</code>) and signed public GHCR release artifacts are live and remain the latest published tag. <code>v0.3.0</code> (Block 12) is implemented on <code>block-12-v0.3.0</code> and ready to tag &mdash; see the <a href="https://github.com/av-elier/kworkerd/blob/main/docs/migration.md">migration</a>, <a href="https://github.com/av-elier/kworkerd/blob/main/docs/homelab.md">homelab</a>, and <a href="https://github.com/av-elier/kworkerd/blob/main/docs/r9-private-egress-spike.md">R9 private-egress spike</a> guides. A live app-repo caller run of <code>release-oci-bundle.yml</code>, real <code>gs://</code> GCS e2e, and EKS Pod Identity / GKE Workload Identity verification (<code>R7</code>) remain pending cloud/app setup.</p>
             </li>
           </ul>
         </aside>
@@ -1119,6 +1122,33 @@ sha256sum -c SHA256SUMS.txt</code></pre>
             </div>
             <h3>Post-<code>v0.1.0</code> Completeness &amp; Architecture Audit</h3>
             <p>Baseline <code>7f1f0a6</code> engineering audit cataloging the P0/P1/P2 gaps driving <code>docs/roadmap.md</code>.</p>
+          </a>
+
+          <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/migration.md">
+            <div class="doc-card-head">
+              <span class="doc-index">DOC-11</span>
+              <span class="doc-file">migration.md</span>
+            </div>
+            <h3>Cloudflare Workers &rarr; <code>kworkerd</code> Migration</h3>
+            <p><code>wrangler.toml</code> &rarr; <code>wrangler.json</code>, feature mapping, <code>&lt;prefix&gt;/v1/</code> backup/restore, and the OTel <code>service.name</code> note (<code>v0.3.0</code>).</p>
+          </a>
+
+          <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/homelab.md">
+            <div class="doc-card-head">
+              <span class="doc-index">DOC-12</span>
+              <span class="doc-file">homelab.md</span>
+            </div>
+            <h3>Small-Cluster / Homelab Guide</h3>
+            <p>k3s/k3d/kind, self-hosted S3 (RustFS/Garage/MinIO), <code>replicas: 1</code> trade-offs, and <code>examples/homelab/</code> (<code>v0.3.0</code>).</p>
+          </a>
+
+          <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/r9-private-egress-spike.md">
+            <div class="doc-card-head">
+              <span class="doc-index">DOC-13</span>
+              <span class="doc-file">r9-private-egress-spike.md</span>
+            </div>
+            <h3><code>R9</code> Private-Egress Spike</h3>
+            <p>Upstream <code>workerd</code> public-IP-only egress boundary, probed workarounds, and hard project limits (feeds roadmap <code>14.3</code>).</p>
           </a>
         </div>
       </div>
