@@ -3,6 +3,7 @@ package manager
 import (
 	"bytes"
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -168,5 +169,122 @@ func TestValidateAcceptsTheProbeInterval(t *testing.T) {
 		if err := options.Validate(); err != nil {
 			t.Errorf("an interval of %s is refused: %v", interval, err)
 		}
+	}
+}
+
+var (
+	testDigestA = "@sha256:" + strings.Repeat("a", 64)
+	testDigestB = "@sha256:" + strings.Repeat("b", 64)
+	testDigestC = "@sha256:" + strings.Repeat("c", 64)
+)
+
+// TestParseWorkerdImageChannelsDefaults pins the defaulting of the parser:
+// an empty raw value yields the single stable channel of --workerd-image,
+// and a raw value without a stable entry gains one.
+func TestParseWorkerdImageChannelsDefaults(t *testing.T) {
+	stable := "ghcr.io/av-elier/workerd" + testDigestA
+	channels, err := ParseWorkerdImageChannels("", stable)
+	if err != nil {
+		t.Fatalf("empty raw: %v", err)
+	}
+	if len(channels) != 1 || channels["stable"] != stable {
+		t.Errorf("empty raw = %v, want {stable: %s}", channels, stable)
+	}
+	channels, err = ParseWorkerdImageChannels("", "")
+	if err != nil {
+		t.Fatalf("empty raw without default: %v", err)
+	}
+	if len(channels) != 0 {
+		t.Errorf("empty raw without default = %v, want no channels", channels)
+	}
+	canary := "ghcr.io/av-elier/workerd-canary" + testDigestB
+	channels, err = ParseWorkerdImageChannels("canary="+canary, stable)
+	if err != nil {
+		t.Fatalf("canary only: %v", err)
+	}
+	if channels["canary"] != canary || channels["stable"] != stable {
+		t.Errorf("canary only = %v, want canary and the defaulted stable", channels)
+	}
+	// A stable entry equal to --workerd-image is accepted.
+	channels, err = ParseWorkerdImageChannels("stable="+stable+",canary="+canary, stable)
+	if err != nil {
+		t.Fatalf("stable equal to the default: %v", err)
+	}
+	if channels["stable"] != stable || channels["canary"] != canary {
+		t.Errorf("stable+canary = %v", channels)
+	}
+}
+
+// TestParseWorkerdImageChannelsRefuses lists the invalid raw values: a
+// duplicate channel, a stable entry that conflicts with --workerd-image, an
+// invalid reference, an invalid channel name, too many channels, an empty
+// entry, a missing =, and whitespace.
+func TestParseWorkerdImageChannelsRefuses(t *testing.T) {
+	stable := "ghcr.io/av-elier/workerd" + testDigestA
+	canary := "ghcr.io/av-elier/workerd-canary" + testDigestB
+	other := "ghcr.io/av-elier/workerd-other" + testDigestC
+	tooMany := ""
+	for i := 0; i < 17; i++ {
+		if i > 0 {
+			tooMany += ","
+		}
+		tooMany += "c" + strconv.Itoa(i) + "=" + canary
+	}
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"duplicate channel", "canary=" + canary + ",canary=" + other},
+		{"stable conflicts with workerd image", "stable=" + other},
+		{"invalid reference", "canary=ghcr.io/av-elier/workerd:latest"},
+		{"reference not pinned", "canary=ghcr.io/av-elier/workerd"},
+		{"invalid channel name upper case", "Canary=" + canary},
+		{"invalid channel name leading dash", "-canary=" + canary},
+		{"invalid channel name trailing dash", "canary-=" + canary},
+		{"invalid channel name too long", "a123456789012345678901234567890123=" + canary},
+		{"too many channels", tooMany},
+		{"empty entry", "canary=" + canary + ","},
+		{"empty entry leading", ",canary=" + canary},
+		{"missing equals", "canary"},
+		{"empty reference", "canary="},
+		{"whitespace", "canary=" + canary + ", stable=" + stable},
+		{"control character", "canary=" + canary + "\t"},
+	}
+	for _, tc := range cases {
+		if _, err := ParseWorkerdImageChannels(tc.raw, stable); err == nil {
+			t.Errorf("%s: raw %q is accepted", tc.name, tc.raw)
+		}
+	}
+	// Seventeen entries are one too many; sixteen are accepted.
+	sixteen := ""
+	for i := 0; i < 16; i++ {
+		if i > 0 {
+			sixteen += ","
+		}
+		sixteen += "c" + strconv.Itoa(i) + "=" + canary
+	}
+	channels, err := ParseWorkerdImageChannels(sixteen, stable)
+	if err != nil {
+		t.Errorf("sixteen channels are refused: %v", err)
+	}
+	if len(channels) != 17 { // sixteen named plus the defaulted stable
+		t.Errorf("sixteen channels + stable = %d entries, want 17", len(channels))
+	}
+}
+
+// TestValidateNamesTheChannelsFlag pins that an invalid
+// --workerd-image-channels fails validation with an error that names the
+// flag, and that an invalid --workerd-image keeps its own clean error.
+func TestValidateNamesTheChannelsFlag(t *testing.T) {
+	o := validOptions()
+	o.WorkerdImageChannels = "stable=" + "ghcr.io/av-elier/other" + testDigestC
+	if err := o.Validate(); err == nil || !strings.Contains(err.Error(), "--workerd-image-channels") {
+		t.Errorf("a conflicting stable channel is not refused by name: %v", err)
+	}
+	o = validOptions()
+	o.WorkerdImage = "ghcr.io/av-elier/workerd:latest"
+	o.WorkerdImageChannels = "canary=also-bad"
+	if err := o.Validate(); err == nil || !strings.Contains(err.Error(), "--workerd-image ") || strings.Contains(err.Error(), "--workerd-image-channels") {
+		t.Errorf("an invalid --workerd-image must keep its clean error, got: %v", err)
 	}
 }

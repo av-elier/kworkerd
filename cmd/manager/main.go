@@ -38,6 +38,8 @@ func parseFlags(args []string, stderr io.Writer) (manager.Options, bool, error) 
 	fs.StringVar(&opts.CredentialsSecretNamespace, "credentials-secret-namespace", opts.CredentialsSecretNamespace,
 		"the namespace where tenant credentials may live")
 	fs.StringVar(&opts.WorkerdImage, "workerd-image", "", "the workerd image, pinned by digest (required)")
+	fs.StringVar(&opts.WorkerdImageChannels, "workerd-image-channels", "",
+		"optional comma-separated <channel>=<digest-ref> pairs (max 16) mapping spec.runtime.channel to the workerd image its fleet tracks; stable defaults to --workerd-image")
 	fs.StringVar(&opts.StagerImage, "stager-image", "", "the stager image, pinned by digest (required)")
 	fs.StringVar(&opts.SystemNamespace, "system-namespace", "", "the namespace of the controller: the HMAC key Secret and the leader-election Lease (required)")
 	fs.BoolVar(&opts.DisableManagedNetworkPolicy, "disable-managed-network-policy", false,
@@ -94,8 +96,13 @@ func storeProbeOptions(opts manager.Options) controller.StoreProbeOptions {
 // runtimeOptions maps the command options to the runtime settings of the
 // Worker controller.
 func runtimeOptions(opts manager.Options) controller.RuntimeOptions {
+	// ParseWorkerdImageChannels cannot fail here: run validated the options
+	// before registering the controllers, and a direct caller passes
+	// validated options; a refused value would already have exited run.
+	channels, _ := manager.ParseWorkerdImageChannels(opts.WorkerdImageChannels, opts.WorkerdImage)
 	return controller.RuntimeOptions{
 		WorkerdImage:                opts.WorkerdImage,
+		WorkerdImageChannels:        channels,
 		StagerImage:                 opts.StagerImage,
 		SystemNamespace:             opts.SystemNamespace,
 		DisableManagedNetworkPolicy: opts.DisableManagedNetworkPolicy,

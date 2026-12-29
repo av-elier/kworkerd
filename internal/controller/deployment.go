@@ -106,7 +106,11 @@ const (
 // roadmap D8), network-policy mode, and dev-only plain-HTTP registry mode into
 // the Worker controller.
 type RuntimeOptions struct {
-	WorkerdImage                string
+	WorkerdImage string
+	// WorkerdImageChannels maps a runtime channel name to the digest-pinned
+	// workerd image its fleet tracks; empty keeps the single --workerd-image
+	// behavior. It is read concurrently and never mutated after registration.
+	WorkerdImageChannels        map[string]string
 	StagerImage                 string
 	SystemNamespace             string
 	DisableManagedNetworkPolicy bool
@@ -118,6 +122,38 @@ type RuntimeOptions struct {
 	AllowedBearerRealms         string
 	WorkerConcurrency           int
 	StoreConcurrency            int
+}
+
+// DefaultWorkerdChannel is the channel a Worker tracks when
+// spec.runtime.channel is unset.
+const DefaultWorkerdChannel = "stable"
+
+// workerdChannelOf returns the runtime channel a Worker tracks: the value
+// of spec.runtime.channel, or "stable" when it is unset or empty.
+func workerdChannelOf(worker *v1alpha1.Worker) string {
+	if rt := worker.Spec.Runtime; rt != nil && rt.Channel != nil && *rt.Channel != "" {
+		return *rt.Channel
+	}
+	return DefaultWorkerdChannel
+}
+
+// resolveWorkerdImage returns the workerd image the fleet of worker tracks
+// and the channel it resolved through. The channel is "stable" unless
+// spec.runtime.channel names another one. An empty WorkerdImageChannels
+// keeps the single --workerd-image behavior for zero-config callers;
+// otherwise the image is looked up in the map, and ok is false when the
+// channel is not defined (the caller reports RuntimeChannelNotFound and
+// touches no Deployment).
+func resolveWorkerdImage(worker *v1alpha1.Worker, opts RuntimeOptions) (image, channel string, ok bool) {
+	channel = workerdChannelOf(worker)
+	if len(opts.WorkerdImageChannels) == 0 {
+		if channel == DefaultWorkerdChannel {
+			return opts.WorkerdImage, channel, true
+		}
+		return "", channel, false
+	}
+	image, ok = opts.WorkerdImageChannels[channel]
+	return image, channel, ok
 }
 
 // SourceConfigMapName returns the name of the inline source ConfigMap.

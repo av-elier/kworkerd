@@ -1,0 +1,28 @@
+# The ServiceMonitor that makes a Prometheus Operator scrape the metrics
+# Service of the kworkerd manager (config/monitoring/service.yaml).
+#
+# NOT included in the default install.yaml: it requires the
+# monitoring.coreos.com/v1 CRD of the Prometheus Operator and the opt-in
+# metrics exposure of config/monitoring/metrics-overlay.yaml. Apply the
+# three files of this directory together, after the manager itself.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: kworkerd-controller
+  namespace: kworkerd-controller
+  labels:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: manager
+spec:
+  # Selects config/monitoring/service.yaml by its labels.
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kworkerd
+      app.kubernetes.io/component: manager
+  namespaceSelector:
+    matchNames:
+      - kworkerd-controller
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s

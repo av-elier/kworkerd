@@ -18,6 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apitypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
@@ -55,7 +56,10 @@ type WorkerReconciler struct {
 	holder     *hmackey.Holder
 	projection ProjectionOptions
 	runtime    RuntimeOptions
-	now        func() time.Time
+	// recorder emits the Events of the controller; nil emits nothing, so a
+	// reconciler built without a manager never panics.
+	recorder events.EventRecorder
+	now      func() time.Time
 	// memory guards known and memo.
 	memory sync.Mutex
 	// known tells, per name of a projection, the UID of the Worker for
@@ -130,7 +134,7 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, request reconcile.Requ
 // fail writes the error of a reconcile as the Ready condition and
 // returns it, preserving PhasePurging during an active Purge deletion.
 func (r *WorkerReconciler) fail(ctx context.Context, worker *v1alpha1.Worker, cause error) error {
-	_, err := WriteStatus(ctx, r.client, worker, false, func(status StatusNext) {
+	err := r.writeStatusAndEmit(ctx, worker, false, func(status StatusNext) {
 		SetCondition(status.Conditions, ErrorCondition(cause), worker.GetGeneration(), r.currentTime())
 		if worker.GetDeletionTimestamp() != nil &&
 			HasFinalizer(worker, PurgeFinalizer) &&
@@ -379,6 +383,11 @@ func (r *WorkerReconciler) bind(ctx context.Context, worker *v1alpha1.Worker) (r
 	return r.writeWith(ctx, worker, conditions, storeName, prefix, requeue, applyStatus)
 }
 
+// SetRecorder installs the Event recorder of the controller. It is called
+// by RegisterWorker with the recorder of the manager; a reconciler built
+// directly (tests) keeps the nil recorder, which emits nothing.
+func (r *WorkerReconciler) SetRecorder(recorder events.EventRecorder) { r.recorder = recorder }
+
 // SetClock replaces the clock used for status timestamps (for deterministic tests).
 func (r *WorkerReconciler) SetClock(fn func() time.Time) { r.now = fn }
 
@@ -441,6 +450,27 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 			return nil, nil, fmt.Errorf("reading RuntimeClass %s: %w", rcName, err)
 		}
 	}
+	// The workerd image channel is resolved before any child write and
+	// before the digest: an unknown channel fails closed, leaving any
+	// existing Deployment untouched, and a suspended Worker still scales
+	// down. The resolved image rides on a shallow copy of the runtime
+	// options, because r.runtime is shared by concurrent reconciles.
+	resolvedImage, channel, channelOK := resolveWorkerdImage(worker, r.runtime)
+	if !channelOK {
+		if err := r.scaleDownIfSuspended(ctx, worker); err != nil {
+			return nil, nil, err
+		}
+		msg := fmt.Sprintf("spec.runtime.channel %q is not defined in --workerd-image-channels", channel)
+		inputs := NewCondition(CondInputsReady, False, ReasonRuntimeChannelNotFound, msg)
+		conditions = replaceCondition(conditions, inputs)
+		conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, &inputs, nil))
+		// A non-nil applyStatus keeps RequeueAfter at 0: the Worker comes
+		// back on a watch (a spec fix, or a manager restart whose flags
+		// define the channel), never on a timer.
+		return conditions, func(StatusNext) {}, nil
+	}
+	workerOpts := r.runtime
+	workerOpts.WorkerdImage = resolvedImage
 	res, err := resolveResources(worker, r.runtime.SystemNamespace)
 	if err != nil {
 		return fleetFail(ReasonInvalidResources, err.Error()), nil, nil
@@ -504,7 +534,7 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		if !r.holder.Ready() {
 			return nil, nil, ErrConflict
 		}
-		digest, err = computeReconciledDigest(r.holder, worker, r.runtime, res.envOverlayJSON, refVersions)
+		digest, err = computeReconciledDigest(r.holder, worker, workerOpts, res.envOverlayJSON, refVersions)
 		if err != nil {
 			if errors.Is(err, hmackey.ErrNoKey) {
 				return nil, nil, ErrConflict
@@ -627,7 +657,7 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 			return nil, nil, err
 		}
 	}
-	dep, err := BuildDeployment(worker, store, prefix, sources, r.runtime, res, digest, scheme)
+	dep, err := BuildDeployment(worker, store, prefix, sources, workerOpts, res, digest, scheme)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -720,7 +750,7 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	replicas := liveDep.Status.Replicas
 	readyReplicas := liveDep.Status.ReadyReplicas
 	updatedReplicas := liveDep.Status.UpdatedReplicas
-	workerdImage := r.runtime.WorkerdImage
+	workerdImage := workerOpts.WorkerdImage
 	now := r.currentTime()
 	applyStatus := func(status StatusNext) {
 		if removeInputs {
@@ -1038,6 +1068,10 @@ func (r *WorkerReconciler) applyProjection(ctx context.Context, worker *v1alpha1
 		}
 		r.clearKnownProjection(snap.kind, snap.ns, snap.name)
 		r.memoStore(mk, worker.GetUID(), created.GetUID(), created.GetResourceVersion(), specHash)
+		// The write executed (it was not memo-skipped): the projected
+		// credentials changed.
+		emitEvent(r.recorder, worker, EventTypeNormal, EventReasonCredentialsRotated,
+			fmt.Sprintf("projected %s %s/%s of Worker %s/%s", snap.kind, snap.ns, snap.name, worker.GetNamespace(), worker.GetName()))
 		return nil, nil
 	}
 	if snap.state != Managed || !snap.controlled {
@@ -1076,6 +1110,8 @@ func (r *WorkerReconciler) applyProjection(ctx context.Context, worker *v1alpha1
 	if patchErr == nil {
 		r.clearKnownProjection(snap.kind, snap.ns, snap.name)
 		r.memoStore(mk, worker.GetUID(), target.GetUID(), target.GetResourceVersion(), specHash)
+		emitEvent(r.recorder, worker, EventTypeNormal, EventReasonCredentialsRotated,
+			fmt.Sprintf("projected %s %s/%s of Worker %s/%s", snap.kind, snap.ns, snap.name, worker.GetNamespace(), worker.GetName()))
 		return nil, nil
 	}
 	r.memoDelete(mk)
@@ -1258,11 +1294,14 @@ func (r *WorkerReconciler) evictChildMemo(ns, workerName, kind, objName string) 
 }
 
 // forget drops what was remembered for a Worker that is gone or going:
-// both projection absence tracking and diff-before-SSA memo entries. When
+// both projection absence tracking and diff-before-SSA memo entries, the
+// metric series of the Worker, and the Event emission memory. When
 // worker.UID is empty (NotFound), all entries for (ns, name) are evicted.
 func (r *WorkerReconciler) forget(worker *v1alpha1.Worker) {
 	uid := worker.GetUID()
 	ns, wname := worker.GetNamespace(), worker.GetName()
+	forgetWorkerMetrics(ns, wname)
+	forgetReservedAnnotations(ns, wname)
 	r.memory.Lock()
 	defer r.memory.Unlock()
 	for _, name := range []string{StoreCredsName(worker), StoreCAName(worker), RegistryCAName(worker)} {
@@ -1346,7 +1385,7 @@ func (r *WorkerReconciler) writeStatus(ctx context.Context, worker *v1alpha1.Wor
 }
 
 func (r *WorkerReconciler) writeStatusWithCompleted(ctx context.Context, worker *v1alpha1.Worker, conditions []v1alpha1.Condition, storeName, prefix string, completed bool, applyStatus ...func(StatusNext)) error {
-	_, err := WriteStatus(ctx, r.client, worker, completed, func(status StatusNext) {
+	err := r.writeStatusAndEmit(ctx, worker, completed, func(status StatusNext) {
 		bound := status.Object.(*v1alpha1.Worker)
 		if pinned(worker) == "" && storeName != "" {
 			bound.Status.StoreName = &storeName
@@ -1367,6 +1406,69 @@ func (r *WorkerReconciler) writeStatusWithCompleted(ctx context.Context, worker 
 		return fmt.Errorf("writing the status of Worker %s: %w", worker.GetName(), err)
 	}
 	return nil
+}
+
+// writeStatusAndEmit runs one status write and, when the write succeeded,
+// emits the Events and the metrics of the transition it produced. The
+// diff runs against the status as it was read, so a refused write emits
+// nothing and a steady-state no-op write emits nothing either.
+func (r *WorkerReconciler) writeStatusAndEmit(ctx context.Context, worker *v1alpha1.Worker, completed bool, next func(StatusNext)) error {
+	before := worker.DeepCopy()
+	if _, err := WriteStatus(ctx, r.client, worker, completed, next); err != nil {
+		return err
+	}
+	r.afterStatusWrite(before, worker)
+	return nil
+}
+
+// afterStatusWrite emits the Events and refreshes the metrics that follow
+// a succeeded status write, by diffing the status as it was read (before)
+// against the status the write stored (after). Every emission is a
+// discrete action or a (status, reason) transition: a steady-state
+// reconcile emits nothing, and no Event ever carries a Secret value or a
+// raw digest.
+func (r *WorkerReconciler) afterStatusWrite(before, after *v1alpha1.Worker) {
+	// Bound: the first pin of the Worker to its store.
+	if pinned(before) == "" && pinned(after) != "" {
+		emitEvent(r.recorder, after, EventTypeNormal, EventReasonBound,
+			fmt.Sprintf("Worker %s/%s bound to ClusterStore %s", after.GetNamespace(), after.GetName(), pinned(after)))
+	}
+	// RolloutStarted: the reconciled revision moved to a new source digest
+	// or workerd image. The note names the channel only, never a digest.
+	if revision := after.Status.ReconciledRevision; revision != nil {
+		prior := before.Status.ReconciledRevision
+		if prior == nil || !equalOptionalString(prior.SourceDigest, revision.SourceDigest) ||
+			!equalOptionalString(prior.WorkerdImage, revision.WorkerdImage) {
+			emitEvent(r.recorder, after, EventTypeNormal, EventReasonRolloutStarted,
+				fmt.Sprintf("Worker %s/%s rolls out a new revision on channel %q", after.GetNamespace(), after.GetName(), workerdChannelOf(after)))
+		}
+	}
+	// Warning: every transition of a condition into False, with the reason
+	// of the condition as the Event reason.
+	for i := range after.Status.Conditions {
+		condition := &after.Status.Conditions[i]
+		prior := FindCondition(before.Status.Conditions, condition.Type)
+		if !transitionedIntoFalse(prior, condition) {
+			continue
+		}
+		emitEvent(r.recorder, after, EventTypeWarning, condition.Reason, condition.Message)
+		if condition.Type == CondReady && condition.Reason == ReasonPurgeFailed {
+			recordPurgeResult("failed")
+		}
+	}
+	// ReservedAnnotationIgnored: once per generation of a stored Worker
+	// that carries reserved kworkerd.io/* pod annotations.
+	noteReservedAnnotations(r.recorder, after)
+	// Metrics follow the stored status.
+	observeWorkerMetrics(after)
+}
+
+// equalOptionalString reports whether two optional strings are equal.
+func equalOptionalString(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // unavailable returns the conditions of a Worker whose store cannot be

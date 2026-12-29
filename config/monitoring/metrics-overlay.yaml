@@ -1,0 +1,72 @@
+# Opt-in metrics exposure overlay for the kworkerd manager.
+#
+# The default config/manager/deployment.yaml keeps the manager fail-closed:
+# --metrics-bind-address=127.0.0.1:8080, no metrics containerPort, and (with
+# config/networkpolicy) ingress: []. Prometheus then cannot scrape it. This
+# file is a multi-document strategic merge patch that opens exactly one hole:
+# the metrics endpoint on :8080, reachable only from the Prometheus namespace.
+#
+# How to apply, from an overlay kustomization of your own:
+#
+#   resources:
+#     - ../config                # the manager, its RBAC, ...
+#     - ../config/networkpolicy  # only if you want the egress lockdown;
+#                                # replace its RFC 5737 placeholder first
+#     - ../config/monitoring/service.yaml
+#     - ../config/monitoring/servicemonitor.yaml
+#   patches:
+#     - path: ../config/monitoring/metrics-overlay.yaml
+#
+# Apply it ALONGSIDE config/networkpolicy/, not instead of it: the second
+# document below adds one ingress rule to the policy that base defines and
+# leaves its egress lockdown untouched. Without config/networkpolicy there
+# is no policy at all and every pod may scrape the metrics.
+#
+# Before applying, change the namespaceSelector of the NetworkPolicy document
+# to the namespace your Prometheus runs in (monitoring below is an example).
+#
+# The args list of the Deployment document is replaced wholesale (a strategic
+# merge patch replaces a list of scalars), so it mirrors
+# config/manager/deployment.yaml and changes only the metrics bind address;
+# keep the two in sync when the base args change.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kworkerd-controller
+  namespace: kworkerd-controller
+spec:
+  template:
+    spec:
+      containers:
+        - name: manager
+          args:
+            - --system-namespace=$(SYSTEM_NAMESPACE)
+            - --workerd-image=$(WORKERD_IMAGE)
+            - --stager-image=$(STAGER_IMAGE)
+            - --leader-elect=true
+            - --metrics-bind-address=:8080
+            - --health-probe-bind-address=:8081
+            - --log-level=info
+          # Merges with the health port of the base by containerPort.
+          ports:
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kworkerd-controller
+  namespace: kworkerd-controller
+spec:
+  # Replaces the empty ingress of config/networkpolicy/networkpolicy.yaml
+  # with the single rule that admits Prometheus on the metrics port.
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 8080

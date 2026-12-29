@@ -47,13 +47,14 @@ demo:
 
 install-yaml:
 	@if [ -z "$(MANAGER_IMAGE)" ] || [ -z "$(STAGER_IMAGE)" ]; then \
-		echo "usage: make install-yaml MANAGER_IMAGE=<ref@sha256:...> STAGER_IMAGE=<ref@sha256:...> [WORKERD_IMAGE=...] [API_CIDR=...] [CREDENTIALS_SECRET_NAMESPACE=...] [PURGE_DEADLINE=...] [REGISTRY_CA_CONFIGMAP=...] [REGISTRY_CA_KEY=...] [ALLOWED_BEARER_REALMS=...] [REPLICAS=...] [OUTPUT_DIR=...]" >&2; \
+		echo "usage: make install-yaml MANAGER_IMAGE=<ref@sha256:...> STAGER_IMAGE=<ref@sha256:...> [WORKERD_IMAGE=...] [WORKERD_IMAGE_CHANNELS=...] [API_CIDR=...] [CREDENTIALS_SECRET_NAMESPACE=...] [PURGE_DEADLINE=...] [REGISTRY_CA_CONFIGMAP=...] [REGISTRY_CA_KEY=...] [ALLOWED_BEARER_REALMS=...] [REPLICAS=...] [OUTPUT_DIR=...]" >&2; \
 		exit 1; \
 	fi
 	./hack/render-install.sh \
 		--manager-image "$(MANAGER_IMAGE)" \
 		--stager-image "$(STAGER_IMAGE)" \
 		$(if $(WORKERD_IMAGE),--workerd-image "$(WORKERD_IMAGE)") \
+		$(if $(WORKERD_IMAGE_CHANNELS),--workerd-image-channels "$(WORKERD_IMAGE_CHANNELS)") \
 		$(if $(API_CIDR),--api-cidr "$(API_CIDR)") \
 		$(if $(CREDENTIALS_SECRET_NAMESPACE),--credentials-secret-namespace "$(CREDENTIALS_SECRET_NAMESPACE)") \
 		$(if $(PURGE_DEADLINE),--purge-deadline "$(PURGE_DEADLINE)") \

@@ -92,6 +92,7 @@ const (
 	ReasonProbedByWorkloadPods   = "ProbedByWorkloadPods"
 	ReasonReferenceNotFound      = "ReferenceNotFound"
 	ReasonRuntimeClassNotFound   = "RuntimeClassNotFound"
+	ReasonRuntimeChannelNotFound = "RuntimeChannelNotFound"
 	ReasonBindingNameConflict    = "BindingNameConflict"
 	ReasonWranglerJsonInvalid    = "WranglerJsonInvalid"
 	ReasonBundleTooLarge         = "BundleTooLarge"
@@ -118,7 +119,7 @@ const (
 var reasons = []string{
 	ReasonStoreNotFound, ReasonNoDefaultStore, ReasonAmbiguousDefault, ReasonNamespaceNotAllowed,
 	ReasonStoreTerminating, ReasonStoreMismatch, ReasonCredentialsInvalid, ReasonBucketUnreachable,
-	ReasonProbedByWorkloadPods, ReasonReferenceNotFound, ReasonRuntimeClassNotFound, ReasonBindingNameConflict,
+	ReasonProbedByWorkloadPods, ReasonReferenceNotFound, ReasonRuntimeClassNotFound, ReasonRuntimeChannelNotFound, ReasonBindingNameConflict,
 	ReasonWranglerJsonInvalid, ReasonBundleTooLarge, ReasonScaledToZero, ReasonRolloutStalled,
 	ReasonStagingFailed, ReasonStagerContractMismatch, ReasonDigestMismatch, ReasonContainerOOMKilled, ReasonWorkerdCrashLoop, ReasonImagePullBackOff, ReasonForeignObject, ReasonReconciling,
 	ReasonGenerationStale, ReasonReconcileError, ReasonImmutableField, ReasonClusterKeyMissing,

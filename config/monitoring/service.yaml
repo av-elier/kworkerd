@@ -1,0 +1,28 @@
+# The metrics Service of the kworkerd manager, for Prometheus scraping.
+#
+# NOT included in the default install.yaml: the manager binds its metrics
+# to 127.0.0.1:8080 and declares no metrics containerPort, so this Service
+# is inert until an operator applies config/monitoring/metrics-overlay.yaml
+# (which binds :8080 and exposes the port) together with this file and
+# config/monitoring/servicemonitor.yaml.
+#
+# The selector matches the pod template of config/manager/deployment.yaml
+# exactly; test/manifests/monitoring_test.go fails when the two drift.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kworkerd-controller-metrics
+  namespace: kworkerd-controller
+  labels:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: manager
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: manager
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: 8080
+      protocol: TCP

@@ -64,6 +64,9 @@ var clusterRules = map[string]grant{
 	"networking.k8s.io/networkpolicies": {verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
 	"policy/poddisruptionbudgets":       {verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
 	"batch/jobs":                        {verbs: []string{"get", "list", "watch", "create"}},
+	// Block 12.1: the recorder of the manager emits events.k8s.io/v1 Events
+	// about Workers and ClusterStores in their own namespaces.
+	"events.k8s.io/events": {verbs: []string{"create", "patch"}},
 }
 
 // roleRules is every rule of the controller Role (leader election and
@@ -88,7 +91,10 @@ var clusterScoped = map[string]bool{
 // whatever the later blocks add: no wildcard, no RBAC object (a controller
 // that can bind a role grants itself anything), no service-account token,
 // no namespace written, no whole status written, no pod created, and no
-// lease or event outside its own namespace. A verb in the default
+// lease or core event outside its own namespace. Block 12.1 grants
+// create and patch on events.k8s.io/events cluster-wide (the recorder
+// emits Events in the namespaces of Workers and ClusterStores), so those
+// two verbs are no longer refused there; update and delete stay refused. A verb in the default
 // namespace is a verb on a namespaced resource outside the namespace of
 // the controller. The refusals of Block 2 alone live in refusedInBlock2
 // and move to the tables when a later block grants them. Block 3.3
@@ -142,8 +148,10 @@ var refused = []struct {
 	{"coordination.k8s.io", "leases", "update", "default"},
 	{"", "events", "create", "default"},
 	{"", "events", "patch", "default"},
-	{"events.k8s.io", "events", "create", controllerNamespace},
-	{"events.k8s.io", "events", "create", "default"},
+	{"events.k8s.io", "events", "update", "default"},
+	{"events.k8s.io", "events", "delete", "default"},
+	{"events.k8s.io", "events", "update", controllerNamespace},
+	{"events.k8s.io", "events", "delete", controllerNamespace},
 	{"", "secrets", "update", "default"},
 	{"", "configmaps", "update", "default"},
 	{"", "secrets", "*", "default"},

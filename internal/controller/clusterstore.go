@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -37,6 +38,9 @@ type ClusterStoreReconciler struct {
 	direct ctrlclient.Client
 	scheme *runtime.Scheme
 	probe  StoreProbeOptions
+	// recorder emits the Events of the controller; nil emits nothing, so a
+	// reconciler built without a manager never panics.
+	recorder events.EventRecorder
 	// now is the clock of the gate of the probe; a test moves it.
 	now func() time.Time
 	// probed is what the last evaluation of a store with static
@@ -72,6 +76,12 @@ func NewClusterStoreReconciler(client, direct ctrlclient.Client, scheme *runtime
 	return r
 }
 
+// SetRecorder installs the Event recorder of the controller. It is called
+// by RegisterClusterStoreWithConcurrency with the recorder of the manager;
+// a reconciler built directly (tests) keeps the nil recorder, which emits
+// nothing.
+func (r *ClusterStoreReconciler) SetRecorder(recorder events.EventRecorder) { r.recorder = recorder }
+
 // Reconcile reports the conditions and the Workers of a store, and
 // releases a store under deletion when nothing references it any more.
 // A store with static credentials that is not being deleted asks to be
@@ -83,6 +93,7 @@ func (r *ClusterStoreReconciler) Reconcile(ctx context.Context, request reconcil
 			r.probedMu.Lock()
 			delete(r.probed, request.Name)
 			r.probedMu.Unlock()
+			forgetStoreMetrics(request.Name)
 		}
 		return Outcome(ctrlclient.IgnoreNotFound(err))
 	}
@@ -100,6 +111,7 @@ func (r *ClusterStoreReconciler) Reconcile(ctx context.Context, request reconcil
 		r.probedMu.Lock()
 		delete(r.probed, request.Name)
 		r.probedMu.Unlock()
+		forgetStoreMetrics(request.Name)
 		return Outcome(nil)
 	}
 	if err == nil && after > 0 {
@@ -114,7 +126,7 @@ func (r *ClusterStoreReconciler) Reconcile(ctx context.Context, request reconcil
 // fail writes the error of a reconcile as the Ready condition and
 // returns it. A store that went away meanwhile is done.
 func (r *ClusterStoreReconciler) fail(ctx context.Context, store *v1alpha1.ClusterStore, cause error) error {
-	_, err := WriteStatus(ctx, r.client, store, false, func(status StatusNext) {
+	err := r.writeStatusAndEmit(ctx, store, false, func(status StatusNext) {
 		SetCondition(status.Conditions, ErrorCondition(cause), store.GetGeneration(), clock())
 	})
 	if err != nil {
@@ -145,7 +157,7 @@ func (r *ClusterStoreReconciler) report(ctx context.Context, store *v1alpha1.Clu
 		return 0, err
 	}
 	ready := storeReady(reachable, ambiguous)
-	_, err = WriteStatus(ctx, r.client, store, true, func(status StatusNext) {
+	err = r.writeStatusAndEmit(ctx, store, true, func(status StatusNext) {
 		SetCondition(status.Conditions, *reachable, store.GetGeneration(), clock())
 		SetCondition(status.Conditions, ready, store.GetGeneration(), clock())
 		status.Object.(*v1alpha1.ClusterStore).Status.WorkerCount = int32Pointer(count)
@@ -194,7 +206,7 @@ func (r *ClusterStoreReconciler) release(ctx context.Context, store *v1alpha1.Cl
 			return nil
 		}
 	}
-	_, err = WriteStatus(ctx, r.client, store, true, func(status StatusNext) {
+	err = r.writeStatusAndEmit(ctx, store, true, func(status StatusNext) {
 		SetCondition(status.Conditions, NewCondition(CondReady, False, ReasonStoreTerminating, heldMessage(name)), store.GetGeneration(), clock())
 		status.Object.(*v1alpha1.ClusterStore).Status.WorkerCount = int32Pointer(count)
 	})
@@ -202,6 +214,40 @@ func (r *ClusterStoreReconciler) release(ctx context.Context, store *v1alpha1.Cl
 		return fmt.Errorf("ClusterStore %s: %w", name, err)
 	}
 	return nil
+}
+
+// writeStatusAndEmit runs one status write and, when the write succeeded,
+// emits the Events and the metrics of the transition it produced. The diff
+// runs against the status as it was read, so a refused write emits nothing
+// and a steady-state no-op write emits nothing either.
+func (r *ClusterStoreReconciler) writeStatusAndEmit(ctx context.Context, store *v1alpha1.ClusterStore, completed bool, next func(StatusNext)) error {
+	before := store.DeepCopy()
+	if _, err := WriteStatus(ctx, r.client, store, completed, next); err != nil {
+		return err
+	}
+	r.afterStatusWrite(before, store)
+	return nil
+}
+
+// afterStatusWrite emits the Events and refreshes the metrics that follow
+// a succeeded status write of a ClusterStore: a Normal Event when the
+// bucket becomes reachable, a Warning Event on every transition of a
+// condition into False, and the bucket-reachable gauge. A steady-state
+// reconcile emits nothing, and no Event carries a Secret value.
+func (r *ClusterStoreReconciler) afterStatusWrite(before, after *v1alpha1.ClusterStore) {
+	for i := range after.Status.Conditions {
+		condition := &after.Status.Conditions[i]
+		prior := FindCondition(before.Status.Conditions, condition.Type)
+		if condition.Type == CondBucketReachable && condition.Status == True &&
+			(prior == nil || prior.Status != True) {
+			emitEvent(r.recorder, after, EventTypeNormal, EventReasonBucketReachable, condition.Message)
+		}
+		if !transitionedIntoFalse(prior, condition) {
+			continue
+		}
+		emitEvent(r.recorder, after, EventTypeWarning, condition.Reason, condition.Message)
+	}
+	observeStoreMetrics(after)
 }
 
 // cachedReferences counts the Workers the cache shows for a store:

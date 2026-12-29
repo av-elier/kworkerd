@@ -332,8 +332,15 @@ func readCABundle(ctx context.Context, direct ctrlclient.Reader, credentialsName
 // BucketReachable condition: True when every request answered as
 // expected, CredentialsInvalid when the bucket answered that the
 // credentials are refused, and BucketUnreachable otherwise, with a
-// message that names the bucket and the step that failed.
-func (r *ClusterStoreReconciler) probeBucket(ctx context.Context, store *v1alpha1.ClusterStore, credentials Credentials, roots *x509.CertPool) v1alpha1.Condition {
+// message that names the bucket and the step that failed. The duration
+// and the result of the probe are observed in the store_probe_duration_seconds
+// histogram.
+func (r *ClusterStoreReconciler) probeBucket(ctx context.Context, store *v1alpha1.ClusterStore, credentials Credentials, roots *x509.CertPool) (condition v1alpha1.Condition) {
+	started := time.Now()
+	outcome := "error"
+	defer func() {
+		observeStoreProbe(store, outcome, time.Since(started).Seconds())
+	}()
 	bucket := "the bucket " + store.Spec.Bucket
 	target, gcs, err := r.targets(store, roots)
 	if err != nil {
@@ -363,8 +370,10 @@ func (r *ClusterStoreReconciler) probeBucket(ctx context.Context, store *v1alpha
 	}
 	switch {
 	case result.OK:
+		outcome = "ok"
 		return NewCondition(CondBucketReachable, True, "", bucket+" honours the conditional writes the probe made")
 	case result.CredentialsRefused:
+		outcome = "credentials_refused"
 		return NewCondition(CondBucketReachable, Unknown, ReasonCredentialsInvalid, bucket+" refused the credentials: "+result.Message)
 	default:
 		return NewCondition(CondBucketReachable, False, ReasonBucketUnreachable, bucket+" cannot be used: "+result.Message)

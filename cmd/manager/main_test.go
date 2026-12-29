@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -19,8 +20,9 @@ import (
 )
 
 var (
-	workerdRef = "example.com/ns/workerd@sha256:" + strings.Repeat("a", 64)
-	stagerRef  = "example.com/ns/stager@sha256:" + strings.Repeat("b", 64)
+	workerdRef       = "example.com/ns/workerd@sha256:" + strings.Repeat("a", 64)
+	workerdCanaryRef = "example.com/ns/workerd-canary@sha256:" + strings.Repeat("c", 64)
+	stagerRef        = "example.com/ns/stager@sha256:" + strings.Repeat("b", 64)
 )
 
 // minimalValidArgs returns the flags that pass options validation.
@@ -189,13 +191,14 @@ func TestRunInvalidOptions(t *testing.T) {
 	}
 }
 
-// TestRunAllFlags passes all 22 flags and checks every one of them lands in
+// TestRunAllFlags passes all 23 flags and checks every one of them lands in
 // the options the build receives and in the controller settings derived from
 // them.
 func TestRunAllFlags(t *testing.T) {
 	args := []string{
 		"--credentials-secret-namespace=tenants",
 		"--workerd-image=" + workerdRef,
+		"--workerd-image-channels=canary=" + workerdCanaryRef,
 		"--stager-image=" + stagerRef,
 		"--system-namespace=kworkerd-system",
 		"--disable-managed-network-policy=true",
@@ -217,8 +220,8 @@ func TestRunAllFlags(t *testing.T) {
 		"--pprof-bind-address=127.0.0.1:6060",
 		"--log-level=debug",
 	}
-	if len(args) != 22 {
-		t.Fatalf("the test must pass all 22 flags, passes %d", len(args))
+	if len(args) != 23 {
+		t.Fatalf("the test must pass all 23 flags, passes %d", len(args))
 	}
 	var captured manager.Options
 	var capturedOut io.Writer
@@ -240,6 +243,7 @@ func TestRunAllFlags(t *testing.T) {
 	want := manager.Options{
 		CredentialsSecretNamespace:  "tenants",
 		WorkerdImage:                workerdRef,
+		WorkerdImageChannels:        "canary=" + workerdCanaryRef,
 		StagerImage:                 stagerRef,
 		SystemNamespace:             "kworkerd-system",
 		DisableManagedNetworkPolicy: true,
@@ -275,6 +279,7 @@ func TestRunAllFlags(t *testing.T) {
 	// #nosec G101 -- test fixture struct literal with non-secret flag strings.
 	wantRuntime := controller.RuntimeOptions{
 		WorkerdImage:                workerdRef,
+		WorkerdImageChannels:        map[string]string{"canary": workerdCanaryRef, "stable": workerdRef},
 		StagerImage:                 stagerRef,
 		SystemNamespace:             "kworkerd-system",
 		DisableManagedNetworkPolicy: true,
@@ -287,7 +292,7 @@ func TestRunAllFlags(t *testing.T) {
 		WorkerConcurrency:           8,
 		StoreConcurrency:            6,
 	}
-	if got := runtimeOptions(captured); got != wantRuntime {
+	if got := runtimeOptions(captured); !reflect.DeepEqual(got, wantRuntime) {
 		t.Errorf("runtimeOptions = %+v, want %+v", got, wantRuntime)
 	}
 	if registered, ran := runner.calls(); !registered || !ran {

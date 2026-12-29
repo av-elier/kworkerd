@@ -5,14 +5,14 @@
 #
 # Prerequisites:
 # 1. Manager metrics bind to 127.0.0.1:8080 behind NetworkPolicy ingress: []
-#    by default; apply an opt-in metrics-exposure overlay (see docs/install.md)
+#    by default; apply config/monitoring/metrics-overlay.yaml together with
+#    config/monitoring/service.yaml and config/monitoring/servicemonitor.yaml
 #    so Prometheus can scrape the manager Deployment.
-# 2. KworkerdManagerDown and KworkerdPurgeFailed require kube-state-metrics;
-#    KworkerdPurgeFailed additionally requires KSM flag:
-#      --metric-labels-allowlist=jobs=[app.kubernetes.io/managed-by,app.kubernetes.io/component]
-# 3. Custom kworkerd_* CRD-condition metrics (Worker Degraded, Store unreachable)
-#    are deferred post-v0.1.0; docs/operations.md documents an opt-in
-#    kube-state-metrics customResourceState snippet.
+# 2. KworkerdManagerDown requires kube-state-metrics. The custom kworkerd_*
+#    metrics (emitted by the controllers since Block 12.1) need nothing but
+#    the scrape itself: KworkerdPurgeFailed reads kworkerd_purge_total,
+#    KworkerdWorkerDegraded reads kworkerd_worker_phase, and
+#    KworkerdStoreUnreachable reads kworkerd_clusterstore_bucket_reachable.
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -62,14 +62,29 @@ spec:
             description: "Deployment kworkerd-controller/kworkerd-controller has zero available replicas (requires kube-state-metrics)."
             runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-manager-down"
         - alert: KworkerdPurgeFailed
-          expr: |
-            (kube_job_status_failed > 0)
-            * on (namespace, job_name) group_left ()
-            kube_job_labels{label_app_kubernetes_io_managed_by="kworkerd",label_app_kubernetes_io_component="purge"}
+          expr: increase(kworkerd_purge_total{result="failed"}[15m]) > 0
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "kworkerd Purge Job {{ $labels.namespace }}/{{ $labels.job_name }} failed"
-            description: "A kworkerd Purge Job reported failed attempts for 5m (matches activeDeadlineSeconds=300; inspect pod logs to distinguish retrying backoffLimit attempts from terminal Failed; requires kube-state-metrics with --metric-labels-allowlist=jobs=[app.kubernetes.io/managed-by,app.kubernetes.io/component])."
+            summary: "kworkerd bucket purge failed"
+            description: "The kworkerd controller recorded a failed bucket purge in the last 15 minutes (kworkerd_purge_total{result=\"failed\"}; emitted by the manager itself, no kube-state-metrics needed). Inspect the Worker conditions and the purge Job logs, fix the cause, and delete the failed Job to retry."
             runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-purge-failed"
+        - alert: KworkerdWorkerDegraded
+          expr: kworkerd_worker_phase{phase="Degraded"} == 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "kworkerd Worker {{ $labels.namespace }}/{{ $labels.worker }} is Degraded"
+            description: "A Worker has been in the Degraded phase for 5 minutes (kworkerd_worker_phase{phase=\"Degraded\"} == 1). Read its Ready condition reason for the cause."
+            runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-worker-degraded"
+        - alert: KworkerdStoreUnreachable
+          expr: kworkerd_clusterstore_bucket_reachable == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "kworkerd ClusterStore {{ $labels.store }} bucket is unreachable"
+            description: "The bucket probe of a ClusterStore with static credentials has failed for 5 minutes (kworkerd_clusterstore_bucket_reachable == 0). Check the bucket, the endpoint, and the credentials of the store."
+            runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-store-unreachable"

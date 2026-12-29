@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/av-elier/kworkerd/internal/controller"
 	"github.com/av-elier/kworkerd/internal/stagercontract"
@@ -24,6 +25,10 @@ type Options struct {
 	// WorkerdImage and StagerImage are pinned by digest (roadmap D8).
 	WorkerdImage string
 	StagerImage  string
+	// WorkerdImageChannels is the raw value of --workerd-image-channels:
+	// comma-separated <channel>=<digest-ref> pairs mapping a
+	// spec.runtime.channel to the workerd image its fleet tracks.
+	WorkerdImageChannels string
 	// SystemNamespace holds the HMAC key and the leader-election Lease. A
 	// cluster sets it from the downward API; an empty value is invalid.
 	SystemNamespace string
@@ -108,6 +113,68 @@ func ValidateImageReference(ref string) error {
 // imageReferencePattern is the name and the optional tag before a digest.
 var imageReferencePattern = regexp.MustCompile(`^(?:[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[a-zA-Z0-9_][a-zA-Z0-9._-]*)?$`)
 
+// maxWorkerdImageChannels bounds the entries of --workerd-image-channels.
+const maxWorkerdImageChannels = 16
+
+// workerdChannelNamePattern matches a runtime channel name, the same rule
+// the CRD schema of spec.runtime.channel enforces.
+var workerdChannelNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
+
+// ParseWorkerdImageChannels parses the raw value of --workerd-image-channels
+// into the channel-to-image map the Worker controller resolves
+// spec.runtime.channel through: comma-separated <channel>=<digest-ref>
+// entries, at most 16, each name matching the CRD pattern and each reference
+// pinned by digest like --workerd-image. An empty raw returns the single
+// "stable" channel when defaultStable (the --workerd-image value) is set.
+// A raw that names no "stable" entry gains one from defaultStable; a "stable"
+// entry that disagrees with defaultStable is refused, so the two flags can
+// never pin two different stable images.
+func ParseWorkerdImageChannels(raw, defaultStable string) (map[string]string, error) {
+	channels := map[string]string{}
+	if raw == "" {
+		if defaultStable != "" {
+			channels["stable"] = defaultStable
+		}
+		return channels, nil
+	}
+	entries := strings.Split(raw, ",")
+	if len(entries) > maxWorkerdImageChannels {
+		return nil, fmt.Errorf("at most %d channels are accepted, got %d", maxWorkerdImageChannels, len(entries))
+	}
+	for _, entry := range entries {
+		if entry == "" {
+			return nil, fmt.Errorf("empty entry in %q", raw)
+		}
+		for _, c := range entry {
+			if unicode.IsSpace(c) || unicode.IsControl(c) {
+				return nil, fmt.Errorf("entry %q contains whitespace or control characters", entry)
+			}
+		}
+		name, ref, found := strings.Cut(entry, "=")
+		if !found {
+			return nil, fmt.Errorf("entry %q must be <channel>=<digest-ref>", entry)
+		}
+		if !workerdChannelNamePattern.MatchString(name) {
+			return nil, fmt.Errorf("channel name %q must match ^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$", name)
+		}
+		if _, duplicate := channels[name]; duplicate {
+			return nil, fmt.Errorf("duplicate channel %q", name)
+		}
+		if err := ValidateImageReference(ref); err != nil {
+			return nil, fmt.Errorf("channel %q: %w", name, err)
+		}
+		channels[name] = ref
+	}
+	if stable, ok := channels["stable"]; !ok {
+		if defaultStable != "" {
+			channels["stable"] = defaultStable
+		}
+	} else if defaultStable != "" && stable != defaultStable {
+		return nil, fmt.Errorf("channel \"stable\" is %q, which conflicts with --workerd-image %q", stable, defaultStable)
+	}
+	return channels, nil
+}
+
 // Validate checks the options before anything touches the cluster. It
 // returns one error that names the flag that is wrong.
 func (o Options) Validate() error {
@@ -116,6 +183,11 @@ func (o Options) Validate() error {
 	}
 	if err := ValidateImageReference(o.StagerImage); err != nil {
 		return fmt.Errorf("--stager-image %q: %w", o.StagerImage, err)
+	}
+	// The channels are parsed against the already validated --workerd-image,
+	// so an invalid WorkerdImage keeps its own error above, clean.
+	if _, err := ParseWorkerdImageChannels(o.WorkerdImageChannels, o.WorkerdImage); err != nil {
+		return fmt.Errorf("--workerd-image-channels %q: %w", o.WorkerdImageChannels, err)
 	}
 	if o.CredentialsSecretNamespace == "" {
 		return fmt.Errorf("--credentials-secret-namespace must name a namespace")

@@ -64,6 +64,13 @@ package controller
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=create,namespace=kworkerd-controller
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch,namespace=kworkerd-controller
 
+// Block 12.1 emits events.k8s.io/v1 Events about Workers and ClusterStores
+// in their own namespaces through the recorder of the manager, so create
+// and patch on events.k8s.io/events are granted cluster-wide. The core
+// ""/events rule above stays confined to the namespace of the controller
+// for leader-election compatibility.
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
+
 // Block 3.2 probes the bucket of a store with static credentials, reading
 // through the direct client in --credentials-secret-namespace only. Block
 // 3.3 added cluster-wide create, patch, and delete on Secrets and

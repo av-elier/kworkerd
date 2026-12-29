@@ -1,0 +1,131 @@
+package controller
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+
+	"github.com/av-elier/kworkerd/api/v1alpha1"
+)
+
+// Event types of the Events the controllers emit.
+const (
+	EventTypeNormal  = "Normal"
+	EventTypeWarning = "Warning"
+)
+
+// Reasons of the Events the controllers emit on discrete actions and on
+// condition transitions. A Warning Event carries the reason of the
+// condition that transitioned into False, so those reasons are not
+// repeated here.
+const (
+	EventReasonBound                     = "Bound"
+	EventReasonRolloutStarted            = "RolloutStarted"
+	EventReasonCredentialsRotated        = "CredentialsRotated"
+	EventReasonPurgeStarted              = "PurgeStarted"
+	EventReasonPurgeSucceeded            = "PurgeSucceeded"
+	EventReasonPurgeSkipped              = "PurgeSkipped"
+	EventReasonReservedAnnotationIgnored = "ReservedAnnotationIgnored"
+	EventReasonBucketReachable           = "BucketReachable"
+)
+
+// maxEventNoteBytes bounds the note of an Event; the events.k8s.io API
+// refuses a longer one.
+const maxEventNoteBytes = 1024
+
+// emitEvent sends one Event about object through recorder. A nil recorder
+// (unit tests that build a reconciler without a manager) emits nothing, so
+// no test ever panics on a missing recorder, and an empty reason emits
+// nothing either: the events.k8s.io API refuses an Event without a reason
+// and an action. The action is the reason, and the note comes from a fixed
+// template that never holds a Secret value.
+func emitEvent(recorder events.EventRecorder, object runtime.Object, eventtype, reason, note string) {
+	if recorder == nil || reason == "" {
+		return
+	}
+	recorder.Eventf(object, nil, eventtype, reason, reason, "%s", truncateNote(note))
+}
+
+// truncateNote cuts a note to the byte bound of the events.k8s.io API
+// without splitting a UTF-8 encoding.
+func truncateNote(note string) string {
+	if len(note) <= maxEventNoteBytes {
+		return note
+	}
+	cut := note[:maxEventNoteBytes]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut
+}
+
+// transitionedIntoFalse reports whether condition newly holds False: the
+// prior condition of the same type is absent, or held another status or
+// reason. A steady-state False (same status and reason) is not a
+// transition and must not re-emit.
+func transitionedIntoFalse(prior, condition *v1alpha1.Condition) bool {
+	if condition == nil || condition.Status != False {
+		return false
+	}
+	return prior == nil || prior.Status != condition.Status || prior.Reason != condition.Reason
+}
+
+// hasReservedPodAnnotations reports whether the stored Worker carries any
+// kworkerd.io/* key in spec.runtime.podAnnotations. The CRD schema rejects
+// such keys at admission, so only an object that predates the rule (or was
+// written around it) carries them; the controller strips them from the pod
+// template and reports them once per generation.
+func hasReservedPodAnnotations(worker *v1alpha1.Worker) bool {
+	if worker.Spec.Runtime == nil {
+		return false
+	}
+	for key := range worker.Spec.Runtime.PodAnnotations {
+		if strings.HasPrefix(key, ReservedAnnotationPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// reservedAnnotations remembers, per Worker, the generation for which a
+// ReservedAnnotationIgnored Event was last emitted, so a stored Worker
+// that keeps the reserved keys emits once per generation and never on
+// every reconcile.
+var reservedAnnotations = struct {
+	mu   sync.Mutex
+	last map[types.NamespacedName]int64
+}{last: map[types.NamespacedName]int64{}}
+
+// noteReservedAnnotations emits the ReservedAnnotationIgnored Event at most
+// once per generation of worker and reports whether it emitted.
+func noteReservedAnnotations(recorder events.EventRecorder, worker *v1alpha1.Worker) bool {
+	if !hasReservedPodAnnotations(worker) {
+		return false
+	}
+	key := types.NamespacedName{Namespace: worker.GetNamespace(), Name: worker.GetName()}
+	generation := worker.GetGeneration()
+	reservedAnnotations.mu.Lock()
+	last, seen := reservedAnnotations.last[key]
+	if seen && last == generation {
+		reservedAnnotations.mu.Unlock()
+		return false
+	}
+	reservedAnnotations.last[key] = generation
+	reservedAnnotations.mu.Unlock()
+	emitEvent(recorder, worker, EventTypeWarning, EventReasonReservedAnnotationIgnored,
+		fmt.Sprintf("spec.runtime.podAnnotations of Worker %s/%s holds reserved %s keys, which are ignored", worker.GetNamespace(), worker.GetName(), ReservedAnnotationPrefix))
+	return true
+}
+
+// forgetReservedAnnotations drops the emission memory of a Worker that is
+// gone, so a Worker created again under the same name emits again.
+func forgetReservedAnnotations(namespace, name string) {
+	reservedAnnotations.mu.Lock()
+	delete(reservedAnnotations.last, types.NamespacedName{Namespace: namespace, Name: name})
+	reservedAnnotations.mu.Unlock()
+}

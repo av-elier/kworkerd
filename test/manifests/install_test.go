@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	testMgrImg = "ghcr.io/av-elier/kworkerd-manager@sha256:1111111111111111111111111111111111111111111111111111111111111111"
-	testStgImg = "ghcr.io/av-elier/kworkerd-stager@sha256:2222222222222222222222222222222222222222222222222222222222222222"
-	testWkdImg = "docker.io/cloudflare/workerd@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	testMgrImg       = "ghcr.io/av-elier/kworkerd-manager@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	testStgImg       = "ghcr.io/av-elier/kworkerd-stager@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	testWkdImg       = "docker.io/cloudflare/workerd@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	testWkdCanaryImg = "docker.io/cloudflare/workerd@sha256:4444444444444444444444444444444444444444444444444444444444444444"
 )
 
 func repoRoot() string {
@@ -365,6 +366,38 @@ func TestRenderInstallOptionalFlags(t *testing.T) {
 	}
 }
 
+// TestRenderInstallWorkerdImageChannels checks the happy path of
+// --workerd-image-channels: the validated CSV lands as one manager arg.
+func TestRenderInstallWorkerdImageChannels(t *testing.T) {
+	outDir := t.TempDir()
+	channels := "canary=" + testWkdCanaryImg + ",stable=" + testWkdImg
+	out, err := runRenderInstall(
+		t,
+		[]string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+		"--manager-image", testMgrImg,
+		"--stager-image", testStgImg,
+		"--workerd-image", testWkdImg,
+		"--workerd-image-channels", channels,
+		"--output-dir", outDir,
+	)
+	docs := renderInstall(t, outDir, out, err)
+	var sawDep bool
+	for _, doc := range docs {
+		if doc.GetKind() != "Deployment" {
+			continue
+		}
+		sawDep = true
+		c, _ := container(t, doc)
+		args, _, _ := unstructured.NestedStringSlice(c, "args")
+		if !slicesContains(args, "--workerd-image-channels="+channels) {
+			t.Errorf("Deployment args missing --workerd-image-channels=%s: %v", channels, args)
+		}
+	}
+	if !sawDep {
+		t.Fatal("install.yaml holds no Deployment")
+	}
+}
+
 func TestRenderInstallValidationFailures(t *testing.T) {
 	cases := []struct {
 		name string
@@ -460,6 +493,56 @@ func TestRenderInstallValidationFailures(t *testing.T) {
 			name: "allowed bearer realm http query fragment",
 			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
 			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--allowed-bearer-realms", "http://evil.example/tok?q=1#f"},
+		},
+		{
+			name: "allowed bearer realm percent-encoded path",
+			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--allowed-bearer-realms", "https://evil.example/a%2Fb"},
+		},
+		{
+			name: "ipv6 unspecified api cidr",
+			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--api-cidr", "::/128"},
+		},
+		{
+			name: "purge deadline many-digit rounding below 15s",
+			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--purge-deadline", "14.999999999999999999999999999999s"},
+		},
+		{
+			name: "workerd image channels duplicate channel",
+			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--workerd-image-channels", "canary=" + testWkdCanaryImg + ",canary=" + testWkdImg},
+		},
+		{
+			name: "workerd image channels invalid name",
+			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--workerd-image-channels", "Canary=" + testWkdCanaryImg},
+		},
+		{
+			name: "workerd image channels missing equals",
+			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--workerd-image-channels", "canary"},
+		},
+		{
+			name: "workerd image channels empty entry",
+			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--workerd-image-channels", "canary=" + testWkdCanaryImg + ","},
+		},
+		{
+			name: "workerd image channels empty ref",
+			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--workerd-image-channels", "canary="},
+		},
+		{
+			name: "workerd image channels mutable ref",
+			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--workerd-image-channels", "canary=docker.io/cloudflare/workerd:latest"},
+		},
+		{
+			name: "workerd image channels too many",
+			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--workerd-image-channels", "c0=" + testWkdImg + ",c1=" + testWkdImg + ",c2=" + testWkdImg + ",c3=" + testWkdImg + ",c4=" + testWkdImg + ",c5=" + testWkdImg + ",c6=" + testWkdImg + ",c7=" + testWkdImg + ",c8=" + testWkdImg + ",c9=" + testWkdImg + ",c10=" + testWkdImg + ",c11=" + testWkdImg + ",c12=" + testWkdImg + ",c13=" + testWkdImg + ",c14=" + testWkdImg + ",c15=" + testWkdImg + ",c16=" + testWkdImg},
 		},
 		{
 			name: "placeholder api cidr rejected",

@@ -105,7 +105,7 @@ func isTerminatingNamespaceErr(err error) bool {
 
 func (r *WorkerReconciler) purgeFailed(ctx context.Context, worker *v1alpha1.Worker, msg string, requeue time.Duration) (reconcile.Result, error) {
 	cond := NewCondition(CondReady, False, ReasonPurgeFailed, msg)
-	_, err := WriteStatus(ctx, r.client, worker, true, func(status StatusNext) {
+	err := r.writeStatusAndEmit(ctx, worker, true, func(status StatusNext) {
 		SetCondition(status.Conditions, cond, worker.GetGeneration(), r.currentTime())
 		*status.Phase = PhasePurging
 	})
@@ -117,7 +117,7 @@ func (r *WorkerReconciler) purgeFailed(ctx context.Context, worker *v1alpha1.Wor
 
 func (r *WorkerReconciler) purgeWait(ctx context.Context, worker *v1alpha1.Worker, msg string, requeue time.Duration) (reconcile.Result, error) {
 	cond := NewCondition(CondReady, Unknown, ReasonReconciling, msg)
-	_, err := WriteStatus(ctx, r.client, worker, true, func(status StatusNext) {
+	err := r.writeStatusAndEmit(ctx, worker, true, func(status StatusNext) {
 		SetCondition(status.Conditions, cond, worker.GetGeneration(), r.currentTime())
 		*status.Phase = PhasePurging
 	})
@@ -141,6 +141,9 @@ func (r *WorkerReconciler) reconcileDeletion(ctx context.Context, worker *v1alph
 		if _, err := PatchFinalizers(ctx, r.direct, scheme, worker, nil, []string{PurgeFinalizer}); err != nil {
 			return reconcile.Result{}, err
 		}
+		emitEvent(r.recorder, worker, EventTypeNormal, EventReasonPurgeSkipped,
+			fmt.Sprintf("Worker %s/%s is deleted without a bucket purge (deletionPolicy %s)", worker.GetNamespace(), worker.GetName(), policy))
+		recordPurgeResult("skipped")
 		return Outcome(nil)
 	}
 
@@ -160,6 +163,9 @@ func (r *WorkerReconciler) reconcileDeletion(ctx context.Context, worker *v1alph
 		if _, err := PatchFinalizers(ctx, r.direct, scheme, worker, nil, []string{PurgeFinalizer}); err != nil {
 			return reconcile.Result{}, err
 		}
+		emitEvent(r.recorder, worker, EventTypeNormal, EventReasonPurgeSkipped,
+			fmt.Sprintf("Worker %s/%s is deleted without a bucket purge: it never bound to a store", worker.GetNamespace(), worker.GetName()))
+		recordPurgeResult("skipped")
 		return Outcome(nil)
 	}
 	if storeName == "" {
@@ -376,6 +382,8 @@ func (r *WorkerReconciler) reconcileDeletion(ctx context.Context, worker *v1alph
 		}
 		return reconcile.Result{}, fmt.Errorf("creating purge Job %s/%s: %w", job.GetNamespace(), job.GetName(), err)
 	}
+	emitEvent(r.recorder, worker, EventTypeNormal, EventReasonPurgeStarted,
+		fmt.Sprintf("purge Job %s/%s started to delete the bucket prefix of Worker %s/%s", job.GetNamespace(), job.GetName(), worker.GetNamespace(), worker.GetName()))
 	return r.purgeWait(ctx, worker, msgPurgeJobRunning, 0)
 }
 
@@ -439,6 +447,9 @@ func (r *WorkerReconciler) evaluatePurgeJobs(ctx context.Context, worker *v1alph
 		if _, err := PatchFinalizers(ctx, r.direct, scheme, worker, nil, []string{PurgeFinalizer}); err != nil {
 			return true, reconcile.Result{}, err
 		}
+		emitEvent(r.recorder, worker, EventTypeNormal, EventReasonPurgeSucceeded,
+			fmt.Sprintf("purge of Worker %s/%s succeeded; the bucket prefix is deleted", worker.GetNamespace(), worker.GetName()))
+		recordPurgeResult("succeeded")
 		return true, reconcile.Result{}, nil
 	}
 	return false, reconcile.Result{}, nil

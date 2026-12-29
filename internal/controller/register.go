@@ -77,6 +77,9 @@ func Register(ctx context.Context, mgr ctrl.Manager, direct ctrlclient.Client, h
 // Worker with projection.
 func RegisterWorker(mgr ctrl.Manager, client, direct ctrlclient.Client, holder *hmackey.Holder, projection ProjectionOptions, runtimeOpts RuntimeOptions, sources SourceCache) error {
 	reconciler := NewWorkerReconciler(client, direct, holder, projection, runtimeOpts)
+	// The recorder emits events.k8s.io/v1 Events (never the deprecated core
+	// events API) about the Workers this controller reconciles.
+	reconciler.SetRecorder(mgr.GetEventRecorder("kworkerd-controller"))
 	blder := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Worker{}).
 		Named("worker").
@@ -135,7 +138,9 @@ func RegisterClusterStoreWithConcurrency(mgr ctrl.Manager, client, direct ctrlcl
 	if sources != nil {
 		blder = watchSources(blder, sources, sourceToStores(client), refChangedPredicate())
 	}
-	return blder.Complete(NewClusterStoreReconciler(client, direct, mgr.GetScheme(), probe))
+	reconciler := NewClusterStoreReconciler(client, direct, mgr.GetScheme(), probe)
+	reconciler.SetRecorder(mgr.GetEventRecorder("kworkerd-controller"))
+	return blder.Complete(reconciler)
 }
 
 // storeChanged keeps the events of a ClusterStore that can change what
