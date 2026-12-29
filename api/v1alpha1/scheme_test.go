@@ -260,6 +260,12 @@ func fullBases(t *testing.T) map[string]map[string]any {
 	source := inline["spec"].(map[string]any)["source"].(map[string]any)["inline"].(map[string]any)
 	source["code"] = "export default { fetch() { return new Response(\"ok\"); } };"
 	source["wranglerJson"] = `{"name":"base","main":"index.js","no_bundle":true}`
+	// The mutually exclusive pdb fields split across the bases like
+	// source.oci and source.inline do: the full base sets minAvailable,
+	// this variant sets maxUnavailable.
+	inline["spec"].(map[string]any)["runtime"] = map[string]any{
+		"pdb": map[string]any{"maxUnavailable": "1"},
+	}
 	bases["worker-inline"] = inline
 	delete(bases, "worker-minimal")
 	return bases

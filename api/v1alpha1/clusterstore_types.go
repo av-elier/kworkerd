@@ -29,6 +29,7 @@ type ClusterStore struct {
 	// +kubebuilder:validation:XValidation:rule=`!has(self.endpoint) || self.bucket.startsWith("s3://")`,message=`endpoint (AWS_ENDPOINT_URL) is only supported for s3:// buckets`
 	// +kubebuilder:validation:XValidation:rule=`!has(self.region) || self.bucket.startsWith("s3://")`,message=`region (AWS_REGION) is only applicable to s3:// buckets`
 	// +kubebuilder:validation:XValidation:rule=`!has(self.caBundleConfigMapRef) || self.bucket.startsWith("s3://")`,message=`caBundleConfigMapRef is only applicable to custom s3:// endpoints`
+	// +kubebuilder:validation:XValidation:rule=`!has(self.s3) || self.bucket.startsWith("s3://")`,message=`s3 is only applicable to s3:// buckets`
 	Spec ClusterStoreSpec `json:"spec"`
 
 	// +kubebuilder:validation:Optional
@@ -77,6 +78,9 @@ type ClusterStoreSpec struct {
 
 	CredentialsSecretRef *CredentialsSecretRef `json:"credentialsSecretRef,omitempty"`
 
+	// Optional S3-specific settings, only applicable to s3:// buckets.
+	S3 *ClusterStoreS3Config `json:"s3,omitempty"`
+
 	// Marks this ClusterStore as the cluster default for newly created Workers
 	// that omit spec.storage.storeRef. Existing Workers stay pinned to
 	// status.storeName and are never silently rebound if the default changes.
@@ -107,10 +111,9 @@ type ClusterStoreStatus struct {
 	// +kubebuilder:validation:Format=int32
 	WorkerCount *int32 `json:"workerCount,omitempty"`
 
-	// Timestamp of the most recent bucket connectivity/CAS probe (populated only
-	// when credentialsSecretRef is set; omitted in Workload Identity mode where
-	// each workerd pod runs its built-in conditional-write storage test on
-	// startup).
+	// Timestamp of the most recent bucket connectivity/CAS probe. Reserved and
+	// never written in v1alpha1: probe recency is tracked in memory by the
+	// controller to avoid periodic status-write churn.
 	// +kubebuilder:validation:Format=date-time
 	LastProbedAt *string `json:"lastProbedAt,omitempty"`
 
@@ -155,6 +158,20 @@ type CredentialsSecretRef struct {
 
 	// +kubebuilder:validation:MinLength=1
 	Namespace string `json:"namespace"`
+}
+
+// ClusterStoreS3Config is a type of the ClusterStore API.
+
+// Optional S3-specific settings for s3:// buckets.
+type ClusterStoreS3Config struct {
+	// AddressingStyle overrides how the operator, the stager purge, and the
+	// workerd bucket client address the bucket: Auto keeps the historical
+	// behavior (path-style when a custom endpoint is set, virtual-hosted
+	// otherwise), Path forces path-style requests, and VirtualHosted forces
+	// virtual-hosted-style requests.
+	// +kubebuilder:validation:Enum=Auto;Path;VirtualHosted
+	// +kubebuilder:default=Auto
+	AddressingStyle *string `json:"addressingStyle,omitempty"`
 }
 
 // AllowedNamespaces is a type of the ClusterStore API.

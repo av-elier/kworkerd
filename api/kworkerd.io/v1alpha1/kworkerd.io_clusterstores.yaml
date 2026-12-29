@@ -217,6 +217,24 @@ spec:
                   s3:// buckets.
                 minLength: 1
                 type: string
+              s3:
+                description: Optional S3-specific settings, only applicable to s3://
+                  buckets.
+                properties:
+                  addressingStyle:
+                    default: Auto
+                    description: |-
+                      AddressingStyle overrides how the operator, the stager purge, and the
+                      workerd bucket client address the bucket: Auto keeps the historical
+                      behavior (path-style when a custom endpoint is set, virtual-hosted
+                      otherwise), Path forces path-style requests, and VirtualHosted forces
+                      virtual-hosted-style requests.
+                    enum:
+                    - Auto
+                    - Path
+                    - VirtualHosted
+                    type: string
+                type: object
             required:
             - bucket
             type: object
@@ -227,6 +245,8 @@ spec:
               rule: '!has(self.region) || self.bucket.startsWith("s3://")'
             - message: caBundleConfigMapRef is only applicable to custom s3:// endpoints
               rule: '!has(self.caBundleConfigMapRef) || self.bucket.startsWith("s3://")'
+            - message: s3 is only applicable to s3:// buckets
+              rule: '!has(self.s3) || self.bucket.startsWith("s3://")'
           status:
             properties:
               conditions:
@@ -263,10 +283,9 @@ spec:
                 x-kubernetes-list-type: map
               lastProbedAt:
                 description: |-
-                  Timestamp of the most recent bucket connectivity/CAS probe (populated only
-                  when credentialsSecretRef is set; omitted in Workload Identity mode where
-                  each workerd pod runs its built-in conditional-write storage test on
-                  startup).
+                  Timestamp of the most recent bucket connectivity/CAS probe. Reserved and
+                  never written in v1alpha1: probe recency is tracked in memory by the
+                  controller to avoid periodic status-write churn.
                 format: date-time
                 type: string
               observedGeneration:

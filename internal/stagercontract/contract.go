@@ -18,13 +18,14 @@ import (
 // and cmd/stager. ContractVersion covers both stage and purge (D6).
 // Bumped to 2 in Step 5.4 for OCI flags, to 3 in Step 6.1 for env overlay
 // flags, and to 4 in Step 7.1 when the purge subcommand was added (detecting
-// stage-path skew in both directions with pre-Block-7 stager images), and to
+// stage-path skew in both directions with pre-Block-7 stager images), to
 // 5 in Block 11.4/11.5 for purge-deadline, registry-ca-file, and
-// allowed-bearer-realms flags.
+// allowed-bearer-realms flags, and to 6 in Block 12.6 for the
+// s3-addressing-style purge flag.
 const (
 	StageSubcommand         = "stage"
 	PurgeSubcommand         = "purge"
-	ContractVersion         = 5
+	ContractVersion         = 6
 	FlagContract            = "contract"
 	FlagWorkerName          = "worker-name"
 	FlagAppDir              = "app-dir"
@@ -48,6 +49,13 @@ const (
 	FlagAllowHTTPBucket     = "allow-http-bucket-endpoints"
 	FlagPageSize            = "page-size"
 	FlagPurgeDeadline       = "purge-deadline"
+	FlagS3AddressingStyle   = "s3-addressing-style"
+)
+
+// S3 addressing style values accepted by --s3-addressing-style (Block 12.6).
+const (
+	S3AddressingPath          = "path"
+	S3AddressingVirtualHosted = "virtual-hosted"
 )
 
 // Shared limits enforced by both controller resolveResources (Immediate

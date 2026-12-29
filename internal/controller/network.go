@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	netv1 "k8s.io/api/networking/v1"
@@ -41,6 +42,29 @@ func BuildService(worker *v1alpha1.Worker, scheme *runtime.Scheme) (*corev1.Serv
 				Protocol:   corev1.ProtocolTCP,
 			}},
 		},
+	}
+	if rt := worker.Spec.Runtime; rt != nil && rt.Service != nil {
+		if len(rt.Service.Annotations) > 0 {
+			// Reserved prefixes are stripped defensively on top of the CEL
+			// rule and the resolveResources validation.
+			anns := make(map[string]string, len(rt.Service.Annotations))
+			for k, v := range rt.Service.Annotations {
+				if strings.HasPrefix(k, ReservedAnnotationPrefix) {
+					continue
+				}
+				anns[k] = v
+			}
+			if len(anns) > 0 {
+				svc.Annotations = anns
+			}
+		}
+		if rt.Service.TrafficDistribution != nil {
+			// Kubernetes 1.33+; older API servers prune the field.
+			svc.Spec.TrafficDistribution = ptr.To(*rt.Service.TrafficDistribution)
+		}
+		if rt.Service.SessionAffinity != nil {
+			svc.Spec.SessionAffinity = corev1.ServiceAffinity(*rt.Service.SessionAffinity)
+		}
 	}
 	if err := own(svc, worker, ComponentService, scheme); err != nil {
 		return nil, err
@@ -157,19 +181,32 @@ func BuildNetworkPolicy(worker *v1alpha1.Worker, scheme *runtime.Scheme) (*netv1
 	return np, nil
 }
 
-// BuildPodDisruptionBudget constructs the PDB (maxUnavailable: 1) created
-// whenever desired replicas >= 2.
+// BuildPodDisruptionBudget constructs the PDB created whenever desired
+// replicas >= 2. The default is maxUnavailable: 1; spec.runtime.pdb overrides
+// it with exactly one of minAvailable or maxUnavailable.
 func BuildPodDisruptionBudget(worker *v1alpha1.Worker, scheme *runtime.Scheme) (*policyv1.PodDisruptionBudget, error) {
+	spec := policyv1.PodDisruptionBudgetSpec{
+		MaxUnavailable: ptr.To(intstr.FromInt32(1)),
+		Selector:       &metav1.LabelSelector{MatchLabels: podLabels(worker)},
+	}
+	if rt := worker.Spec.Runtime; rt != nil && rt.PDB != nil {
+		switch {
+		case rt.PDB.MinAvailable != nil:
+			minAvailable := *rt.PDB.MinAvailable
+			spec.MinAvailable = &minAvailable
+			spec.MaxUnavailable = nil
+		case rt.PDB.MaxUnavailable != nil:
+			maxUnavailable := *rt.PDB.MaxUnavailable
+			spec.MaxUnavailable = &maxUnavailable
+		}
+	}
 	pdb := &policyv1.PodDisruptionBudget{
 		TypeMeta: metav1.TypeMeta{APIVersion: "policy/v1", Kind: "PodDisruptionBudget"},
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: worker.GetNamespace(),
 			Name:      worker.GetName(),
 		},
-		Spec: policyv1.PodDisruptionBudgetSpec{
-			MaxUnavailable: ptr.To(intstr.FromInt32(1)),
-			Selector:       &metav1.LabelSelector{MatchLabels: podLabels(worker)},
-		},
+		Spec: spec,
 	}
 	if err := own(pdb, worker, ComponentPDB, scheme); err != nil {
 		return nil, err

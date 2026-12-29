@@ -865,3 +865,38 @@ func TestProbeTimeoutsAreTheDocumentedOnes(t *testing.T) {
 		t.Fatalf("a request has %s and a probe %s, want 5s and 10s", probeRequestTimeout, probeDeadline)
 	}
 }
+
+func TestTargetsS3AddressingStyle(t *testing.T) {
+	style := func(s string) *v1alpha1.ClusterStoreS3Config {
+		return &v1alpha1.ClusterStoreS3Config{AddressingStyle: &s}
+	}
+	ep := "https://proxy.example.com"
+	cases := []struct {
+		name          string
+		store         *v1alpha1.ClusterStore
+		wantPathStyle bool
+	}{
+		{name: "auto without endpoint stays virtual-hosted", store: &v1alpha1.ClusterStore{Spec: v1alpha1.ClusterStoreSpec{Bucket: "s3://mybucket"}}, wantPathStyle: false},
+		{name: "auto with endpoint stays path-style", store: &v1alpha1.ClusterStore{Spec: v1alpha1.ClusterStoreSpec{Bucket: "s3://mybucket", Endpoint: &ep}}, wantPathStyle: true},
+		{name: "explicit auto without endpoint", store: &v1alpha1.ClusterStore{Spec: v1alpha1.ClusterStoreSpec{Bucket: "s3://mybucket", S3: style("Auto")}}, wantPathStyle: false},
+		{name: "explicit auto with endpoint", store: &v1alpha1.ClusterStore{Spec: v1alpha1.ClusterStoreSpec{Bucket: "s3://mybucket", Endpoint: &ep, S3: style("Auto")}}, wantPathStyle: true},
+		{name: "path without endpoint forces path-style", store: &v1alpha1.ClusterStore{Spec: v1alpha1.ClusterStoreSpec{Bucket: "s3://mybucket", S3: style("Path")}}, wantPathStyle: true},
+		{name: "path with endpoint keeps path-style", store: &v1alpha1.ClusterStore{Spec: v1alpha1.ClusterStoreSpec{Bucket: "s3://mybucket", Endpoint: &ep, S3: style("Path")}}, wantPathStyle: true},
+		{name: "virtual-hosted without endpoint stays virtual-hosted", store: &v1alpha1.ClusterStore{Spec: v1alpha1.ClusterStoreSpec{Bucket: "s3://mybucket", S3: style("VirtualHosted")}}, wantPathStyle: false},
+		{name: "virtual-hosted with endpoint overrides path-style default", store: &v1alpha1.ClusterStore{Spec: v1alpha1.ClusterStoreSpec{Bucket: "s3://mybucket", Endpoint: &ep, S3: style("VirtualHosted")}}, wantPathStyle: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target, gcs, err := Targets(tc.store, "us-east-1", nil, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if gcs != nil {
+				t.Fatal("s3 store returned a GCS target")
+			}
+			if target.PathStyle != tc.wantPathStyle {
+				t.Fatalf("PathStyle = %v, want %v (store %+v)", target.PathStyle, tc.wantPathStyle, tc.store.Spec)
+			}
+		})
+	}
+}

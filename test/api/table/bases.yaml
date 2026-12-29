@@ -27,6 +27,8 @@ object:
     credentialsSecretRef:
       name: storage-creds
       namespace: kworkerd-system
+    s3:
+      addressingStyle: Path
     isDefault: true
     allowedNamespaces:
       from: Selector
@@ -126,6 +128,139 @@ object:
       terminationGracePeriodSeconds: 60
       podAnnotations:
         example.com/scrape: "true"
+      podLabels:
+        example.com/team: payments
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/os
+                    operator: In
+                    values: [linux]
+                matchFields:
+                  - key: metadata.name
+                    operator: In
+                    values: [node-1]
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 1
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/arch
+                    operator: In
+                    values: [amd64]
+                matchFields:
+                  - key: metadata.name
+                    operator: NotIn
+                    values: [node-2]
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: cache
+                matchExpressions:
+                  - key: tier
+                    operator: In
+                    values: [backend]
+              namespaces: [default]
+              topologyKey: kubernetes.io/hostname
+              namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: default
+                matchExpressions:
+                  - key: team
+                    operator: In
+                    values: [alpha]
+              matchLabelKeys: [app]
+              mismatchLabelKeys: [tier]
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 2
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: cache
+                  matchExpressions:
+                    - key: tier
+                      operator: In
+                      values: [backend]
+                namespaces: [default]
+                topologyKey: topology.kubernetes.io/zone
+                namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: default
+                  matchExpressions:
+                    - key: team
+                      operator: In
+                      values: [alpha]
+                matchLabelKeys: [app]
+                mismatchLabelKeys: [tier]
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: cache
+                matchExpressions:
+                  - key: tier
+                    operator: In
+                    values: [backend]
+              namespaces: [default]
+              topologyKey: kubernetes.io/hostname
+              namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: default
+                matchExpressions:
+                  - key: team
+                    operator: In
+                    values: [alpha]
+              matchLabelKeys: [app]
+              mismatchLabelKeys: [tier]
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 3
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: cache
+                  matchExpressions:
+                    - key: tier
+                      operator: In
+                      values: [backend]
+                namespaces: [default]
+                topologyKey: topology.kubernetes.io/zone
+                namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: default
+                  matchExpressions:
+                    - key: team
+                      operator: In
+                      values: [alpha]
+                matchLabelKeys: [app]
+                mismatchLabelKeys: [tier]
+      topologySpreadConstraints:
+        - maxSkew: 2
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          minDomains: 3
+          nodeAffinityPolicy: Honor
+          nodeTaintsPolicy: Ignore
+          matchLabelKeys: [example.com/team]
+          labelSelector:
+            matchLabels:
+              example.com/team: payments
+            matchExpressions:
+              - key: tier
+                operator: In
+                values: [backend]
+      priorityClassName: high-priority
+      service:
+        annotations:
+          example.com/lb: "true"
+        trafficDistribution: PreferClose
+        sessionAffinity: ClientIP
+      pdb:
+        minAvailable: 50%
+      rollout:
+        maxSurge: 25%
+      channel: beta
       nodeSelector:
         kubernetes.io/os: linux
       tolerations:

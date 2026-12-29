@@ -38,15 +38,16 @@ var (
 
 var (
 	purgeValueFlags = map[string]bool{
-		stagercontract.FlagBucketPrefix:    true,
-		stagercontract.FlagWorkerNamespace: true,
-		stagercontract.FlagWorkerName:      true,
-		stagercontract.FlagEndpoint:        true,
-		stagercontract.FlagRegion:          true,
-		stagercontract.FlagCredsFile:       true,
-		stagercontract.FlagCAFile:          true,
-		stagercontract.FlagPageSize:        true,
-		stagercontract.FlagPurgeDeadline:   true,
+		stagercontract.FlagBucketPrefix:      true,
+		stagercontract.FlagWorkerNamespace:   true,
+		stagercontract.FlagWorkerName:        true,
+		stagercontract.FlagEndpoint:          true,
+		stagercontract.FlagRegion:            true,
+		stagercontract.FlagCredsFile:         true,
+		stagercontract.FlagCAFile:            true,
+		stagercontract.FlagPageSize:          true,
+		stagercontract.FlagPurgeDeadline:     true,
+		stagercontract.FlagS3AddressingStyle: true,
 	}
 	purgeBoolFlags = map[string]bool{
 		stagercontract.FlagAllowHTTPBucket: true,
@@ -64,7 +65,7 @@ func runPurge(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(io.Discard)
 
 	var contract int
-	var bucketPrefix, workerNS, workerName, endpoint, region, credsFile, caFile, purgeDeadlineStr onceStringFlag
+	var bucketPrefix, workerNS, workerName, endpoint, region, credsFile, caFile, purgeDeadlineStr, s3AddressingStyle onceStringFlag
 	var pageSize onceInt64Flag
 	var allowHTTPBucket onceBoolFlag
 
@@ -78,11 +79,12 @@ func runPurge(args []string, stdout, stderr io.Writer) int {
 	fs.Var(&caFile, stagercontract.FlagCAFile, "optional PEM CA bundle file path")
 	fs.Var(&pageSize, stagercontract.FlagPageSize, "optional list page size (1..1000)")
 	fs.Var(&purgeDeadlineStr, stagercontract.FlagPurgeDeadline, "optional purge deadline duration (15s..1h)")
+	fs.Var(&s3AddressingStyle, stagercontract.FlagS3AddressingStyle, "optional S3 addressing style (path or virtual-hosted)")
 	fs.Var(&allowHTTPBucket, stagercontract.FlagAllowHTTPBucket, "allow plain HTTP S3 endpoints (dev only)")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			_, _ = fmt.Fprintln(stderr, "usage: stager purge --contract=<n> --bucket-prefix=<uri/> --worker-namespace=<ns> --worker-name=<name> [--endpoint=<url>] [--region=<region>] [--creds-file=<path>] [--ca-file=<path>] [--allow-http-bucket-endpoints] [--page-size=<1..1000>] [--purge-deadline=<15s..1h>]")
+			_, _ = fmt.Fprintln(stderr, "usage: stager purge --contract=<n> --bucket-prefix=<uri/> --worker-namespace=<ns> --worker-name=<name> [--endpoint=<url>] [--region=<region>] [--creds-file=<path>] [--ca-file=<path>] [--allow-http-bucket-endpoints] [--page-size=<1..1000>] [--purge-deadline=<15s..1h>] [--s3-addressing-style=<path|virtual-hosted>]")
 			return stagercontract.ExitUsage
 		}
 		_, _ = fmt.Fprintln(stderr, "kworkerd-stager: invalid purge flags")
@@ -110,8 +112,13 @@ func runPurge(args []string, stdout, stderr io.Writer) int {
 		(region.set && region.val == "") ||
 		(credsFile.set && credsFile.val == "") ||
 		(caFile.set && caFile.val == "") ||
-		(purgeDeadlineStr.set && purgeDeadlineStr.val == "") {
+		(purgeDeadlineStr.set && purgeDeadlineStr.val == "") ||
+		(s3AddressingStyle.set && s3AddressingStyle.val == "") {
 		_, _ = fmt.Fprintln(stderr, "kworkerd-stager: empty optional purge flag")
+		return stagercontract.ExitUsage
+	}
+	if s3AddressingStyle.set && s3AddressingStyle.val != stagercontract.S3AddressingPath && s3AddressingStyle.val != stagercontract.S3AddressingVirtualHosted {
+		_, _ = fmt.Fprintln(stderr, "kworkerd-stager: invalid --s3-addressing-style")
 		return stagercontract.ExitUsage
 	}
 	ps := int(stagercontract.DefaultPurgePageSize)
@@ -144,9 +151,9 @@ func runPurge(args []string, stdout, stderr io.Writer) int {
 	var res objstore.PurgeResult
 	switch scheme {
 	case "s3":
-		res, err = executePurgeS3(ctx, bucket, fullPrefix, endpoint.val, region.val, credsFile.val, caFile.val, allowHTTPBucket.val, ps)
+		res, err = executePurgeS3(ctx, bucket, fullPrefix, endpoint.val, region.val, credsFile.val, caFile.val, s3AddressingStyle.val, allowHTTPBucket.val, ps)
 	case "gs":
-		if endpoint.set || region.set || caFile.set || allowHTTPBucket.set {
+		if endpoint.set || region.set || caFile.set || allowHTTPBucket.set || s3AddressingStyle.set {
 			_, _ = fmt.Fprintln(stderr, "kworkerd-stager: invalid flags for gs:// purge")
 			return stagercontract.ExitUsage
 		}
@@ -163,7 +170,7 @@ func runPurge(args []string, stdout, stderr io.Writer) int {
 	return stagercontract.ExitOK
 }
 
-func executePurgeS3(ctx context.Context, bucket, fullPrefix, endpoint, region, credsFile, caFile string, allowHTTP bool, pageSize int) (objstore.PurgeResult, error) {
+func executePurgeS3(ctx context.Context, bucket, fullPrefix, endpoint, region, credsFile, caFile, addressingStyle string, allowHTTP bool, pageSize int) (objstore.PurgeResult, error) {
 	if region == "" {
 		region = defaultS3Region
 	}
@@ -186,6 +193,15 @@ func executePurgeS3(ctx context.Context, bucket, fullPrefix, endpoint, region, c
 		target.Host = host
 		target.EndpointPath = endpointPath
 		target.PathStyle = true
+	}
+	// An explicit addressing style overrides the endpoint-derived default;
+	// omitted keeps the historical behavior (path-style with a custom
+	// endpoint, virtual-hosted against AWS).
+	switch addressingStyle {
+	case stagercontract.S3AddressingPath:
+		target.PathStyle = true
+	case stagercontract.S3AddressingVirtualHosted:
+		target.PathStyle = false
 	}
 
 	var roots *x509.CertPool

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 
 	"github.com/av-elier/kworkerd/api/v1alpha1"
@@ -37,6 +39,10 @@ const (
 	// annotations; user entries in spec.runtime.podAnnotations with this
 	// prefix are ignored so they cannot spoof rollout state.
 	ReservedAnnotationPrefix = "kworkerd.io/"
+	// ReservedLabelPrefix is the Kubernetes recommended-label prefix that
+	// spec.runtime.podLabels must not use, so user labels can never collide
+	// with ecosystem tooling selectors.
+	ReservedLabelPrefix = "app.kubernetes.io/"
 
 	// Pod volume mount paths and container names.
 	AppMountPath        = "/app"
@@ -76,7 +82,14 @@ const (
 
 	// Memory margins required above appDirSizeLimit (RAM-backed /app tmpfs).
 	AppDirMemoryMargin = "64Mi"
-	StageMemoryMargin  = "32Mi"
+	// StageMemoryMargin is the validation floor for an explicit user-set
+	// stageResources.limits.memory (backward-compatible with v0.2.0).
+	StageMemoryMargin = "32Mi"
+	// DefaultStageAutoMemoryMargin is the headroom the controller adds above
+	// appDirSizeLimit when auto-sizing stageResources.limits.memory: 32 MiB
+	// of maxZstdWindow headroom plus 32 MiB of extra safety, so a max-window
+	// zstd layer never OOMKills the staging initContainer.
+	DefaultStageAutoMemoryMargin = "64Mi"
 
 	// Default compute resources.
 	DefaultWorkerdCPURequest    = "100m"
@@ -212,6 +225,46 @@ func parsePositiveQuantity(field string, value *intstr.IntOrString, fallback str
 	return q, nil
 }
 
+// pdbPercentPattern matches a PDB minAvailable/maxUnavailable percentage:
+// 0-99 as one or two digits without a leading zero, or exactly 100.
+var pdbPercentPattern = regexp.MustCompile(`^([0-9]|[1-9][0-9]|100)%$`)
+
+// validatePDBIntOrPercent validates a PDB minAvailable/maxUnavailable value:
+// a non-negative int or a 0..100% percentage (Kubernetes PDB semantics).
+func validatePDBIntOrPercent(field string, v intstr.IntOrString) error {
+	if v.Type == intstr.Int {
+		if v.IntVal < 0 {
+			return fmt.Errorf("%s (%d) must not be negative", field, v.IntVal)
+		}
+		return nil
+	}
+	if !pdbPercentPattern.MatchString(v.StrVal) {
+		return fmt.Errorf("%s (%q) must be a non-negative int or a percentage between 0%% and 100%%", field, v.StrVal)
+	}
+	return nil
+}
+
+// maxSurgePercentPattern matches a rollout maxSurge percentage: 1-99 as one
+// or two digits without a leading zero, or exactly 100. Zero is rejected
+// because MaxUnavailable stays locked to 0, so a zero surge could stall a
+// rollout forever (Kubernetes Deployment semantics).
+var maxSurgePercentPattern = regexp.MustCompile(`^([1-9][0-9]?|100)%$`)
+
+// validateMaxSurge validates a rollout maxSurge value: a strictly positive
+// int or a non-zero 1..100% percentage.
+func validateMaxSurge(v intstr.IntOrString) error {
+	if v.Type == intstr.Int {
+		if v.IntVal < 1 {
+			return fmt.Errorf("spec.runtime.rollout.maxSurge (%d) must be at least 1", v.IntVal)
+		}
+		return nil
+	}
+	if !maxSurgePercentPattern.MatchString(v.StrVal) {
+		return fmt.Errorf("spec.runtime.rollout.maxSurge (%q) must be a positive int or a percentage between 1%% and 100%%", v.StrVal)
+	}
+	return nil
+}
+
 func parseResourceList(field string, in map[string]intstr.IntOrString) (corev1.ResourceList, error) {
 	if len(in) == 0 {
 		return nil, nil
@@ -330,6 +383,47 @@ func resolveResources(worker *v1alpha1.Worker, systemNamespace string) (resolved
 				return resolvedResources{}, err
 			}
 		}
+		for k, v := range rt.PodLabels {
+			if errs := validation.IsQualifiedName(k); len(errs) > 0 {
+				return resolvedResources{}, fmt.Errorf("spec.runtime.podLabels key %q is not a qualified name: %s", k, strings.Join(errs, "; "))
+			}
+			if strings.HasPrefix(k, ReservedAnnotationPrefix) || strings.HasPrefix(k, ReservedLabelPrefix) {
+				return resolvedResources{}, fmt.Errorf("spec.runtime.podLabels key %q must not use the reserved %s or %s prefix", k, ReservedAnnotationPrefix, ReservedLabelPrefix)
+			}
+			if errs := validation.IsValidLabelValue(v); len(errs) > 0 {
+				return resolvedResources{}, fmt.Errorf("spec.runtime.podLabels[%q] value %q is not a valid label value: %s", k, v, strings.Join(errs, "; "))
+			}
+		}
+		if rt.Service != nil {
+			for k := range rt.Service.Annotations {
+				if errs := validation.IsQualifiedName(k); len(errs) > 0 {
+					return resolvedResources{}, fmt.Errorf("spec.runtime.service.annotations key %q is not a qualified name: %s", k, strings.Join(errs, "; "))
+				}
+				if strings.HasPrefix(k, ReservedAnnotationPrefix) {
+					return resolvedResources{}, fmt.Errorf("spec.runtime.service.annotations key %q must not use the reserved %s prefix", k, ReservedAnnotationPrefix)
+				}
+			}
+		}
+		if rt.PDB != nil {
+			if rt.PDB.MinAvailable != nil && rt.PDB.MaxUnavailable != nil {
+				return resolvedResources{}, fmt.Errorf("spec.runtime.pdb.minAvailable and spec.runtime.pdb.maxUnavailable are mutually exclusive")
+			}
+			if rt.PDB.MinAvailable != nil {
+				if err := validatePDBIntOrPercent("spec.runtime.pdb.minAvailable", *rt.PDB.MinAvailable); err != nil {
+					return resolvedResources{}, err
+				}
+			}
+			if rt.PDB.MaxUnavailable != nil {
+				if err := validatePDBIntOrPercent("spec.runtime.pdb.maxUnavailable", *rt.PDB.MaxUnavailable); err != nil {
+					return resolvedResources{}, err
+				}
+			}
+		}
+		if rt.Rollout != nil && rt.Rollout.MaxSurge != nil {
+			if err := validateMaxSurge(*rt.Rollout.MaxSurge); err != nil {
+				return resolvedResources{}, err
+			}
+		}
 	}
 	if worker.Spec.Env != nil {
 		for i, ref := range worker.Spec.Env.ConfigMapRefs {
@@ -370,16 +464,35 @@ func resolveResources(worker *v1alpha1.Worker, systemNamespace string) (resolved
 	if err != nil {
 		return resolvedResources{}, err
 	}
+	stageDefLimits := corev1.ResourceList{
+		corev1.ResourceCPU:    resource.MustParse(DefaultStageCPULimit),
+		corev1.ResourceMemory: resource.MustParse(DefaultStageMemoryLimit),
+	}
+	// Auto-size the stage memory limit when the user did not set one:
+	// max(DefaultStageMemoryLimit, appDirSizeLimit + DefaultStageAutoMemoryMargin).
+	// An explicit user limit keeps StageMemoryMargin as its validation floor
+	// below, and an explicit user request above the auto limit without a limit
+	// stays preserved by mergeDefaultResources.
+	stageMemLimitSet := false
+	if stageSpec != nil && stageSpec.Limits != nil {
+		_, stageMemLimitSet = stageSpec.Limits["memory"]
+	}
+	if !stageMemLimitSet {
+		autoLim := resource.MustParse(DefaultStageMemoryLimit)
+		need := appDir.DeepCopy()
+		need.Add(resource.MustParse(DefaultStageAutoMemoryMargin))
+		if need.Cmp(autoLim) > 0 {
+			autoLim = need
+		}
+		stageDefLimits[corev1.ResourceMemory] = autoLim
+	}
 	stageRes, err := mergeDefaultResources(
 		"spec.runtime.stageResources", stageSpec,
 		corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse(DefaultStageCPURequest),
 			corev1.ResourceMemory: resource.MustParse(DefaultStageMemoryRequest),
 		},
-		corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse(DefaultStageCPULimit),
-			corev1.ResourceMemory: resource.MustParse(DefaultStageMemoryLimit),
-		},
+		stageDefLimits,
 	)
 	if err != nil {
 		return resolvedResources{}, err
@@ -893,6 +1006,15 @@ func BuildDeployment(worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, buck
 		if store.Spec.Region != nil {
 			workerdEnv = append(workerdEnv, corev1.EnvVar{Name: "AWS_REGION", Value: *store.Spec.Region})
 		}
+		// Explicit addressing style override (Block 12.6). Auto omits the variable
+		// entirely for 100% v0.2.0 parity; it is appended here, before
+		// secretsStoreEnv, so no user secret can shadow it.
+		switch s3AddressingStyle(store) {
+		case "Path":
+			workerdEnv = append(workerdEnv, corev1.EnvVar{Name: "AWS_VIRTUAL_HOSTED_STYLE_REQUEST", Value: "false"})
+		case "VirtualHosted":
+			workerdEnv = append(workerdEnv, corev1.EnvVar{Name: "AWS_VIRTUAL_HOSTED_STYLE_REQUEST", Value: "true"})
+		}
 	}
 	if store.Spec.CredentialsSecretRef != nil {
 		itemPath := ProjectionKey
@@ -991,6 +1113,18 @@ func BuildDeployment(worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, buck
 				},
 				PeriodSeconds: 2,
 			},
+			// StartupProbe gives slow-starting workers (large Wasm modules,
+			// cold V8 isolates) a 60s window (30 x 2s) ahead of LivenessProbe
+			// so they are never restarted mid-startup.
+			StartupProbe: &corev1.Probe{
+				ProbeHandler: corev1.ProbeHandler{
+					TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromString("http")},
+				},
+				PeriodSeconds:    2,
+				FailureThreshold: 30,
+				TimeoutSeconds:   1,
+				SuccessThreshold: 1,
+			},
 			LivenessProbe: &corev1.Probe{
 				ProbeHandler: corev1.ProbeHandler{
 					TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromString("http")},
@@ -1025,6 +1159,48 @@ func BuildDeployment(worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, buck
 			}
 		}
 		podSpec.Tolerations = convertTolerations(rt.Tolerations)
+		if rt.Affinity != nil {
+			podSpec.Affinity = rt.Affinity.DeepCopy()
+		}
+		if len(rt.TopologySpreadConstraints) > 0 {
+			// User constraints replace the operator default hostname+zone
+			// spread entirely; an item without a labelSelector defaults to
+			// the Worker's own operator-managed pod labels.
+			constraints := make([]corev1.TopologySpreadConstraint, 0, len(rt.TopologySpreadConstraints))
+			for i := range rt.TopologySpreadConstraints {
+				item := *rt.TopologySpreadConstraints[i].DeepCopy()
+				if item.LabelSelector == nil {
+					item.LabelSelector = &metav1.LabelSelector{MatchLabels: labels}
+				}
+				constraints = append(constraints, item)
+			}
+			podSpec.TopologySpreadConstraints = constraints
+		}
+		if rt.PriorityClassName != nil {
+			podSpec.PriorityClassName = *rt.PriorityClassName
+		}
+	}
+
+	// User pod labels merge onto the pod template metadata ONLY, never onto
+	// the Deployment selector, Service, NetworkPolicy, or PDB selectors.
+	// Reserved prefixes are stripped defensively on top of the CEL rule and
+	// the resolveResources validation.
+	templateLabels := make(map[string]string, len(labels)+8)
+	for k, v := range labels {
+		templateLabels[k] = v
+	}
+	if rt := worker.Spec.Runtime; rt != nil {
+		for k, v := range rt.PodLabels {
+			if strings.HasPrefix(k, ReservedAnnotationPrefix) || strings.HasPrefix(k, ReservedLabelPrefix) {
+				continue
+			}
+			templateLabels[k] = v
+		}
+	}
+
+	maxSurge := intstr.FromInt32(1)
+	if rt := worker.Spec.Runtime; rt != nil && rt.Rollout != nil && rt.Rollout.MaxSurge != nil {
+		maxSurge = *rt.Rollout.MaxSurge
 	}
 
 	minReady := minReadySeconds(stopTimeoutMs)
@@ -1042,13 +1218,13 @@ func BuildDeployment(worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, buck
 			Strategy: appsv1.DeploymentStrategy{
 				Type: appsv1.RollingUpdateDeploymentStrategyType,
 				RollingUpdate: &appsv1.RollingUpdateDeployment{
-					MaxSurge:       ptr.To(intstr.FromInt32(1)),
+					MaxSurge:       ptr.To(maxSurge),
 					MaxUnavailable: ptr.To(intstr.FromInt32(0)),
 				},
 			},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
-					Labels:      labels,
+					Labels:      templateLabels,
 					Annotations: podAnnotations(worker, store, sources, reconciledRevision),
 				},
 				Spec: podSpec,

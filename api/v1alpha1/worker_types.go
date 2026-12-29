@@ -3,6 +3,7 @@ package v1alpha1
 import (
 	"encoding/json"
 
+	corev1 "k8s.io/api/core/v1"
 	intstr "k8s.io/apimachinery/pkg/util/intstr"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -72,6 +73,8 @@ type WorkerStatus struct {
 	ObservedGeneration *int64 `json:"observedGeneration,omitempty"`
 
 	// +kubebuilder:validation:Enum=Pending;RollingOut;Ready;Degraded;Suspended;Purging;Failed
+	// Phase Failed is reserved for a future v1alpha2 termination reason and is
+	// never written by the v1alpha1 controller.
 	Phase *string `json:"phase,omitempty"`
 
 	// Pinned name of the resolved ClusterStore assigned at first bind. Prevents
@@ -190,7 +193,8 @@ type WorkerSourceInline struct {
 	// bindings, or Rate Limits alongside inline code (max 16 KiB). The staging
 	// initContainer enforces name=<metadata.name>, main="index.js",
 	// no_bundle=true, and injects a deterministic operator-pinned
-	// compatibility_date if omitted. Cluster caveats: kv_namespaces reads can be
+	// compatibility_date if omitted. The general compatibility_date floor is
+	// 2021-11-03; cluster caveats: kv_namespaces reads can be
 	// up to cacheTtl (60s by default) stale, ratelimits count per pod, and
 	// secrets_store_secrets needs compatibility_date >= 2024-04-03 (enforced
 	// by the stager with no rpc-flag exception).
@@ -421,8 +425,19 @@ type WorkerRuntime struct {
 	TerminationGracePeriodSeconds *int64 `json:"terminationGracePeriodSeconds,omitempty"`
 
 	// Additional annotations merged onto managed workerd pods (e.g. for service
-	// mesh or scraping integrations).
+	// mesh or scraping integrations). Keys under the reserved kworkerd.io/
+	// prefix are rejected here and stripped defensively by the controller.
+	// +kubebuilder:validation:MaxProperties=64
+	// +kubebuilder:validation:XValidation:rule=`self.all(k, !k.startsWith("kworkerd.io/"))`,message=`podAnnotations keys must not use the reserved kworkerd.io/ prefix`
 	PodAnnotations map[string]string `json:"podAnnotations,omitempty"`
+
+	// Additional labels merged onto the managed workerd pod template metadata
+	// only (never onto Deployment, Service, NetworkPolicy, or PDB selectors).
+	// Keys under the reserved kworkerd.io/ or app.kubernetes.io/ prefixes are
+	// rejected here and stripped defensively by the controller.
+	// +kubebuilder:validation:MaxProperties=32
+	// +kubebuilder:validation:XValidation:rule=`self.all(k, !k.startsWith("kworkerd.io/") && !k.startsWith("app.kubernetes.io/"))`,message=`podLabels keys must not use reserved kworkerd.io/ or app.kubernetes.io/ prefixes`
+	PodLabels map[string]string `json:"podLabels,omitempty"`
 
 	// Node selector constraints applied to managed workerd pods and ephemeral
 	// purge Jobs.
@@ -430,6 +445,24 @@ type WorkerRuntime struct {
 
 	// Tolerations applied to managed workerd pods and ephemeral purge Jobs.
 	Tolerations []Toleration `json:"tolerations,omitempty"`
+
+	// Optional scheduling affinity for managed workerd pods (Deployment PodSpec
+	// only; ephemeral purge Jobs never inherit it).
+	Affinity *corev1.Affinity `json:"affinity,omitempty"`
+
+	// Optional pod topology spread constraints for managed workerd pods
+	// (Deployment PodSpec only). When set, they replace the operator default
+	// hostname+zone spread; an item without a labelSelector defaults to the
+	// Worker's own pod labels.
+	// +kubebuilder:validation:MaxItems=8
+	TopologySpreadConstraints []corev1.TopologySpreadConstraint `json:"topologySpreadConstraints,omitempty"`
+
+	// Optional PriorityClass name for managed workerd pods (Deployment PodSpec
+	// only; ephemeral purge Jobs never inherit it).
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	PriorityClassName *string `json:"priorityClassName,omitempty"`
 
 	// +kubebuilder:default={}
 	NetworkPolicy *NetworkPolicy `json:"networkPolicy,omitempty"`
@@ -443,6 +476,71 @@ type WorkerRuntime struct {
 	// +kubebuilder:validation:XValidation:rule=`!has(self.otlpHeadersSecretRef) || (has(self.mode) && self.mode == "otlp")`,message=`telemetry.otlpHeadersSecretRef is only valid when telemetry.mode is otlp`
 	// +kubebuilder:validation:XValidation:rule=`!has(self.tracesSampleRatio) || (has(self.mode) && self.mode != "off")`,message=`telemetry.tracesSampleRatio is only applicable when telemetry.mode is bucket or otlp`
 	Telemetry *WorkerTelemetry `json:"telemetry,omitempty"`
+
+	// Optional tuning of the managed ClusterIP Service (<name>, :80 -> :8787).
+	Service *WorkerServiceConfig `json:"service,omitempty"`
+
+	// Optional PodDisruptionBudget override for the managed PDB (<name>),
+	// which exists only while desired replicas >= 2.
+	PDB *WorkerPDBConfig `json:"pdb,omitempty"`
+
+	// Optional Deployment rollout strategy override. MaxUnavailable stays
+	// locked to 0 so a rollout never removes a serving pod before its
+	// replacement is ready.
+	Rollout *WorkerRolloutConfig `json:"rollout,omitempty"`
+
+	// workerd image channel this fleet tracks (e.g. stable). Declared here so
+	// the CRD schema carries it; the operator wiring of --workerd-image-channels
+	// and the RuntimeChannelNotFound condition arrive with the runtime batch.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`
+	// +kubebuilder:default=stable
+	Channel *string `json:"channel,omitempty"`
+}
+
+// WorkerServiceConfig is a type of the Worker API.
+
+// Optional tuning of the managed ClusterIP Service. Selectors always stay
+// operator-managed; only annotations and traffic policy are user-settable.
+type WorkerServiceConfig struct {
+	// Additional annotations merged onto the managed Service (e.g. for cloud
+	// load-balancer integrations). Keys under the reserved kworkerd.io/
+	// prefix are rejected here and stripped defensively by the controller.
+	// +kubebuilder:validation:MaxProperties=32
+	// +kubebuilder:validation:XValidation:rule=`self.all(k, !k.startsWith("kworkerd.io/"))`,message=`service.annotations keys must not use the reserved kworkerd.io/ prefix`
+	Annotations map[string]string `json:"annotations,omitempty"`
+
+	// Maps to Service spec.trafficDistribution (Kubernetes 1.33+). On older
+	// clusters the managed Service apply is refused while this field is set,
+	// so remove it before running the operator there.
+	// +kubebuilder:validation:Enum=PreferClose;PreferSameZone;PreferSameNode
+	TrafficDistribution *string `json:"trafficDistribution,omitempty"`
+
+	// Maps to Service spec.sessionAffinity.
+	// +kubebuilder:validation:Enum=None;ClientIP
+	SessionAffinity *string `json:"sessionAffinity,omitempty"`
+}
+
+// WorkerPDBConfig is a type of the Worker API.
+
+// Optional override of the managed PodDisruptionBudget. Exactly one of
+// minAvailable or maxUnavailable may be set; when neither is set the
+// operator default maxUnavailable: 1 applies.
+// +kubebuilder:validation:XValidation:rule=`!(has(self.minAvailable) && has(self.maxUnavailable))`,message=`pdb.minAvailable and pdb.maxUnavailable are mutually exclusive`
+type WorkerPDBConfig struct {
+	MinAvailable *intstr.IntOrString `json:"minAvailable,omitempty"`
+
+	MaxUnavailable *intstr.IntOrString `json:"maxUnavailable,omitempty"`
+}
+
+// WorkerRolloutConfig is a type of the Worker API.
+
+// Optional override of the Deployment rolling update strategy.
+type WorkerRolloutConfig struct {
+	// Maps to Deployment spec.strategy.rollingUpdate.maxSurge. The controller
+	// validates it as a strictly positive int or a non-zero percentage.
+	MaxSurge *intstr.IntOrString `json:"maxSurge,omitempty"`
 }
 
 // ResourceRequirements is a type of the Worker API.

@@ -650,3 +650,32 @@ set:
 expect: reject
 rule: schema:ClusterStore:status.workerCount:minimum
 field: status.workerCount
+---
+name: clusterstore-s3-on-gs-bucket
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.bucket: gs://kcelld-tests
+  spec.s3:
+    addressingStyle: Path
+expect: reject
+field: spec
+message: s3 is only applicable to s3:// buckets
+---
+name: clusterstore-s3-addressing-style-enum
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.s3:
+    addressingStyle: Bogus
+expect: reject
+rule: schema:ClusterStore:spec.s3.addressingStyle:enum
+field: spec.s3.addressingStyle
+---
+name: clusterstore-s3-default-addressing-style
+kind: ClusterStore
+base: clusterstore-minimal
+set:
+  spec.s3: {}
+expect: accept
+readback: true

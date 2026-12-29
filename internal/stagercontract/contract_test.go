@@ -7,8 +7,8 @@ import (
 )
 
 func TestContractVersionAndExitCodeToReason(t *testing.T) {
-	if ContractVersion != 5 {
-		t.Fatalf("ContractVersion = %d, want 5", ContractVersion)
+	if ContractVersion != 6 {
+		t.Fatalf("ContractVersion = %d, want 6", ContractVersion)
 	}
 	cases := []struct {
 		code   int32

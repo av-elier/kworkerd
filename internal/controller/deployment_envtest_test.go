@@ -19,12 +19,15 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	nodev1 "k8s.io/api/node/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	apitypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/apimachinery/pkg/util/version"
+	"k8s.io/client-go/discovery"
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -2192,5 +2195,243 @@ func TestRegistryCAProjectionLifecycle(t *testing.T) {
 	expectFleetCond(t, wUnb, controller.CondStoreReady, controller.False, controller.ReasonStoreNotFound)
 	if err := direct.Get(t.Context(), unbProjKey, &corev1.ConfigMap{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected <w>-registry-ca cleaned up on unbound: %v", err)
+	}
+}
+
+// serverVersionAtLeast reports whether the envtest API server is at least the
+// given version (e.g. "1.33" for Service spec.trafficDistribution).
+func serverVersionAtLeast(t *testing.T, min string) bool {
+	t.Helper()
+	disc, err := discovery.NewDiscoveryClientForConfig(harness.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := disc.ServerVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	have, err := version.ParseGeneric(info.GitVersion)
+	if err != nil {
+		t.Fatalf("parsing server version %q: %v", info.GitVersion, err)
+	}
+	want, err := version.ParseGeneric(min)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return have.AtLeast(want)
+}
+
+func TestDeploymentSchedulingServicePDBAndAddressing(t *testing.T) {
+	ns := envtest.UniqueName("dep-sched")
+	if err := direct.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		stripAndDeleteWorkers(direct, ns)
+		_ = direct.DeleteAllOf(context.Background(), &appsv1.Deployment{}, ctrlclient.InNamespace(ns))
+		_ = direct.DeleteAllOf(context.Background(), &corev1.Service{}, ctrlclient.InNamespace(ns))
+		_ = direct.DeleteAllOf(context.Background(), &policyv1.PodDisruptionBudget{}, ctrlclient.InNamespace(ns))
+		_ = direct.DeleteAllOf(context.Background(), &corev1.ConfigMap{}, ctrlclient.InNamespace(ns))
+		_ = direct.DeleteAllOf(context.Background(), &corev1.Secret{}, ctrlclient.InNamespace(ns))
+		_ = direct.Delete(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
+	})
+
+	// Store with an explicit path-style addressing override.
+	storeName := envtest.UniqueName("dep-sched-store")
+	store := &v1alpha1.ClusterStore{
+		ObjectMeta: metav1.ObjectMeta{Name: storeName},
+		Spec: v1alpha1.ClusterStoreSpec{
+			Bucket: "s3://" + storeName,
+			S3:     &v1alpha1.ClusterStoreS3Config{AddressingStyle: ptr.To("Path")},
+		},
+	}
+	if err := direct.Create(t.Context(), store); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		current := &v1alpha1.ClusterStore{}
+		if err := direct.Get(context.Background(), apitypes.NamespacedName{Name: storeName}, current); err != nil {
+			return
+		}
+		if len(current.Finalizers) > 0 {
+			patch := ctrlclient.MergeFrom(current.DeepCopy())
+			current.Finalizers = nil
+			_ = direct.Patch(context.Background(), current, patch)
+		}
+		_ = direct.Delete(context.Background(), current)
+	})
+	setStoreReady(t, direct, store)
+
+	trafficDistributionSupported := serverVersionAtLeast(t, "1.33")
+	t.Logf("trafficDistributionSupported=%v", trafficDistributionSupported)
+	r := newDepReconciler(envtest.UniqueName("dep-sched-creds"))
+	w := createTestWorker(t, direct, ns, "wk", store.Name, func(w *v1alpha1.Worker) {
+		w.Spec.Runtime = &v1alpha1.WorkerRuntime{
+			AppDirSizeLimit:   ptr.To(intstr.FromString("256Mi")),
+			PodLabels:         map[string]string{"example.com/team": "payments"},
+			PriorityClassName: ptr.To("high-priority"),
+			Affinity: &corev1.Affinity{
+				NodeAffinity: &corev1.NodeAffinity{
+					RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+						NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+							MatchExpressions: []corev1.NodeSelectorRequirement{{
+								Key: "kubernetes.io/os", Operator: corev1.NodeSelectorOpIn, Values: []string{"linux"},
+							}},
+						}},
+					},
+				},
+			},
+			TopologySpreadConstraints: []corev1.TopologySpreadConstraint{{
+				MaxSkew:           2,
+				TopologyKey:       "topology.kubernetes.io/zone",
+				WhenUnsatisfiable: corev1.ScheduleAnyway,
+			}},
+			Service: &v1alpha1.WorkerServiceConfig{
+				Annotations:     map[string]string{"example.com/lb": "true"},
+				SessionAffinity: ptr.To("ClientIP"),
+			},
+			PDB:     &v1alpha1.WorkerPDBConfig{MinAvailable: ptr.To(intstr.FromString("50%"))},
+			Rollout: &v1alpha1.WorkerRolloutConfig{MaxSurge: ptr.To(intstr.FromString("25%"))},
+		}
+		if trafficDistributionSupported {
+			w.Spec.Runtime.Service.TrafficDistribution = ptr.To("PreferClose")
+		}
+	})
+
+	_, out := reconcileDepWorker(t, r, w)
+	expectFleetCond(t, out, controller.CondClusterKeyReady, controller.True, "")
+
+	dep := &appsv1.Deployment{}
+	if err := direct.Get(t.Context(), apitypes.NamespacedName{Namespace: ns, Name: w.Name}, dep); err != nil {
+		t.Fatalf("Deployment not created: %v", err)
+	}
+	operator := map[string]string{
+		controller.ManagedByLabel: controller.ManagedByValue,
+		controller.NameLabel:      w.Name,
+		controller.ComponentLabel: controller.ComponentWorkerd,
+	}
+	// Pod labels merge onto the template only; the selector stays operator-only.
+	if dep.Spec.Template.Labels["example.com/team"] != "payments" {
+		t.Fatalf("template labels = %v", dep.Spec.Template.Labels)
+	}
+	for k, v := range operator {
+		if dep.Spec.Template.Labels[k] != v || dep.Spec.Selector.MatchLabels[k] != v {
+			t.Fatalf("operator label %s=%s missing from template or selector: tpl=%v sel=%v", k, v, dep.Spec.Template.Labels, dep.Spec.Selector.MatchLabels)
+		}
+	}
+	if len(dep.Spec.Selector.MatchLabels) != len(operator) {
+		t.Fatalf("selector gained user labels: %v", dep.Spec.Selector.MatchLabels)
+	}
+	// StartupProbe ahead of the unchanged liveness/readiness probes.
+	wc := dep.Spec.Template.Spec.Containers[0]
+	if wc.StartupProbe == nil || wc.StartupProbe.TCPSocket == nil || wc.StartupProbe.TCPSocket.Port.String() != "http" ||
+		wc.StartupProbe.PeriodSeconds != 2 || wc.StartupProbe.FailureThreshold != 30 {
+		t.Fatalf("StartupProbe = %+v", wc.StartupProbe)
+	}
+	// Auto-sized stage memory: 256Mi appDir + 64Mi auto margin = 320Mi.
+	stage := dep.Spec.Template.Spec.InitContainers[0]
+	if got := stage.Resources.Limits[corev1.ResourceMemory]; got.String() != "320Mi" {
+		t.Fatalf("stage memory limit = %q, want 320Mi", got.String())
+	}
+	// Scheduling fields on the Deployment PodSpec.
+	ps := dep.Spec.Template.Spec
+	if ps.PriorityClassName != "high-priority" {
+		t.Fatalf("PriorityClassName = %q", ps.PriorityClassName)
+	}
+	if ps.Affinity == nil || ps.Affinity.NodeAffinity == nil {
+		t.Fatalf("Affinity = %+v", ps.Affinity)
+	}
+	if len(ps.TopologySpreadConstraints) != 1 || ps.TopologySpreadConstraints[0].MaxSkew != 2 {
+		t.Fatalf("TopologySpreadConstraints = %+v", ps.TopologySpreadConstraints)
+	}
+	tscSel := ps.TopologySpreadConstraints[0].LabelSelector
+	if tscSel == nil || len(tscSel.MatchLabels) != len(operator) {
+		t.Fatalf("nil user selector must default to operator labels, got %+v", tscSel)
+	}
+	for k, v := range operator {
+		if tscSel.MatchLabels[k] != v {
+			t.Fatalf("defaulted TSC selector = %v, want %v", tscSel.MatchLabels, operator)
+		}
+	}
+	// Rollout override with maxUnavailable locked to 0.
+	ru := dep.Spec.Strategy.RollingUpdate
+	if ru == nil || ru.MaxSurge == nil || ru.MaxSurge.String() != "25%" || ru.MaxUnavailable == nil || ru.MaxUnavailable.IntVal != 0 {
+		t.Fatalf("RollingUpdate = %+v", ru)
+	}
+	// S3 addressing override env var (Path -> false).
+	foundEnv := false
+	for _, e := range wc.Env {
+		if e.Name == "AWS_VIRTUAL_HOSTED_STYLE_REQUEST" {
+			foundEnv = true
+			if e.Value != "false" {
+				t.Fatalf("AWS_VIRTUAL_HOSTED_STYLE_REQUEST = %q, want false", e.Value)
+			}
+		}
+	}
+	if !foundEnv {
+		t.Fatalf("AWS_VIRTUAL_HOSTED_STYLE_REQUEST missing from env: %+v", wc.Env)
+	}
+
+	// Service tuning.
+	svc := &corev1.Service{}
+	if err := direct.Get(t.Context(), apitypes.NamespacedName{Namespace: ns, Name: w.Name}, svc); err != nil {
+		t.Fatalf("Service not created: %v", err)
+	}
+	if svc.Annotations["example.com/lb"] != "true" {
+		t.Fatalf("Service annotations = %v", svc.Annotations)
+	}
+	if svc.Spec.SessionAffinity != corev1.ServiceAffinityClientIP {
+		t.Fatalf("SessionAffinity = %q", svc.Spec.SessionAffinity)
+	}
+	if trafficDistributionSupported {
+		if svc.Spec.TrafficDistribution == nil || *svc.Spec.TrafficDistribution != "PreferClose" {
+			t.Fatalf("TrafficDistribution = %v, want PreferClose", svc.Spec.TrafficDistribution)
+		}
+	} else if svc.Spec.TrafficDistribution != nil {
+		t.Fatalf("TrafficDistribution must stay nil on servers without the field: %v", *svc.Spec.TrafficDistribution)
+	}
+
+	// PDB override.
+	pdb := &policyv1.PodDisruptionBudget{}
+	if err := direct.Get(t.Context(), apitypes.NamespacedName{Namespace: ns, Name: w.Name}, pdb); err != nil {
+		t.Fatalf("PDB not created: %v", err)
+	}
+	if pdb.Spec.MinAvailable == nil || pdb.Spec.MinAvailable.String() != "50%" || pdb.Spec.MaxUnavailable != nil {
+		t.Fatalf("PDB spec = %+v, want minAvailable 50%% only", pdb.Spec)
+	}
+
+	// Scale to 1 replica: the PDB must be deleted.
+	cur := &v1alpha1.Worker{}
+	if err := direct.Get(t.Context(), ctrlclient.ObjectKeyFromObject(w), cur); err != nil {
+		t.Fatal(err)
+	}
+	cur.Spec.Runtime.Replicas = ptr.To(int32(1))
+	if err := direct.Update(t.Context(), cur); err != nil {
+		t.Fatal(err)
+	}
+	reconcileDepWorker(t, r, cur)
+	err := direct.Get(t.Context(), apitypes.NamespacedName{Namespace: ns, Name: w.Name}, &policyv1.PodDisruptionBudget{})
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("PDB must be deleted below 2 replicas, got err=%v", err)
+	}
+
+	// Back to 2 replicas with a maxUnavailable override: the PDB is recreated
+	// with the new value (memo freshness on spec change).
+	cur = &v1alpha1.Worker{}
+	if err := direct.Get(t.Context(), ctrlclient.ObjectKeyFromObject(w), cur); err != nil {
+		t.Fatal(err)
+	}
+	cur.Spec.Runtime.Replicas = ptr.To(int32(2))
+	cur.Spec.Runtime.PDB = &v1alpha1.WorkerPDBConfig{MaxUnavailable: ptr.To(intstr.FromInt32(2))}
+	if err := direct.Update(t.Context(), cur); err != nil {
+		t.Fatal(err)
+	}
+	reconcileDepWorker(t, r, cur)
+	pdb = &policyv1.PodDisruptionBudget{}
+	if err := direct.Get(t.Context(), apitypes.NamespacedName{Namespace: ns, Name: w.Name}, pdb); err != nil {
+		t.Fatalf("PDB not recreated: %v", err)
+	}
+	if pdb.Spec.MaxUnavailable == nil || pdb.Spec.MaxUnavailable.IntVal != 2 || pdb.Spec.MinAvailable != nil {
+		t.Fatalf("PDB spec = %+v, want maxUnavailable 2 only", pdb.Spec)
 	}
 }

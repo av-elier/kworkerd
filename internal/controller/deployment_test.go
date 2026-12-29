@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -232,7 +233,7 @@ func TestBuildDeploymentDefaultInline(t *testing.T) {
 	if stage.Name != StageContainerName || stage.Image != testRuntime.StagerImage {
 		t.Fatalf("stage container = %+v", stage)
 	}
-	wantStageArgs := "stage --contract=5 --worker-name=payments --app-dir=/app --app-dir-size-limit=134217728 --source-dir=/var/run/kworkerd/source"
+	wantStageArgs := "stage --contract=" + strconv.Itoa(stagercontract.ContractVersion) + " --worker-name=payments --app-dir=/app --app-dir-size-limit=134217728 --source-dir=/var/run/kworkerd/source"
 	if got := strings.Join(stage.Args, " "); got != wantStageArgs {
 		t.Fatalf("stage args = %q, want %q", got, wantStageArgs)
 	}
@@ -410,7 +411,7 @@ func TestBuildDeploymentReplicasAndOCI(t *testing.T) {
 			t.Fatalf("pull-secret-0 mount = %+v", sm["pull-secret-0"])
 		}
 		gotArgs := strings.Join(stage.Args, " ")
-		wantArgs := "stage --contract=5 --worker-name=payments --app-dir=/app --app-dir-size-limit=134217728 --oci-ref=" + ref + " --tmp-dir=/var/run/kworkerd/tmp --sub-path=dist --pull-secrets-dir=/var/run/kworkerd/pull-secrets"
+		wantArgs := "stage --contract=" + strconv.Itoa(stagercontract.ContractVersion) + " --worker-name=payments --app-dir=/app --app-dir-size-limit=134217728 --oci-ref=" + ref + " --tmp-dir=/var/run/kworkerd/tmp --sub-path=dist --pull-secrets-dir=/var/run/kworkerd/pull-secrets"
 		if gotArgs != wantArgs {
 			t.Fatalf("OCI stage args = %q, want %q", gotArgs, wantArgs)
 		}
@@ -935,4 +936,406 @@ func TestEnvOverlayAndDeploymentMounts(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestBuildDeploymentStartupProbe(t *testing.T) {
+	scheme := deploymentTestScheme(t)
+	worker := baseWorkerForDeployment()
+	store := &v1alpha1.ClusterStore{
+		ObjectMeta: metav1.ObjectMeta{Name: "primary"},
+		Spec:       v1alpha1.ClusterStoreSpec{Bucket: "s3://my-bucket"},
+	}
+	res, err := resolveResources(worker, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep, err := BuildDeployment(worker, store, "s3://my-bucket/prod/payments/", projectedSources{valid: true}, testRuntime, res, "", scheme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := dep.Spec.Template.Spec.Containers[0]
+	sp := c.StartupProbe
+	if sp == nil {
+		t.Fatal("StartupProbe is nil")
+	}
+	if sp.TCPSocket == nil || sp.TCPSocket.Port.String() != "http" {
+		t.Fatalf("StartupProbe handler = %+v, want TCPSocket on named port http", sp.ProbeHandler)
+	}
+	if sp.PeriodSeconds != 2 || sp.FailureThreshold != 30 || sp.TimeoutSeconds != 1 || sp.SuccessThreshold != 1 {
+		t.Fatalf("StartupProbe timing = period %d failure %d timeout %d success %d, want 2/30/1/1",
+			sp.PeriodSeconds, sp.FailureThreshold, sp.TimeoutSeconds, sp.SuccessThreshold)
+	}
+	if c.LivenessProbe == nil || c.LivenessProbe.TCPSocket == nil || c.LivenessProbe.TCPSocket.Port.String() != "http" {
+		t.Fatalf("LivenessProbe changed: %+v", c.LivenessProbe)
+	}
+	if c.ReadinessProbe == nil || c.ReadinessProbe.HTTPGet == nil || c.ReadinessProbe.HTTPGet.Path != "/ready" {
+		t.Fatalf("ReadinessProbe changed: %+v", c.ReadinessProbe)
+	}
+	// The stage initContainer must not inherit probes.
+	if dep.Spec.Template.Spec.InitContainers[0].StartupProbe != nil {
+		t.Fatal("stage initContainer must not have a StartupProbe")
+	}
+}
+
+func TestResolveResourcesAutoStageMemory(t *testing.T) {
+	qty := func(s string) *intstr.IntOrString { return ptr.To(intstr.FromString(s)) }
+	memLimit := func(res resolvedResources) string {
+		q, ok := res.stage.Limits[corev1.ResourceMemory]
+		if !ok {
+			return ""
+		}
+		return q.String()
+	}
+
+	t.Run("default appDir keeps the 256Mi default", func(t *testing.T) {
+		worker := baseWorkerForDeployment()
+		res, err := resolveResources(worker, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := memLimit(res); got != "256Mi" {
+			t.Fatalf("stage memory limit = %q, want 256Mi", got)
+		}
+	})
+
+	t.Run("appDirSizeLimit 256Mi auto-sizes to 320Mi", func(t *testing.T) {
+		worker := baseWorkerForDeployment()
+		worker.Spec.Runtime = &v1alpha1.WorkerRuntime{AppDirSizeLimit: qty("256Mi")}
+		res, err := resolveResources(worker, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := memLimit(res); got != "320Mi" {
+			t.Fatalf("stage memory limit = %q, want 320Mi (256Mi appDir + 64Mi auto margin)", got)
+		}
+		if got := res.stage.Requests[corev1.ResourceMemory]; got.String() != "64Mi" {
+			t.Fatalf("stage memory request = %q, want 64Mi Burstable", got.String())
+		}
+	})
+
+	t.Run("explicit user limit at the 32Mi floor stays accepted", func(t *testing.T) {
+		worker := baseWorkerForDeployment()
+		worker.Spec.Runtime = &v1alpha1.WorkerRuntime{
+			AppDirSizeLimit: qty("256Mi"),
+			StageResources:  &v1alpha1.ResourceRequirements{Limits: map[string]intstr.IntOrString{"memory": intstr.FromString("288Mi")}},
+		}
+		res, err := resolveResources(worker, "")
+		if err != nil {
+			t.Fatalf("explicit appDir+32Mi limit must stay accepted: %v", err)
+		}
+		if got := memLimit(res); got != "288Mi" {
+			t.Fatalf("stage memory limit = %q, want the explicit 288Mi", got)
+		}
+	})
+
+	t.Run("explicit user request above the auto limit without a limit is preserved", func(t *testing.T) {
+		worker := baseWorkerForDeployment()
+		worker.Spec.Runtime = &v1alpha1.WorkerRuntime{
+			AppDirSizeLimit: qty("256Mi"),
+			StageResources:  &v1alpha1.ResourceRequirements{Requests: map[string]intstr.IntOrString{"memory": intstr.FromString("1Gi")}},
+		}
+		res, err := resolveResources(worker, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := res.stage.Limits[corev1.ResourceMemory]; ok {
+			t.Fatalf("user request 1Gi above auto limit must stay without a limit, got %+v", res.stage.Limits)
+		}
+		if got := res.stage.Requests[corev1.ResourceMemory]; got.String() != "1Gi" {
+			t.Fatalf("stage memory request = %q, want 1Gi", got.String())
+		}
+	})
+}
+
+func TestBuildDeploymentSchedulingFields(t *testing.T) {
+	scheme := deploymentTestScheme(t)
+	store := &v1alpha1.ClusterStore{
+		ObjectMeta: metav1.ObjectMeta{Name: "primary"},
+		Spec:       v1alpha1.ClusterStoreSpec{Bucket: "s3://my-bucket"},
+	}
+	build := func(t *testing.T, worker *v1alpha1.Worker) *appsv1.Deployment {
+		t.Helper()
+		res, err := resolveResources(worker, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dep, err := BuildDeployment(worker, store, "s3://my-bucket/prod/payments/", projectedSources{valid: true}, testRuntime, res, "", scheme)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dep
+	}
+
+	t.Run("podLabels merge onto the template only, never selectors", func(t *testing.T) {
+		worker := baseWorkerForDeployment()
+		worker.Spec.Runtime = &v1alpha1.WorkerRuntime{
+			PodLabels: map[string]string{
+				"example.com/team":    "payments",
+				"kworkerd.io/spoofed": "true",
+				"app.kubernetes.io/x": "true",
+			},
+		}
+		// resolveResources rejects reserved prefixes, so build the resources
+		// from a clean worker to exercise the defensive strip in
+		// BuildDeployment itself (defense-in-depth behind the validation).
+		res, err := resolveResources(baseWorkerForDeployment(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dep, err := BuildDeployment(worker, store, "s3://my-bucket/prod/payments/", projectedSources{valid: true}, testRuntime, res, "", scheme)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpl := dep.Spec.Template.Labels
+		if tpl["example.com/team"] != "payments" {
+			t.Fatalf("template labels = %v", tpl)
+		}
+		if _, ok := tpl["kworkerd.io/spoofed"]; ok {
+			t.Fatalf("reserved kworkerd.io/ label was not stripped: %v", tpl)
+		}
+		if _, ok := tpl["app.kubernetes.io/x"]; ok {
+			t.Fatalf("reserved app.kubernetes.io/ label was not stripped: %v", tpl)
+		}
+		operator := podLabels(worker)
+		for k, v := range operator {
+			if tpl[k] != v {
+				t.Fatalf("template lost operator label %s=%s: %v", k, v, tpl)
+			}
+			if dep.Spec.Selector.MatchLabels[k] != v {
+				t.Fatalf("Deployment selector changed: %v", dep.Spec.Selector.MatchLabels)
+			}
+		}
+		if len(dep.Spec.Selector.MatchLabels) != len(operator) {
+			t.Fatalf("Deployment selector gained user labels: %v", dep.Spec.Selector.MatchLabels)
+		}
+	})
+
+	t.Run("affinity and priorityClassName land on the Deployment PodSpec only", func(t *testing.T) {
+		worker := baseWorkerForDeployment()
+		worker.Spec.Runtime = &v1alpha1.WorkerRuntime{
+			Affinity: &corev1.Affinity{
+				NodeAffinity: &corev1.NodeAffinity{
+					RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+						NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+							MatchExpressions: []corev1.NodeSelectorRequirement{{
+								Key: "kubernetes.io/os", Operator: corev1.NodeSelectorOpIn, Values: []string{"linux"},
+							}},
+						}},
+					},
+				},
+			},
+			PriorityClassName: ptr.To("high-priority"),
+		}
+		dep := build(t, worker)
+		ps := dep.Spec.Template.Spec
+		if ps.Affinity == nil || ps.Affinity.NodeAffinity == nil ||
+			ps.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil ||
+			len(ps.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms) != 1 {
+			t.Fatalf("Affinity = %+v", ps.Affinity)
+		}
+		if ps.PriorityClassName != "high-priority" {
+			t.Fatalf("PriorityClassName = %q", ps.PriorityClassName)
+		}
+	})
+
+	t.Run("user topologySpreadConstraints replace the default and default a nil selector", func(t *testing.T) {
+		worker := baseWorkerForDeployment()
+		worker.Spec.Runtime = &v1alpha1.WorkerRuntime{
+			TopologySpreadConstraints: []corev1.TopologySpreadConstraint{
+				{
+					MaxSkew:           2,
+					TopologyKey:       "topology.kubernetes.io/zone",
+					WhenUnsatisfiable: corev1.DoNotSchedule,
+				},
+				{
+					MaxSkew:           1,
+					TopologyKey:       "kubernetes.io/hostname",
+					WhenUnsatisfiable: corev1.ScheduleAnyway,
+					LabelSelector:     &metav1.LabelSelector{MatchLabels: map[string]string{"example.com/team": "payments"}},
+				},
+			},
+		}
+		dep := build(t, worker)
+		tsc := dep.Spec.Template.Spec.TopologySpreadConstraints
+		if len(tsc) != 2 {
+			t.Fatalf("TopologySpreadConstraints = %+v, want the 2 user constraints", tsc)
+		}
+		if tsc[0].MaxSkew != 2 || tsc[0].TopologyKey != "topology.kubernetes.io/zone" || tsc[0].WhenUnsatisfiable != corev1.DoNotSchedule {
+			t.Fatalf("constraint 0 = %+v", tsc[0])
+		}
+		// Nil selector defaults to the operator pod labels.
+		want := podLabels(worker)
+		if tsc[0].LabelSelector == nil || len(tsc[0].LabelSelector.MatchLabels) != len(want) {
+			t.Fatalf("constraint 0 LabelSelector = %+v, want operator labels %v", tsc[0].LabelSelector, want)
+		}
+		for k, v := range want {
+			if tsc[0].LabelSelector.MatchLabels[k] != v {
+				t.Fatalf("constraint 0 LabelSelector = %v, want %v", tsc[0].LabelSelector.MatchLabels, want)
+			}
+		}
+		if tsc[1].LabelSelector == nil || tsc[1].LabelSelector.MatchLabels["example.com/team"] != "payments" {
+			t.Fatalf("constraint 1 must keep its explicit selector: %+v", tsc[1].LabelSelector)
+		}
+	})
+
+	t.Run("default hostname+zone spread still applies without user constraints", func(t *testing.T) {
+		worker := baseWorkerForDeployment()
+		dep := build(t, worker)
+		tsc := dep.Spec.Template.Spec.TopologySpreadConstraints
+		if len(tsc) != 2 || tsc[0].TopologyKey != "kubernetes.io/hostname" || tsc[1].TopologyKey != "topology.kubernetes.io/zone" {
+			t.Fatalf("default TopologySpreadConstraints = %+v", tsc)
+		}
+	})
+}
+
+func TestBuildDeploymentRolloutMaxSurge(t *testing.T) {
+	scheme := deploymentTestScheme(t)
+	store := &v1alpha1.ClusterStore{
+		ObjectMeta: metav1.ObjectMeta{Name: "primary"},
+		Spec:       v1alpha1.ClusterStoreSpec{Bucket: "s3://my-bucket"},
+	}
+	build := func(t *testing.T, worker *v1alpha1.Worker) *appsv1.Deployment {
+		t.Helper()
+		res, err := resolveResources(worker, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dep, err := BuildDeployment(worker, store, "s3://my-bucket/prod/payments/", projectedSources{valid: true}, testRuntime, res, "", scheme)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dep
+	}
+
+	t.Run("default maxSurge 1 with maxUnavailable locked to 0", func(t *testing.T) {
+		dep := build(t, baseWorkerForDeployment())
+		ru := dep.Spec.Strategy.RollingUpdate
+		if ru == nil || ru.MaxSurge == nil || ru.MaxSurge.IntVal != 1 {
+			t.Fatalf("MaxSurge = %+v, want 1", ru)
+		}
+		if ru.MaxUnavailable == nil || ru.MaxUnavailable.IntVal != 0 {
+			t.Fatalf("MaxUnavailable = %+v, want locked 0", ru.MaxUnavailable)
+		}
+	})
+
+	t.Run("user maxSurge overrides while maxUnavailable stays 0", func(t *testing.T) {
+		worker := baseWorkerForDeployment()
+		worker.Spec.Runtime = &v1alpha1.WorkerRuntime{
+			Rollout: &v1alpha1.WorkerRolloutConfig{MaxSurge: ptr.To(intstr.FromString("25%"))},
+		}
+		dep := build(t, worker)
+		ru := dep.Spec.Strategy.RollingUpdate
+		if ru.MaxSurge == nil || ru.MaxSurge.String() != "25%" {
+			t.Fatalf("MaxSurge = %+v, want 25%%", ru.MaxSurge)
+		}
+		if ru.MaxUnavailable == nil || ru.MaxUnavailable.IntVal != 0 {
+			t.Fatalf("MaxUnavailable = %+v, want locked 0", ru.MaxUnavailable)
+		}
+	})
+}
+
+func TestBuildDeploymentS3AddressingEnv(t *testing.T) {
+	scheme := deploymentTestScheme(t)
+	build := func(t *testing.T, store *v1alpha1.ClusterStore) *appsv1.Deployment {
+		t.Helper()
+		worker := baseWorkerForDeployment()
+		res, err := resolveResources(worker, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dep, err := BuildDeployment(worker, store, "s3://my-bucket/prod/payments/", projectedSources{valid: true}, testRuntime, res, "", scheme)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dep
+	}
+	envValue := func(dep *appsv1.Deployment, name string) (string, bool) {
+		for _, e := range dep.Spec.Template.Spec.Containers[0].Env {
+			if e.Name == name {
+				return e.Value, true
+			}
+		}
+		return "", false
+	}
+	style := func(s string) *v1alpha1.ClusterStoreS3Config {
+		return &v1alpha1.ClusterStoreS3Config{AddressingStyle: ptr.To(s)}
+	}
+
+	t.Run("Auto omits the env var for v0.2.0 parity", func(t *testing.T) {
+		for _, store := range []*v1alpha1.ClusterStore{
+			{Spec: v1alpha1.ClusterStoreSpec{Bucket: "s3://my-bucket"}},
+			{Spec: v1alpha1.ClusterStoreSpec{Bucket: "s3://my-bucket", S3: style("Auto")}},
+			{Spec: v1alpha1.ClusterStoreSpec{Bucket: "s3://my-bucket", Endpoint: ptr.To("https://s3.example.test")}},
+		} {
+			dep := build(t, store)
+			if v, ok := envValue(dep, "AWS_VIRTUAL_HOSTED_STYLE_REQUEST"); ok {
+				t.Fatalf("Auto must omit AWS_VIRTUAL_HOSTED_STYLE_REQUEST, got %q (store %+v)", v, store.Spec)
+			}
+		}
+	})
+
+	t.Run("Path sets false and VirtualHosted sets true", func(t *testing.T) {
+		dep := build(t, &v1alpha1.ClusterStore{Spec: v1alpha1.ClusterStoreSpec{Bucket: "s3://my-bucket", S3: style("Path")}})
+		if v, ok := envValue(dep, "AWS_VIRTUAL_HOSTED_STYLE_REQUEST"); !ok || v != "false" {
+			t.Fatalf("Path: AWS_VIRTUAL_HOSTED_STYLE_REQUEST = %q (present %v), want false", v, ok)
+		}
+		dep = build(t, &v1alpha1.ClusterStore{Spec: v1alpha1.ClusterStoreSpec{Bucket: "s3://my-bucket", Endpoint: ptr.To("https://s3.example.test"), S3: style("VirtualHosted")}})
+		if v, ok := envValue(dep, "AWS_VIRTUAL_HOSTED_STYLE_REQUEST"); !ok || v != "true" {
+			t.Fatalf("VirtualHosted: AWS_VIRTUAL_HOSTED_STYLE_REQUEST = %q (present %v), want true", v, ok)
+		}
+	})
+
+	t.Run("gs stores never get the env var", func(t *testing.T) {
+		dep := build(t, &v1alpha1.ClusterStore{Spec: v1alpha1.ClusterStoreSpec{Bucket: "gs://my-bucket", S3: style("Path")}})
+		if v, ok := envValue(dep, "AWS_VIRTUAL_HOSTED_STYLE_REQUEST"); ok {
+			t.Fatalf("gs store must not get AWS_VIRTUAL_HOSTED_STYLE_REQUEST, got %q", v)
+		}
+	})
+}
+
+func TestResolveResourcesSchedulingValidation(t *testing.T) {
+	qty := func(s string) *intstr.IntOrString { return ptr.To(intstr.FromString(s)) }
+	cases := []struct {
+		name    string
+		rt      *v1alpha1.WorkerRuntime
+		wantErr string
+	}{
+		{name: "podLabels valid", rt: &v1alpha1.WorkerRuntime{PodLabels: map[string]string{"example.com/team": "payments"}}},
+		{name: "podLabels reserved kworkerd.io prefix", rt: &v1alpha1.WorkerRuntime{PodLabels: map[string]string{"kworkerd.io/x": "1"}}, wantErr: "reserved"},
+		{name: "podLabels reserved app.kubernetes.io prefix", rt: &v1alpha1.WorkerRuntime{PodLabels: map[string]string{"app.kubernetes.io/x": "1"}}, wantErr: "reserved"},
+		{name: "podLabels invalid key", rt: &v1alpha1.WorkerRuntime{PodLabels: map[string]string{"bad key": "1"}}, wantErr: "not a qualified name"},
+		{name: "podLabels invalid value", rt: &v1alpha1.WorkerRuntime{PodLabels: map[string]string{"example.com/x": "bad value!"}}, wantErr: "not a valid label value"},
+		{name: "service annotations valid", rt: &v1alpha1.WorkerRuntime{Service: &v1alpha1.WorkerServiceConfig{Annotations: map[string]string{"example.com/lb": "true"}}}},
+		{name: "service annotations reserved prefix", rt: &v1alpha1.WorkerRuntime{Service: &v1alpha1.WorkerServiceConfig{Annotations: map[string]string{"kworkerd.io/x": "1"}}}, wantErr: "reserved"},
+		{name: "service annotations invalid key", rt: &v1alpha1.WorkerRuntime{Service: &v1alpha1.WorkerServiceConfig{Annotations: map[string]string{"bad key": "1"}}}, wantErr: "not a qualified name"},
+		{name: "pdb both set", rt: &v1alpha1.WorkerRuntime{PDB: &v1alpha1.WorkerPDBConfig{MinAvailable: qty("1"), MaxUnavailable: qty("1")}}, wantErr: "mutually exclusive"},
+		{name: "pdb minAvailable negative", rt: &v1alpha1.WorkerRuntime{PDB: &v1alpha1.WorkerPDBConfig{MinAvailable: ptr.To(intstr.FromInt32(-1))}}, wantErr: "must not be negative"},
+		{name: "pdb minAvailable bad percent", rt: &v1alpha1.WorkerRuntime{PDB: &v1alpha1.WorkerPDBConfig{MinAvailable: qty("101%")}}, wantErr: "percentage"},
+		{name: "pdb minAvailable zero percent accepted", rt: &v1alpha1.WorkerRuntime{PDB: &v1alpha1.WorkerPDBConfig{MinAvailable: qty("0%")}}},
+		{name: "pdb maxUnavailable 100 percent accepted", rt: &v1alpha1.WorkerRuntime{PDB: &v1alpha1.WorkerPDBConfig{MaxUnavailable: qty("100%")}}},
+		{name: "pdb maxUnavailable malformed", rt: &v1alpha1.WorkerRuntime{PDB: &v1alpha1.WorkerPDBConfig{MaxUnavailable: qty("abc")}}, wantErr: "percentage"},
+		{name: "rollout maxSurge valid int", rt: &v1alpha1.WorkerRuntime{Rollout: &v1alpha1.WorkerRolloutConfig{MaxSurge: ptr.To(intstr.FromInt32(3))}}},
+		{name: "rollout maxSurge valid percent", rt: &v1alpha1.WorkerRuntime{Rollout: &v1alpha1.WorkerRolloutConfig{MaxSurge: qty("100%")}}},
+		{name: "rollout maxSurge zero int", rt: &v1alpha1.WorkerRuntime{Rollout: &v1alpha1.WorkerRolloutConfig{MaxSurge: ptr.To(intstr.FromInt32(0))}}, wantErr: "at least 1"},
+		{name: "rollout maxSurge negative", rt: &v1alpha1.WorkerRuntime{Rollout: &v1alpha1.WorkerRolloutConfig{MaxSurge: ptr.To(intstr.FromInt32(-2))}}, wantErr: "at least 1"},
+		{name: "rollout maxSurge zero percent", rt: &v1alpha1.WorkerRuntime{Rollout: &v1alpha1.WorkerRolloutConfig{MaxSurge: qty("0%")}}, wantErr: "percentage"},
+		{name: "rollout maxSurge over 100 percent", rt: &v1alpha1.WorkerRuntime{Rollout: &v1alpha1.WorkerRolloutConfig{MaxSurge: qty("101%")}}, wantErr: "percentage"},
+		{name: "rollout maxSurge malformed", rt: &v1alpha1.WorkerRuntime{Rollout: &v1alpha1.WorkerRolloutConfig{MaxSurge: qty("lots")}}, wantErr: "percentage"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			worker := baseWorkerForDeployment()
+			worker.Spec.Runtime = tc.rt
+			_, err := resolveResources(worker, "")
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("resolveResources err = %v, want substring %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
 }

@@ -1434,3 +1434,85 @@ func TestPurgeAlreadyExistsAndTerminatingNSAndFail(t *testing.T) {
 		}
 	})
 }
+
+func TestPurgeS3AddressingStyleFlag(t *testing.T) {
+	ns := newPurgeWorkerNS(t)
+	credsNS := newPurgeCredsNS(t)
+
+	newStyleStore := func(t *testing.T, style *string) *v1alpha1.ClusterStore {
+		t.Helper()
+		name := envtest.UniqueName("purge-style-s")
+		store := &v1alpha1.ClusterStore{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec:       v1alpha1.ClusterStoreSpec{Bucket: "s3://" + name},
+		}
+		if style != nil {
+			store.Spec.S3 = &v1alpha1.ClusterStoreS3Config{AddressingStyle: style}
+		}
+		if err := direct.Create(t.Context(), store); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			current := &v1alpha1.ClusterStore{}
+			if err := direct.Get(context.Background(), apitypes.NamespacedName{Name: name}, current); err != nil {
+				return
+			}
+			if len(current.Finalizers) > 0 {
+				patch := ctrlclient.MergeFrom(current.DeepCopy())
+				current.Finalizers = nil
+				_ = direct.Patch(context.Background(), current, patch)
+			}
+			_ = direct.Delete(context.Background(), current)
+		})
+		setStoreReady(t, direct, store)
+		return store
+	}
+
+	runPurgeFlow := func(t *testing.T, store *v1alpha1.ClusterStore, workerName string) []string {
+		t.Helper()
+		r := newPurgeReconciler(credsNS, false)
+		w := createTestWorker(t, direct, ns, workerName, store.Name, func(w *v1alpha1.Worker) {
+			w.Spec.Storage.DeletionPolicy = ptr.To("Purge")
+		})
+		_, w = reconcileDepWorker(t, r, w)
+		if err := direct.Delete(t.Context(), w); err != nil {
+			t.Fatal(err)
+		}
+		_, w = reconcileDepWorker(t, r, w)
+		dep := &appsv1.Deployment{}
+		if err := direct.Get(t.Context(), apitypes.NamespacedName{Namespace: ns, Name: w.Name}, dep); err != nil {
+			t.Fatal(err)
+		}
+		markDepScaledToZero(t, dep)
+		_, w = reconcileDepWorker(t, r, w)
+		job := &batchv1.Job{}
+		if err := direct.Get(t.Context(), apitypes.NamespacedName{Namespace: ns, Name: controller.PurgeJobName(w)}, job); err != nil {
+			t.Fatalf("purge Job not created: %v", err)
+		}
+		return job.Spec.Template.Spec.Containers[0].Args
+	}
+
+	t.Run("path store emits the flag end to end", func(t *testing.T) {
+		args := runPurgeFlow(t, newStyleStore(t, ptr.To("Path")), "style-path-w")
+		want := "--" + stagercontract.FlagS3AddressingStyle + "=" + stagercontract.S3AddressingPath
+		if !argEqual(args, want) {
+			t.Fatalf("missing %q in purge args %v", want, args)
+		}
+	})
+
+	t.Run("virtual-hosted store emits the flag end to end", func(t *testing.T) {
+		args := runPurgeFlow(t, newStyleStore(t, ptr.To("VirtualHosted")), "style-vh-w")
+		want := "--" + stagercontract.FlagS3AddressingStyle + "=" + stagercontract.S3AddressingVirtualHosted
+		if !argEqual(args, want) {
+			t.Fatalf("missing %q in purge args %v", want, args)
+		}
+	})
+
+	t.Run("auto store omits the flag for v0.2.0 parity", func(t *testing.T) {
+		args := runPurgeFlow(t, newStyleStore(t, nil), "style-auto-w")
+		prefix := "--" + stagercontract.FlagS3AddressingStyle
+		if argPresent(args, prefix) {
+			t.Fatalf("Auto store must omit --s3-addressing-style, got %v", args)
+		}
+	})
+}

@@ -64,6 +64,21 @@ func signS3(method, host, path string, headers map[string]string, body []byte, a
 	return objstore.SignS3(method, host, path, "", headers, body, accessKey, secretKey, region, service, now)
 }
 
+// s3AddressingStyle returns the effective S3 addressing style of a store:
+// "Auto" (historical behavior: path-style with a custom endpoint,
+// virtual-hosted against AWS), "Path", or "VirtualHosted".
+func s3AddressingStyle(store *v1alpha1.ClusterStore) string {
+	if store.Spec.S3 != nil && store.Spec.S3.AddressingStyle != nil {
+		switch *store.Spec.S3.AddressingStyle {
+		case "Path":
+			return "Path"
+		case "VirtualHosted":
+			return "VirtualHosted"
+		}
+	}
+	return "Auto"
+}
+
 // Targets read the targets of a store from its spec. region is the
 // region to sign with when the store names none. roots holds the
 // certificates to trust in addition to the system roots: the CA
@@ -92,15 +107,18 @@ func Targets(store *v1alpha1.ClusterStore, region string, roots *x509.CertPool, 
 		if store.Spec.Endpoint != nil {
 			endpoint = *store.Spec.Endpoint
 		}
+		style := s3AddressingStyle(store)
 		if endpoint == "" {
 			target.Scheme, target.Host = "https", "s3."+target.Region+".amazonaws.com"
+			target.PathStyle = style == "Path"
 			return target, nil, nil
 		}
 		scheme, host, endpointPath, err := objstore.ParseEndpoint(endpoint, allowHTTP)
 		if err != nil {
 			return nil, nil, err
 		}
-		target.Scheme, target.Host, target.EndpointPath, target.PathStyle = scheme, host, endpointPath, true
+		target.Scheme, target.Host, target.EndpointPath = scheme, host, endpointPath
+		target.PathStyle = style != "VirtualHosted"
 		return target, nil, nil
 	case strings.HasPrefix(bucket, "gs://"):
 		name, base, _ := strings.Cut(strings.TrimPrefix(bucket, "gs://"), "/")

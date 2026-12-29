@@ -10,6 +10,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 
 	"github.com/av-elier/kworkerd/api/v1alpha1"
 )
@@ -242,4 +244,116 @@ func TestBuildPodDisruptionBudget(t *testing.T) {
 			t.Fatalf("Selector = %+v, want %v", pdb.Spec.Selector, wantSel)
 		}
 	}
+}
+
+func TestBuildServiceRuntimeConfig(t *testing.T) {
+	scheme := networkTestScheme(t)
+
+	t.Run("annotations, trafficDistribution, and sessionAffinity are copied", func(t *testing.T) {
+		w := baseWorkerForNetwork()
+		w.Spec.Runtime = &v1alpha1.WorkerRuntime{
+			Service: &v1alpha1.WorkerServiceConfig{
+				Annotations:         map[string]string{"example.com/lb": "true"},
+				TrafficDistribution: ptr.To("PreferClose"),
+				SessionAffinity:     ptr.To("ClientIP"),
+			},
+		}
+		svc, err := BuildService(w, scheme)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if svc.Annotations["example.com/lb"] != "true" {
+			t.Fatalf("annotations = %v", svc.Annotations)
+		}
+		if svc.Spec.TrafficDistribution == nil || *svc.Spec.TrafficDistribution != "PreferClose" {
+			t.Fatalf("TrafficDistribution = %v", svc.Spec.TrafficDistribution)
+		}
+		if svc.Spec.SessionAffinity != corev1.ServiceAffinityClientIP {
+			t.Fatalf("SessionAffinity = %q", svc.Spec.SessionAffinity)
+		}
+	})
+
+	t.Run("reserved annotation prefix is stripped defensively", func(t *testing.T) {
+		w := baseWorkerForNetwork()
+		w.Spec.Runtime = &v1alpha1.WorkerRuntime{
+			Service: &v1alpha1.WorkerServiceConfig{
+				Annotations: map[string]string{
+					"kworkerd.io/spoofed": "true",
+					"example.com/kept":    "yes",
+				},
+			},
+		}
+		svc, err := BuildService(w, scheme)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := svc.Annotations["kworkerd.io/spoofed"]; ok {
+			t.Fatalf("reserved annotation was not stripped: %v", svc.Annotations)
+		}
+		if svc.Annotations["example.com/kept"] != "yes" {
+			t.Fatalf("annotations = %v", svc.Annotations)
+		}
+	})
+
+	t.Run("nil service config leaves the Service untouched", func(t *testing.T) {
+		w := baseWorkerForNetwork()
+		w.Spec.Runtime = &v1alpha1.WorkerRuntime{}
+		svc, err := BuildService(w, scheme)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(svc.Annotations) != 0 || svc.Spec.TrafficDistribution != nil || svc.Spec.SessionAffinity != "" {
+			t.Fatalf("unexpected service tuning: annotations=%v td=%v sa=%q", svc.Annotations, svc.Spec.TrafficDistribution, svc.Spec.SessionAffinity)
+		}
+	})
+}
+
+func TestBuildPodDisruptionBudgetOverrides(t *testing.T) {
+	scheme := networkTestScheme(t)
+
+	t.Run("minAvailable override clears maxUnavailable", func(t *testing.T) {
+		w := baseWorkerForNetwork()
+		w.Spec.Runtime = &v1alpha1.WorkerRuntime{
+			PDB: &v1alpha1.WorkerPDBConfig{MinAvailable: ptr.To(intstr.FromString("50%"))},
+		}
+		pdb, err := BuildPodDisruptionBudget(w, scheme)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pdb.Spec.MinAvailable == nil || pdb.Spec.MinAvailable.String() != "50%" {
+			t.Fatalf("MinAvailable = %v", pdb.Spec.MinAvailable)
+		}
+		if pdb.Spec.MaxUnavailable != nil {
+			t.Fatalf("MaxUnavailable = %v, want nil", pdb.Spec.MaxUnavailable)
+		}
+	})
+
+	t.Run("maxUnavailable override replaces the default", func(t *testing.T) {
+		w := baseWorkerForNetwork()
+		w.Spec.Runtime = &v1alpha1.WorkerRuntime{
+			PDB: &v1alpha1.WorkerPDBConfig{MaxUnavailable: ptr.To(intstr.FromInt32(2))},
+		}
+		pdb, err := BuildPodDisruptionBudget(w, scheme)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pdb.Spec.MaxUnavailable == nil || pdb.Spec.MaxUnavailable.IntVal != 2 {
+			t.Fatalf("MaxUnavailable = %v, want 2", pdb.Spec.MaxUnavailable)
+		}
+		if pdb.Spec.MinAvailable != nil {
+			t.Fatalf("MinAvailable = %v, want nil", pdb.Spec.MinAvailable)
+		}
+	})
+
+	t.Run("empty pdb config keeps the maxUnavailable 1 default", func(t *testing.T) {
+		w := baseWorkerForNetwork()
+		w.Spec.Runtime = &v1alpha1.WorkerRuntime{PDB: &v1alpha1.WorkerPDBConfig{}}
+		pdb, err := BuildPodDisruptionBudget(w, scheme)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pdb.Spec.MaxUnavailable == nil || pdb.Spec.MaxUnavailable.IntVal != 1 || pdb.Spec.MinAvailable != nil {
+			t.Fatalf("Spec = %+v, want default maxUnavailable 1", pdb.Spec)
+		}
+	})
 }

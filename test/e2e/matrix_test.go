@@ -2014,7 +2014,7 @@ func TestE2EStagerMismatchAndImagePullBackOff(t *testing.T) {
 	createWorker(t, e, okW)
 	waitWorkerReady(t, e, ns, "ok-stg", 3*time.Minute)
 
-	// (a) Stager contract mismatch (v0.1.0 / 73f193f = ContractVersion 4 vs HEAD = 5).
+	// (a) Stager contract mismatch (v0.1.0 / 73f193f = ContractVersion 4 vs HEAD = 6).
 	if e.cfg.StagerMismatchImage != "" {
 		dumpManagerLogs(t, e, "stager-before-mismatch-swap")
 		updateManagerDeployment(t, e, func(dep *appsv1.Deployment) {

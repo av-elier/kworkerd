@@ -1693,3 +1693,508 @@ update:
   set:
     spec.storage.storeRef: prod
   expect: accept
+---
+name: worker-pod-annotations-reserved-prefix
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.podAnnotations:
+    kworkerd.io/spoofed: "true"
+expect: reject
+field: spec.runtime.podAnnotations
+message: podAnnotations keys must not use the reserved kworkerd.io/ prefix
+---
+name: worker-pod-annotations-too-many
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.podAnnotations: {}
+repeat:
+  spec.runtime.podAnnotations:
+    entries: 65
+expect: reject
+rule: schema:Worker:spec.runtime.podAnnotations:maxProperties
+field: spec.runtime.podAnnotations
+---
+name: worker-pod-labels-reserved-kworkerd-prefix
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.podLabels:
+    kworkerd.io/spoofed: "true"
+expect: reject
+field: spec.runtime.podLabels
+message: podLabels keys must not use reserved kworkerd.io/ or app.kubernetes.io/ prefixes
+---
+name: worker-pod-labels-reserved-app-kubernetes-io-prefix
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.podLabels:
+    app.kubernetes.io/spoofed: "true"
+expect: reject
+field: spec.runtime.podLabels
+message: podLabels keys must not use reserved kworkerd.io/ or app.kubernetes.io/ prefixes
+---
+name: worker-pod-labels-too-many
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.podLabels: {}
+repeat:
+  spec.runtime.podLabels:
+    entries: 33
+expect: reject
+rule: schema:Worker:spec.runtime.podLabels:maxProperties
+field: spec.runtime.podLabels
+---
+name: worker-channel-empty
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.channel: ""
+expect: reject
+rule: schema:Worker:spec.runtime.channel:minLength
+field: spec.runtime.channel
+---
+name: worker-channel-too-long
+kind: Worker
+base: worker-minimal
+repeat:
+  spec.runtime.channel:
+    count: 33
+    char: a
+expect: reject
+rule: schema:Worker:spec.runtime.channel:maxLength
+field: spec.runtime.channel
+---
+name: worker-channel-pattern
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.channel: Bad_Channel
+expect: reject
+rule: schema:Worker:spec.runtime.channel:pattern
+field: spec.runtime.channel
+---
+name: worker-priority-class-name-empty
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.priorityClassName: ""
+expect: reject
+rule: schema:Worker:spec.runtime.priorityClassName:minLength
+field: spec.runtime.priorityClassName
+---
+name: worker-priority-class-name-too-long
+kind: Worker
+base: worker-minimal
+repeat:
+  spec.runtime.priorityClassName:
+    count: 254
+    char: a
+expect: reject
+rule: schema:Worker:spec.runtime.priorityClassName:maxLength
+field: spec.runtime.priorityClassName
+---
+name: worker-priority-class-name-pattern
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.priorityClassName: Bad_Name
+expect: reject
+rule: schema:Worker:spec.runtime.priorityClassName:pattern
+field: spec.runtime.priorityClassName
+---
+name: worker-service-annotations-reserved-prefix
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.service:
+    annotations:
+      kworkerd.io/spoofed: "true"
+expect: reject
+field: spec.runtime.service.annotations
+message: service.annotations keys must not use the reserved kworkerd.io/ prefix
+---
+name: worker-service-annotations-too-many
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.service:
+    annotations: {}
+repeat:
+  spec.runtime.service.annotations:
+    entries: 33
+expect: reject
+rule: schema:Worker:spec.runtime.service.annotations:maxProperties
+field: spec.runtime.service.annotations
+---
+name: worker-service-session-affinity-enum
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.service:
+    sessionAffinity: Bogus
+expect: reject
+rule: schema:Worker:spec.runtime.service.sessionAffinity:enum
+field: spec.runtime.service.sessionAffinity
+---
+name: worker-service-traffic-distribution-enum
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.service:
+    trafficDistribution: Bogus
+expect: reject
+rule: schema:Worker:spec.runtime.service.trafficDistribution:enum
+field: spec.runtime.service.trafficDistribution
+---
+name: worker-pdb-min-and-max-unavailable
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.pdb:
+    minAvailable: 1
+    maxUnavailable: 1
+expect: reject
+field: spec.runtime.pdb
+message: pdb.minAvailable and pdb.maxUnavailable are mutually exclusive
+---
+name: worker-topology-spread-constraints-too-many
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.topologySpreadConstraints: []
+repeat:
+  spec.runtime.topologySpreadConstraints:
+    items: 9
+    template:
+      maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: ScheduleAnyway
+expect: reject
+rule: schema:Worker:spec.runtime.topologySpreadConstraints:maxItems
+field: spec.runtime.topologySpreadConstraints
+---
+name: worker-topology-spread-constraint-without-when-unsatisfiable
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+expect: reject
+rule: schema:Worker:spec.runtime.topologySpreadConstraints[]:required
+field: spec.runtime.topologySpreadConstraints.0.whenUnsatisfiable
+---
+name: worker-topology-spread-constraint-expression-without-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: ScheduleAnyway
+      labelSelector:
+        matchExpressions:
+          - operator: In
+            values: [linux]
+expect: reject
+rule: schema:Worker:spec.runtime.topologySpreadConstraints[].labelSelector.matchExpressions[]:required
+field: spec.runtime.topologySpreadConstraints.0.labelSelector.matchExpressions.0.key
+---
+name: worker-affinity-node-preferred-without-preference
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 1
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution[]:required
+field: spec.runtime.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution.0.preference
+---
+name: worker-affinity-node-preferred-expression-without-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 1
+          preference:
+            matchExpressions:
+              - operator: In
+                values: [linux]
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution[].preference.matchExpressions[]:required
+field: spec.runtime.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution.0.preference.matchExpressions.0.key
+---
+name: worker-affinity-node-preferred-field-without-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 1
+          preference:
+            matchFields:
+              - operator: In
+                values: [linux]
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution[].preference.matchFields[]:required
+field: spec.runtime.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution.0.preference.matchFields.0.key
+---
+name: worker-affinity-node-required-without-node-selector-terms
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution: {}
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution:required
+field: spec.runtime.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms
+---
+name: worker-affinity-node-required-expression-without-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - operator: In
+                values: [linux]
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[].matchExpressions[]:required
+field: spec.runtime.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms.0.matchExpressions.0.key
+---
+name: worker-affinity-node-required-field-without-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchFields:
+              - operator: In
+                values: [linux]
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[].matchFields[]:required
+field: spec.runtime.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms.0.matchFields.0.key
+---
+name: worker-affinity-pod-preferred-without-pod-affinity-term
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    podAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 1
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution[]:required
+field: spec.runtime.affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution.0.podAffinityTerm
+---
+name: worker-affinity-pod-preferred-term-without-topology-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    podAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 1
+          podAffinityTerm: {}
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution[].podAffinityTerm:required
+field: spec.runtime.affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution.0.podAffinityTerm.topologyKey
+---
+name: worker-affinity-pod-preferred-label-expression-without-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    podAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 1
+          podAffinityTerm:
+            topologyKey: kubernetes.io/hostname
+            labelSelector:
+              matchExpressions:
+                - operator: In
+                  values: [linux]
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution[].podAffinityTerm.labelSelector.matchExpressions[]:required
+field: spec.runtime.affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution.0.podAffinityTerm.labelSelector.matchExpressions.0.key
+---
+name: worker-affinity-pod-preferred-namespace-expression-without-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    podAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 1
+          podAffinityTerm:
+            topologyKey: kubernetes.io/hostname
+            namespaceSelector:
+              matchExpressions:
+                - operator: In
+                  values: [linux]
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution[].podAffinityTerm.namespaceSelector.matchExpressions[]:required
+field: spec.runtime.affinity.podAffinity.preferredDuringSchedulingIgnoredDuringExecution.0.podAffinityTerm.namespaceSelector.matchExpressions.0.key
+---
+name: worker-affinity-pod-required-term-without-topology-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    podAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - {}
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution[]:required
+field: spec.runtime.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution.0.topologyKey
+---
+name: worker-affinity-pod-required-label-expression-without-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    podAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchExpressions:
+              - operator: In
+                values: [linux]
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution[].labelSelector.matchExpressions[]:required
+field: spec.runtime.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution.0.labelSelector.matchExpressions.0.key
+---
+name: worker-affinity-pod-required-namespace-expression-without-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    podAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - topologyKey: kubernetes.io/hostname
+          namespaceSelector:
+            matchExpressions:
+              - operator: In
+                values: [linux]
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution[].namespaceSelector.matchExpressions[]:required
+field: spec.runtime.affinity.podAffinity.requiredDuringSchedulingIgnoredDuringExecution.0.namespaceSelector.matchExpressions.0.key
+---
+name: worker-affinity-pod-anti-preferred-without-pod-affinity-term
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 1
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[]:required
+field: spec.runtime.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution.0.podAffinityTerm
+---
+name: worker-affinity-pod-anti-preferred-term-without-topology-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 1
+          podAffinityTerm: {}
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[].podAffinityTerm:required
+field: spec.runtime.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution.0.podAffinityTerm.topologyKey
+---
+name: worker-affinity-pod-anti-preferred-label-expression-without-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 1
+          podAffinityTerm:
+            topologyKey: kubernetes.io/hostname
+            labelSelector:
+              matchExpressions:
+                - operator: In
+                  values: [linux]
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[].podAffinityTerm.labelSelector.matchExpressions[]:required
+field: spec.runtime.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution.0.podAffinityTerm.labelSelector.matchExpressions.0.key
+---
+name: worker-affinity-pod-anti-preferred-namespace-expression-without-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 1
+          podAffinityTerm:
+            topologyKey: kubernetes.io/hostname
+            namespaceSelector:
+              matchExpressions:
+                - operator: In
+                  values: [linux]
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution[].podAffinityTerm.namespaceSelector.matchExpressions[]:required
+field: spec.runtime.affinity.podAntiAffinity.preferredDuringSchedulingIgnoredDuringExecution.0.podAffinityTerm.namespaceSelector.matchExpressions.0.key
+---
+name: worker-affinity-pod-anti-required-term-without-topology-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - {}
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[]:required
+field: spec.runtime.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution.0.topologyKey
+---
+name: worker-affinity-pod-anti-required-label-expression-without-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchExpressions:
+              - operator: In
+                values: [linux]
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[].labelSelector.matchExpressions[]:required
+field: spec.runtime.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution.0.labelSelector.matchExpressions.0.key
+---
+name: worker-affinity-pod-anti-required-namespace-expression-without-key
+kind: Worker
+base: worker-minimal
+set:
+  spec.runtime.affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - topologyKey: kubernetes.io/hostname
+          namespaceSelector:
+            matchExpressions:
+              - operator: In
+                values: [linux]
+expect: reject
+rule: schema:Worker:spec.runtime.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[].namespaceSelector.matchExpressions[]:required
+field: spec.runtime.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution.0.namespaceSelector.matchExpressions.0.key

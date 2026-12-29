@@ -665,6 +665,14 @@ func BuildPurgeJob(worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, bucket
 		if store.Spec.Region != nil && *store.Spec.Region != "" {
 			args = append(args, "--"+stagercontract.FlagRegion+"="+*store.Spec.Region)
 		}
+		// Explicit addressing style override (Block 12.6); Auto omits the flag
+		// for 100% v0.2.0 parity.
+		switch s3AddressingStyle(store) {
+		case "Path":
+			args = append(args, "--"+stagercontract.FlagS3AddressingStyle+"="+stagercontract.S3AddressingPath)
+		case "VirtualHosted":
+			args = append(args, "--"+stagercontract.FlagS3AddressingStyle+"="+stagercontract.S3AddressingVirtualHosted)
+		}
 		if store.Spec.CABundleConfigMapRef != nil {
 			volumes = append(volumes, corev1.Volume{
 				Name: "store-ca",
