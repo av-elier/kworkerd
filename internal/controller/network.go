@@ -59,7 +59,8 @@ func BuildService(worker *v1alpha1.Worker, scheme *runtime.Scheme) (*corev1.Serv
 			}
 		}
 		if rt.Service.TrafficDistribution != nil {
-			// Kubernetes 1.33+; older API servers prune the field.
+			// Kubernetes 1.33+; older API servers refuse client-side SSA
+			// apply because the field is absent from their OpenAPI schema.
 			svc.Spec.TrafficDistribution = ptr.To(*rt.Service.TrafficDistribution)
 		}
 		if rt.Service.SessionAffinity != nil {

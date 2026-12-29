@@ -2120,7 +2120,7 @@ func TestE2EManagerUpgradeFromPrev(t *testing.T) {
 	createWorker(t, e, upgB)
 	waitWorkerReady(t, e, ns, "upg-b", 3*time.Minute)
 
-	// Upgrade manager + stager back to HEAD (ContractVersion 4 -> 5).
+	// Upgrade manager + stager back to HEAD (ContractVersion 4 -> 6).
 	dumpManagerLogs(t, e, "upgrade-before-head-swap")
 	updateManagerDeployment(t, e, func(dep *appsv1.Deployment) {
 		c := &dep.Spec.Template.Spec.Containers[0]

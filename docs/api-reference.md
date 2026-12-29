@@ -250,7 +250,7 @@ Flags accepted by `cmd/manager` (`kworkerd-manager`):
 | :--- | :--- | :--- |
 | `--workerd-image` | *(required)* | Digest-pinned `cloudflare/workerd` runtime image (`repository[:tag]@sha256:<64-hex>`) |
 | `--workerd-image-channels` | `""` | Optional comma-separated `<channel>=<digest-ref>` pairs (max `16`; channel names `^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`; each ref digest-pinned like `--workerd-image`) mapping `spec.runtime.channel` to the workerd image its fleet tracks; `stable` defaults to `--workerd-image`, and a `stable=` entry that conflicts with it is refused |
-| `--stager-image` | *(required)* | Digest-pinned `kworkerd-stager` init/purge image (`ContractVersion = 5`; upgrade with or before manager) |
+| `--stager-image` | *(required)* | Digest-pinned `kworkerd-stager` init/purge image (`ContractVersion = 6`; upgrade with or before manager) |
 | `--system-namespace` | *(required)* | Controller namespace holding `kworkerd-hmac-key` and leader-election `Lease` (must differ from `--credentials-secret-namespace`) |
 | `--credentials-secret-namespace` | `kworkerd-system` | Single permitted namespace for `ClusterStore` `credentialsSecretRef` and `caBundleConfigMapRef` |
 | `--store-probe-interval` | `60s` | Periodic static-credential `ClusterStore` probe interval and fallback requeue for unwatched `Worker` states (`0` disables periodic probe, or `>= 5s`) |

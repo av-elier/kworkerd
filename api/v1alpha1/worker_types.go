@@ -489,9 +489,9 @@ type WorkerRuntime struct {
 	// replacement is ready.
 	Rollout *WorkerRolloutConfig `json:"rollout,omitempty"`
 
-	// workerd image channel this fleet tracks (e.g. stable). Declared here so
-	// the CRD schema carries it; the operator wiring of --workerd-image-channels
-	// and the RuntimeChannelNotFound condition arrive with the runtime batch.
+	// workerd image channel this fleet tracks (e.g. stable), resolved via the
+	// operator --workerd-image-channels flag. Unknown channels fail closed
+	// with InputsReady=False/RuntimeChannelNotFound.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`

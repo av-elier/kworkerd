@@ -235,6 +235,13 @@ func TestStoreProbeDurationObserved(t *testing.T) {
 // result and carries no Worker label, so a deleted Worker never leaks a
 // series.
 func TestPurgeTotalHasNoWorkerLabel(t *testing.T) {
+	// All three bounded outcomes are pre-initialized at 0 in init() so
+	// increase(kworkerd_purge_total{result="failed"}[15m]) sees the first failure.
+	for _, result := range []string{"succeeded", "failed", "skipped"} {
+		if _, found := findCounter(gatherFamily(t, "kworkerd_purge_total"), map[string]string{"result": result}); !found {
+			t.Errorf("kworkerd_purge_total{result=%s} is not pre-initialized", result)
+		}
+	}
 	before, _ := findCounter(gatherFamily(t, "kworkerd_purge_total"), map[string]string{"result": "failed"})
 	recordPurgeResult("failed")
 	after, found := findCounter(gatherFamily(t, "kworkerd_purge_total"), map[string]string{"result": "failed"})

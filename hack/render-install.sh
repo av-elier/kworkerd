@@ -265,10 +265,10 @@ validate_digest_image "--workerd-image" "${WORKERD_IMAGE}"
 # is then validated by validate_digest_image, exactly like --workerd-image.
 if [ "${SEEN_CHANNELS}" -eq 1 ]; then
   check_single_line "--workerd-image-channels" "${WORKERD_CHANNELS}"
-  python3 - "${WORKERD_CHANNELS}" <<'PY'
-import re, sys
-raw = sys.argv[1]
-if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in raw):
+  python3 - "${WORKERD_CHANNELS}" "${WORKERD_IMAGE}" <<'PY'
+import re, sys, unicodedata
+raw, default_stable = sys.argv[1], sys.argv[2]
+if any(c.isspace() or unicodedata.category(c) == "Cc" for c in raw):
     raise SystemExit(f"FATAL: --workerd-image-channels contains whitespace or control characters: {raw!r}")
 items = raw.split(",")
 if len(items) > 16:
@@ -288,6 +288,8 @@ for item in items:
     seen.add(name)
     if ref == "":
         raise SystemExit(f"FATAL: --workerd-image-channels channel {name!r} has an empty image reference")
+    if name == "stable" and default_stable and ref != default_stable:
+        raise SystemExit(f"FATAL: --workerd-image-channels stable={ref!r} conflicts with --workerd-image={default_stable!r}")
 PY
   IFS=',' read -ra CHANNEL_ENTRIES <<< "${WORKERD_CHANNELS}"
   for entry in "${CHANNEL_ENTRIES[@]}"; do

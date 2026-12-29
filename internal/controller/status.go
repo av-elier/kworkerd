@@ -145,6 +145,7 @@ func WriteStatus(ctx context.Context, c ctrlclient.Client, object ctrlclient.Obj
 		uw := updated.(*v1alpha1.Worker)
 		w.Status.StoreName = uw.Status.StoreName
 		w.Status.BucketPrefix = uw.Status.BucketPrefix
+		w.Status.ReconciledRevision = uw.Status.ReconciledRevision
 	}
 	object.SetResourceVersion(updated.GetResourceVersion())
 	return true, nil

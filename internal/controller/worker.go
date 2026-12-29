@@ -1068,10 +1068,6 @@ func (r *WorkerReconciler) applyProjection(ctx context.Context, worker *v1alpha1
 		}
 		r.clearKnownProjection(snap.kind, snap.ns, snap.name)
 		r.memoStore(mk, worker.GetUID(), created.GetUID(), created.GetResourceVersion(), specHash)
-		// The write executed (it was not memo-skipped): the projected
-		// credentials changed.
-		emitEvent(r.recorder, worker, EventTypeNormal, EventReasonCredentialsRotated,
-			fmt.Sprintf("projected %s %s/%s of Worker %s/%s", snap.kind, snap.ns, snap.name, worker.GetNamespace(), worker.GetName()))
 		return nil, nil
 	}
 	if snap.state != Managed || !snap.controlled {
@@ -1110,8 +1106,10 @@ func (r *WorkerReconciler) applyProjection(ctx context.Context, worker *v1alpha1
 	if patchErr == nil {
 		r.clearKnownProjection(snap.kind, snap.ns, snap.name)
 		r.memoStore(mk, worker.GetUID(), target.GetUID(), target.GetResourceVersion(), specHash)
-		emitEvent(r.recorder, worker, EventTypeNormal, EventReasonCredentialsRotated,
-			fmt.Sprintf("projected %s %s/%s of Worker %s/%s", snap.kind, snap.ns, snap.name, worker.GetNamespace(), worker.GetName()))
+		if snap.kind == "Secret" {
+			emitEvent(r.recorder, worker, EventTypeNormal, EventReasonCredentialsRotated,
+				fmt.Sprintf("updated %s %s/%s of Worker %s/%s", snap.kind, snap.ns, snap.name, worker.GetNamespace(), worker.GetName()))
+		}
 		return nil, nil
 	}
 	r.memoDelete(mk)

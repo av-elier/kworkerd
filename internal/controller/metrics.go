@@ -66,6 +66,12 @@ func init() {
 		workerInfo, workerReady, workerPhase,
 		storeBucketReachable, storeProbeDuration, purgeTotal,
 	)
+	// Pre-initialize the three bounded purge outcomes so Prometheus
+	// increase(kworkerd_purge_total{result="failed"}[15m]) sees the very
+	// first failure (0 -> 1) after a manager start or restart.
+	for _, result := range []string{"succeeded", "failed", "skipped"} {
+		purgeTotal.WithLabelValues(result).Add(0)
+	}
 }
 
 // workerPhases is every phase a Worker metric series can carry.
@@ -203,8 +209,8 @@ func observeStoreMetrics(store *v1alpha1.ClusterStore) {
 func observeStoreProbe(store *v1alpha1.ClusterStore, result string, seconds float64) {
 	name := store.GetName()
 	provider := providerOf(store)
-	storeProbeDuration.WithLabelValues(name, provider, result).Observe(seconds)
 	storeMetricState.mu.Lock()
+	storeProbeDuration.WithLabelValues(name, provider, result).Observe(seconds)
 	storeMetricState.probed[name] = true
 	storeMetricState.mu.Unlock()
 }

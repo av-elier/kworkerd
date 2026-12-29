@@ -515,6 +515,11 @@ func TestRenderInstallValidationFailures(t *testing.T) {
 			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--workerd-image-channels", "canary=" + testWkdCanaryImg + ",canary=" + testWkdImg},
 		},
 		{
+			name: "workerd image channels conflicting stable",
+			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--workerd-image-channels", "stable=" + testWkdCanaryImg},
+		},
+		{
 			name: "workerd image channels invalid name",
 			env:  []string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
 			args: []string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--workerd-image-channels", "Canary=" + testWkdCanaryImg},

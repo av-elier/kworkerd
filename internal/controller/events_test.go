@@ -9,6 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/av-elier/kworkerd/api/v1alpha1"
 )
@@ -120,6 +121,43 @@ func TestRolloutStartedNamesChannelOnly(t *testing.T) {
 	r.afterStatusWrite(after, after.DeepCopy())
 	if got := recorder.count(EventReasonRolloutStarted); got != 1 {
 		t.Errorf("RolloutStarted events after a no-op write = %d, want 1", got)
+	}
+}
+
+// TestWriteStatusAndEmitFiresRolloutStarted verifies WriteStatus writes back
+// Status.ReconciledRevision so writeStatusAndEmit observes the transition and
+// emits Normal/RolloutStarted (catching the real-reconcile bug Helium found).
+func TestWriteStatusAndEmitFiresRolloutStarted(t *testing.T) {
+	scheme := testScheme(t)
+	worker := eventTestWorker("wk-events-write-rollout")
+	worker.Spec.Runtime = &v1alpha1.WorkerRuntime{Channel: ptr.To("canary")}
+	worker.Generation = 1
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(worker).WithObjects(worker).Build()
+	recorder := &fakeRecorder{}
+	r := &WorkerReconciler{client: c, recorder: recorder}
+
+	if err := r.writeStatusAndEmit(t.Context(), worker, true, func(n StatusNext) {
+		*n.Conditions = []v1alpha1.Condition{NewCondition(CondReady, True, "", "ok")}
+		n.Object.(*v1alpha1.Worker).Status.ReconciledRevision = &v1alpha1.ReconciledRevision{
+			SourceDigest: ptr.To("digest-a"), WorkerdImage: ptr.To(canaryImage),
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := recorder.count(EventReasonRolloutStarted); got != 1 {
+		t.Fatalf("RolloutStarted events after writeStatusAndEmit = %d, want 1 (events=%+v)", got, recorder.recorded())
+	}
+	// Repeating the same revision emits nothing.
+	if err := r.writeStatusAndEmit(t.Context(), worker, true, func(n StatusNext) {
+		*n.Conditions = []v1alpha1.Condition{NewCondition(CondReady, True, "", "ok")}
+		n.Object.(*v1alpha1.Worker).Status.ReconciledRevision = &v1alpha1.ReconciledRevision{
+			SourceDigest: ptr.To("digest-a"), WorkerdImage: ptr.To(canaryImage),
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := recorder.count(EventReasonRolloutStarted); got != 1 {
+		t.Errorf("RolloutStarted events after repeat write = %d, want 1", got)
 	}
 }
 

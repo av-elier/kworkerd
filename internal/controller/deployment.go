@@ -1206,7 +1206,7 @@ func BuildDeployment(worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, buck
 			for i := range rt.TopologySpreadConstraints {
 				item := *rt.TopologySpreadConstraints[i].DeepCopy()
 				if item.LabelSelector == nil {
-					item.LabelSelector = &metav1.LabelSelector{MatchLabels: labels}
+					item.LabelSelector = (&metav1.LabelSelector{MatchLabels: labels}).DeepCopy()
 				}
 				constraints = append(constraints, item)
 			}
