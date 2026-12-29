@@ -27,7 +27,7 @@ PY
 mkdir -p -m 0700 "${E2E_LOG_DIR}"
 export CLUSTER WORK_DIR KUBECONFIG_OUT E2E_ENV_OUT E2E_LOG_DIR E2E_ENABLE_MATRIX
 
-PASS1_RE='^(TestE2EBaselineInlineHappyPath|TestE2EClusterNetworkPolicyAndAdmission|TestE2EOCIAndORASBundles|TestE2ESecretRotationAndEnvInspection|TestE2EHTTPIngressFromAndDefaultDenyEgress|TestE2EScaleSuspendHPAAndGitOps|TestE2EPurgeLifecycleAndErrors|TestE2EWorkerdCrashLoop|TestE2EGCSRequiresCloudAccount)$'
+PASS1_RE='^(TestE2EBaselineInlineHappyPath|TestE2EClusterNetworkPolicyAndAdmission|TestE2EOCIAndORASBundles|TestE2ESecretRotationAndEnvInspection|TestE2EHTTPIngressFromAndDefaultDenyEgress|TestE2EScaleSuspendHPAAndGitOps|TestE2EPurgeLifecycleAndErrors|TestE2EWorkerdCrashLoop|TestE2EV030FeaturesAndObservability|TestE2EGCSRequiresCloudAccount)$'
 PASS2_TESTS=(
   TestE2ECustomCAAndOTEL
   TestE2ESilentStoreLatencyBound
@@ -36,6 +36,7 @@ PASS2_TESTS=(
   TestE2EWorkerdUpgradeAndDOContinuity
   TestE2EStagerMismatchAndImagePullBackOff
   TestE2EManagerUpgradeFromPrev
+  TestE2EV030WorkerdChannels
 )
 
 pf_pid=""

@@ -44,7 +44,7 @@ WORKERD_IMAGE_FILE="${REPO_ROOT}/config/release/workerd-image.txt"
 DEFAULT_BUSYBOX_IMAGE="docker.io/library/busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028"
 DEFAULT_REGISTRY_IMAGE="docker.io/library/registry@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a"
 GO_BUILDER_IMAGE="golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3"
-PREV_COMMIT="${PREV_COMMIT:-73f193f}"
+PREV_COMMIT="${PREV_COMMIT:-35b8903}"
 
 RUSTFS_IMAGE="${RUSTFS_IMAGE:-${DEFAULT_RUSTFS_IMAGE}}"
 WORKERD_IMAGE="${WORKERD_IMAGE:-}"
@@ -422,15 +422,19 @@ open(path, "w", encoding="utf-8").write(s)
     reg_pinned="$(load_and_pin_image "${REGISTRY_IMAGE}" docker.io/library/registry)"
 
     local pull_flag="--pull=false"
-    if [ "${CONTAINER_TOOL}" = "podman" ]; then
-      pull_flag="--pull=never"
-    fi
-    "${CONTAINER_TOOL}" tag "${WORKERD_IMAGE}" kworkerd-workerd-base:e2e
-    cat > "${TMP_DIR}/workerd-v2.Containerfile" <<'CF'
+    if [ -n "${WORKERD_V2_IMAGE:-}" ]; then
+      "${CONTAINER_TOOL}" tag "${WORKERD_V2_IMAGE}" docker.io/cloudflare/workerd-v2:e2e
+    else
+      if [ "${CONTAINER_TOOL}" = "podman" ]; then
+        pull_flag="--pull=never"
+      fi
+      "${CONTAINER_TOOL}" tag "${WORKERD_IMAGE}" kworkerd-workerd-base:e2e
+      cat > "${TMP_DIR}/workerd-v2.Containerfile" <<'CF'
 FROM kworkerd-workerd-base:e2e
 LABEL kcelld.block8.rev="2"
 CF
-    "${CONTAINER_TOOL}" build "${pull_flag}" -f "${TMP_DIR}/workerd-v2.Containerfile" -t docker.io/cloudflare/workerd-v2:e2e "${TMP_DIR}" >/dev/null
+      "${CONTAINER_TOOL}" build "${pull_flag}" -f "${TMP_DIR}/workerd-v2.Containerfile" -t docker.io/cloudflare/workerd-v2:e2e "${TMP_DIR}" >/dev/null
+    fi
     wkd_v2_pinned="$(load_and_pin_image docker.io/cloudflare/workerd-v2:e2e docker.io/cloudflare/workerd-v2)"
 
     if [ "${prev_available}" = "1" ]; then

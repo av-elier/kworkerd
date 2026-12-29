@@ -343,17 +343,57 @@ func TestE2EClusterNetworkPolicyAndAdmission(t *testing.T) {
 	if !sawAPI || !sawDNS || !sawRustFS || !sawPublic {
 		t.Fatalf("manager NetworkPolicy missing expected egress rule: api=%v dns=%v rustfs=%v public=%v", sawAPI, sawDNS, sawRustFS, sawPublic)
 	}
-	mgrPods, err := e.kube.CoreV1().Pods(managerNamespace).List(ctx, metav1.ListOptions{
-		LabelSelector: "app.kubernetes.io/name=kworkerd,app.kubernetes.io/component=manager",
+	// The manager Deployment is HA since v0.3.0: replicas: 2 behind a
+	// RollingUpdate, protected by a PodDisruptionBudget (minAvailable: 1).
+	mgrDep, err := e.kube.AppsV1().Deployments(managerNamespace).Get(ctx, managerDeployment, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("getting manager Deployment: %v", err)
+	}
+	if mgrDep.Spec.Replicas == nil || *mgrDep.Spec.Replicas != 2 {
+		t.Fatalf("manager Deployment replicas = %v, want 2", mgrDep.Spec.Replicas)
+	}
+	if mgrDep.Spec.Strategy.Type != appsv1.RollingUpdateDeploymentStrategyType {
+		t.Fatalf("manager Deployment strategy = %s, want RollingUpdate", mgrDep.Spec.Strategy.Type)
+	}
+	mgrPDB, err := e.kube.PolicyV1().PodDisruptionBudgets(managerNamespace).Get(ctx, managerDeployment, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("getting manager PodDisruptionBudget: %v", err)
+	}
+	if mgrPDB.Spec.MinAvailable == nil || mgrPDB.Spec.MinAvailable.String() != "1" {
+		t.Fatalf("manager PDB minAvailable = %v, want 1", mgrPDB.Spec.MinAvailable)
+	}
+	var mgrPods *corev1.PodList
+	err = wait.PollUntilContextTimeout(ctx, time.Second, 90*time.Second, true, func(ctx context.Context) (bool, error) {
+		list, lerr := e.kube.CoreV1().Pods(managerNamespace).List(ctx, metav1.ListOptions{
+			LabelSelector: "app.kubernetes.io/name=kworkerd,app.kubernetes.io/component=manager",
+		})
+		if lerr != nil {
+			return false, lerr
+		}
+		if len(list.Items) != 2 {
+			return false, nil
+		}
+		for _, p := range list.Items {
+			if p.Status.PodIP == "" {
+				return false, nil
+			}
+		}
+		mgrPods = list
+		return true, nil
 	})
-	if err != nil || len(mgrPods.Items) != 1 || mgrPods.Items[0].Status.PodIP == "" {
-		t.Fatalf("unexpected manager pods: count=%d err=%v", len(mgrPods.Items), err)
+	if err != nil {
+		t.Fatalf("manager did not reach 2 pods with IPs: %v", err)
 	}
-	mgrIP := mgrPods.Items[0].Status.PodIP
-	mgrIngNeg := runProbeJob(t, e, foreignNS, "mgr-ingress-neg", fmt.Sprintf("nc -z -w 3 %s 8081", mgrIP), probeOptions{})
-	if mgrIngNeg.Succeeded {
-		t.Fatalf("foreign pod reached manager :8081 despite ingress: []")
+	// The ingress-negative probe runs against EVERY manager pod IP, not just
+	// the first one: ingress: [] must protect both HA replicas.
+	for i := range mgrPods.Items {
+		mgrIP := mgrPods.Items[i].Status.PodIP
+		mgrIngNeg := runProbeJob(t, e, foreignNS, fmt.Sprintf("mgr-ingress-neg-%d", i), fmt.Sprintf("nc -z -w 3 %s 8081", mgrIP), probeOptions{})
+		if mgrIngNeg.Succeeded {
+			t.Fatalf("foreign pod reached manager pod %s (%s) :8081 despite ingress: []", mgrPods.Items[i].Name, mgrIP)
+		}
 	}
+	t.Log("manager_ha_replicas2_pdb_minavailable1_ok=yes")
 	decoyIP := startDecoyHTTPPod(t, e, foreignNS, "decoy-http")
 	// Positive control proves decoy HTTP server is reachable from an unconstrained pod.
 	decoyPos := runProbeJob(t, e, foreignNS, "decoy-pos", fmt.Sprintf("wget -q -T 3 -O - http://%s:8080/", decoyIP), probeOptions{})
