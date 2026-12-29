@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Homelab example stack for kworkerd v0.3.0 — see README.md in this directory and
+# docs/homelab.md for the full guide.
+#
+# The operator itself is NOT part of this kustomization. Install it once per cluster from
+# the release asset (CRDs first, server-side apply):
+#   kubectl apply --server-side -f https://github.com/av-elier/kworkerd/releases/download/v0.3.0/install.yaml
+# Or render your own install.yaml from source (single-replica manager + opt-in API-server
+# egress lockdown, dual-stack example) — see docs/homelab.md §1:
+#   hack/render-install.sh \
+#     --manager-image ghcr.io/av-elier/kworkerd-manager@sha256:<64-hex> \
+#     --stager-image ghcr.io/av-elier/kworkerd-stager@sha256:<64-hex> \
+#     --api-cidr 10.96.0.1/32,fd00:10:96::1/128 \
+#     --replicas 1 \
+#     --output-dir ./dist
+#   kubectl apply --server-side -f dist/install.yaml
+#
+# Before applying THIS stack, create two objects in namespace kworkerd-system
+# (placeholder values only — see README.md for exact commands):
+#   - Secret     rustfs-credentials  (keys AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY)
+#   - ConfigMap  rustfs-ca           (key ca.crt, PEM of your homelab CA)
+resources:
+  - clusterstore-s3.yaml
+  - worker-inline.yaml
+  - httproute.yaml

@@ -1,0 +1,40 @@
+# Homelab Worker: single-file inline ESM on one replica, bound to the default ClusterStore.
+# Companion guide: docs/homelab.md §3. The Namespace carries the label required by the
+# ClusterStore's allowedNamespaces selector (kworkerd.io/enabled: "true").
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: homelab
+  labels:
+    kworkerd.io/enabled: "true" # admits this namespace to ClusterStore/homelab-rustfs
+---
+apiVersion: kworkerd.io/v1alpha1
+kind: Worker
+metadata:
+  name: hello-homelab
+  namespace: homelab
+spec:
+  # Single-file ESM JavaScript, staged with "no_bundle": true into a pod-local RAM-backed
+  # /app volume (no esbuild in-cluster). The stager enforces name="hello-homelab",
+  # main="index.js", and injects compatibility_date="2026-12-17" when omitted.
+  source:
+    inline:
+      code: |
+        export default {
+          fetch(req) {
+            const url = new URL(req.url);
+            return new Response(`hello from kworkerd homelab: ${url.pathname}\n`, {
+              headers: { "content-type": "text/plain; charset=utf-8" },
+            });
+          },
+        };
+  storage:
+    # storeRef omitted → binds to the isDefault ClusterStore (homelab-rustfs) and pins it
+    # in status.storeName. Bucket prefix: <store.bucket>/homelab/hello-homelab/ (state under v1/).
+    # Retain (default) keeps bucket objects on Worker deletion; Purge would delete them.
+    deletionPolicy: Retain
+  runtime:
+    # Homelab sizing: 1 replica. No Worker PodDisruptionBudget is created below 2 replicas,
+    # and there is no peer for Durable Object handoff during pod replacement — fine for
+    # rebuildable homelab state, keep 2 (the default) for anything you would miss.
+    replicas: 1

@@ -1,0 +1,26 @@
+# Expose the Worker through Gateway API. Companion guide: docs/homelab.md §4.
+# The Gateway itself (TLS termination, cert) is cluster infrastructure and is NOT included
+# here — this route assumes a Gateway named homelab-gateway in the same namespace.
+# Caveat: workerd serves plain HTTP on :8787 and ignores X-Forwarded-Proto; terminate TLS at
+# the Gateway and make it overwrite Host (see docs/homelab.md §4 before debugging req.url).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: hello-homelab
+  namespace: homelab
+spec:
+  parentRefs:
+    - name: homelab-gateway
+      # namespace: gateway-infra # uncomment if your Gateway lives in another namespace
+  hostnames:
+    - api.example.com # RFC 2606 example domain — replace with your own
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        # The managed ClusterIP Service is named exactly like the Worker (metadata.name),
+        # port :80 -> :8787 (target port "http").
+        - name: hello-homelab
+          port: 80

@@ -1,0 +1,51 @@
+# Homelab ClusterStore: self-hosted S3 (RustFS / Garage / MinIO) over TLS with a private CA.
+# Companion guide: docs/homelab.md §2. All names/domains below are RFC 2606 / example
+# placeholders (s3.home.arpa) — replace them with your own. No real secrets in this file.
+apiVersion: kworkerd.io/v1alpha1
+kind: ClusterStore
+metadata:
+  name: homelab-rustfs
+spec:
+  # Immutable base URI with an optional per-cluster base prefix (no trailing slash).
+  # workerd stores all cluster state under <bucket>/<namespace>/<worker>/v1/.
+  # Requires conditional writes (If-None-Match / If-Match) — the controller probes this
+  # (BucketReachable) before any Worker binds. Disable bucket versioning and soft delete:
+  # workerd renews pod leases every few seconds.
+  bucket: s3://kworkerd-homelab/cluster-home
+  # Custom S3-compatible endpoint (AWS_ENDPOINT_URL). HTTPS with a certificate from your
+  # homelab CA; plain http:// needs the dev-only --allow-http-bucket-endpoints=true.
+  endpoint: https://s3.home.arpa:9000
+  # Signing region (AWS_REGION); any value works for self-hosted S3, workerd defaults to us-east-1.
+  region: us-east-1
+  # Private CA bundle for the TLS endpoint, projected into each bound Worker's namespace
+  # (<worker>-store-ca) and wired via SSL_CERT_FILE. Must live in --credentials-secret-namespace
+  # (default kworkerd-system). Create it before applying (see README.md):
+  #   kubectl -n kworkerd-system create configmap rustfs-ca --from-file=ca.crt=./homelab-ca.pem
+  caBundleConfigMapRef:
+    name: rustfs-ca
+    namespace: kworkerd-system
+    key: ca.crt # default key name; shown explicitly for clarity
+  # Static S3 credentials (keys: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, optional
+  # AWS_SESSION_TOKEN), mounted as AWS_CREDENTIALS_FILE with zero-restart rotation.
+  # One ClusterStore + one shared Secret = one trust domain. Must live in
+  # --credentials-secret-namespace. Create it before applying (see README.md):
+  #   kubectl -n kworkerd-system create secret generic rustfs-credentials \
+  #     --from-literal=AWS_ACCESS_KEY_ID=<your-access-key> \
+  #     --from-literal=AWS_SECRET_ACCESS_KEY=<your-secret-key>
+  credentialsSecretRef:
+    name: rustfs-credentials
+    namespace: kworkerd-system
+  s3:
+    # v0.3.0 (12.6): Auto (default) already resolves to path-style when a custom endpoint is
+    # set and omits any env/flag; Path forces path-style (AWS_VIRTUAL_HOSTED_STYLE_REQUEST=false);
+    # VirtualHosted forces virtual-hosted-style requests, which needs wildcard DNS for
+    # <bucket>.s3.home.arpa — most homelabs want Path (or plain Auto).
+    addressingStyle: Path
+  # Default store for Workers that omit spec.storage.storeRef (pinned in status.storeName).
+  isDefault: true
+  # Safe-by-default: only explicitly labeled namespaces may bind Workers to this store.
+  allowedNamespaces:
+    from: Selector
+    selector:
+      matchLabels:
+        kworkerd.io/enabled: "true"
