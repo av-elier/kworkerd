@@ -5,7 +5,7 @@
 #   jobs:
 #     release:
 #       permissions: { contents: write, packages: write }
-#       uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@73f193ffd9fe779693cdd3bf73b76f3ce9e0b52c # v0.1.0
+#       uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@35b89033a4b0954cc577a6ee370da1e8fdd0c22f # v0.2.0
 #       with:
 #         image: ghcr.io/acme/agents-app
 #         build: npm ci && npx esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js

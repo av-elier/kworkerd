@@ -12,10 +12,10 @@
 
 ## 1. Verify Release Artifacts (`cosign` + `SHA256SUMS.txt`)
 
-> **Published `v0.1.0` release** *(latest tagged GHCR images; `v0.2.0` / Block 11 is staged for tagging — see [CHANGELOG.md](../CHANGELOG.md) for `v0.1.0 → v0.2.0` upgrade notes)*: Download assets from [`github.com/av-elier/kworkerd/releases/tag/v0.1.0`](https://github.com/av-elier/kworkerd/releases/tag/v0.1.0) and verify every file before applying:
+> **Published `v0.2.0` release** *(see [CHANGELOG.md](../CHANGELOG.md) for `v0.1.0 → v0.2.0` upgrade notes)*: Download assets from [`github.com/av-elier/kworkerd/releases/tag/v0.2.0`](https://github.com/av-elier/kworkerd/releases/tag/v0.2.0) and verify every file before applying:
 
 ```bash
-VERSION=v0.1.0
+VERSION=v0.2.0
 REPO=av-elier/kworkerd
 
 # 1. Verify the Sigstore bundle authenticating SHA256SUMS.txt.
@@ -163,7 +163,7 @@ The `Worker` `/scale` subresource and any HPA own `spec.runtime.replicas` (defau
 
 See [`examples/clusterstore-s3.yaml`](../examples/clusterstore-s3.yaml), [`examples/worker-inline.yaml`](../examples/worker-inline.yaml), [`examples/worker-inline-do.yaml`](../examples/worker-inline-do.yaml), and [`examples/worker-oci-bundle.yaml`](../examples/worker-oci-bundle.yaml).
 
-For app CI, call [`release-oci-bundle.yml`](../.github/workflows/release-oci-bundle.yml) pinned to `@73f193ffd9fe779693cdd3bf73b76f3ce9e0b52c` (`v0.1.0`). See [`examples/oci-app/`](../examples/oci-app/) for a complete copy-pasteable template.
+For app CI, call [`release-oci-bundle.yml`](../.github/workflows/release-oci-bundle.yml) pinned to `@35b89033a4b0954cc577a6ee370da1e8fdd0c22f` (`v0.2.0`). See [`examples/oci-app/`](../examples/oci-app/) for a complete copy-pasteable template.
 
 ## 7. Quick Local Demo
 

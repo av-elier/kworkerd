@@ -45,7 +45,7 @@
           <div class="spec-item"><span class="spec-key">PIN:</span><span class="spec-val">workerd 2026-12-23</span></div>
           <div class="spec-item"><span class="spec-key">GO:</span><span class="spec-val">1.26.12</span></div>
           <div class="spec-item"><span class="spec-key">BENCH:</span><span class="spec-val">05f7b89</span></div>
-          <div class="spec-item"><span class="spec-key">STATUS:</span><span class="spec-val">V0.1.0</span></div>
+          <div class="spec-item"><span class="spec-key">STATUS:</span><span class="spec-val">V0.2.0</span></div>
         </div>
 
         <aside class="agent-disclaimer" aria-label="Project goal and authorship disclaimer">
@@ -66,7 +66,7 @@
               <a class="btn btn-secondary" href="https://github.com/av-elier/kworkerd/blob/main/docs/business-value.md">Business Value</a>
             </div>
             <p class="hero-status">
-              <span class="status-tag">[PASS]</span> Remote GitHub Actions CI <code>10/10</code> on <code>v0.1.0</code> (<code>73f193f</code>: <code>envtest 1.28.3 &amp; 1.35.0</code>, <code>80.8%</code> coverage, <code>race</code>, <code>gitleaks</code>, <code>govulncheck</code>, <code>actionlint</code>, <code>trivy</code>, <code>kind-e2e</code> on Docker Engine) + signed public multi-arch GHCR images &amp; <code>install.yaml</code>.
+              <span class="status-tag">[PASS]</span> Remote GitHub Actions CI <code>10/10</code> on <code>v0.2.0</code> (<code>35b8903</code>: <code>envtest 1.28.3 &amp; 1.35.0</code>, <code>81.8%</code> coverage, <code>race</code>, <code>gitleaks</code>, <code>govulncheck</code>, <code>actionlint</code>, <code>trivy</code>, <code>kind-e2e</code> <code>15 PASS / 1 SKIP / 0 FAIL</code> incl. live <code>v0.1.0 &rarr; v0.2.0</code> upgrade) + signed public multi-arch GHCR images &amp; <code>install.yaml</code>.
               <span class="status-tag status-tag--pending">[PENDING]</span> Live caller run of <code>release-oci-bundle.yml</code>, real <code>gs://</code> GCS, and EKS/GKE Workload Identity (<code>R7</code>).
             </p>
           </div>
@@ -814,8 +814,8 @@
             <div class="code-body">
               <pre id="code-install"><code># Render install.yaml with your cluster API-server IPv4 CIDR (no :dev leaks):
 make install-yaml \
-  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:6f192d0447fbfe8b69d0a8f9ebe03226aae6790c4c93ba1f8f8fb3e696bdad10" \
-  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:a991dbefb1cb31b94db3e8c6d8e23c08318ef9cd4f7baad28644d77f2e1b3c8f" \
+  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:2000e4fe2bfc31b796b1897d5a6b54f7d4bafccab011d048efe820e24e70df6b" \
+  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:5384d137f34bdda831bd5c21509cf66a21dbea548d2fe10716af26ca4a1f2ab0" \
   API_CIDR="10.96.0.1/32" \
   OUTPUT_DIR=./dist
 
@@ -882,7 +882,7 @@ jobs:
   release:
     if: "!contains(github.event.head_commit.message, '[pin]')"
     permissions: { contents: write, packages: write }
-    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@73f193ffd9fe779693cdd3bf73b76f3ce9e0b52c # v0.1.0
+    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@35b89033a4b0954cc577a6ee370da1e8fdd0c22f # v0.2.0
     with:
       image: ghcr.io/acme/agents-app
       build: npm ci &amp;&amp; npx esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js &amp;&amp; cp wrangler.json dist/
@@ -908,10 +908,10 @@ jobs:
               <button class="copy-btn" type="button" data-copy-target="code-verify">[copy]</button>
             </div>
             <div class="code-body">
-              <pre id="code-verify"><code># Verify published v0.1.0 release assets from GitHub Releases:
+              <pre id="code-verify"><code># Verify published v0.2.0 release assets from GitHub Releases:
 cosign verify-blob \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/av-elier/kworkerd/.github/workflows/release.yml@refs/tags/v0.1.0" \
+  --certificate-identity "https://github.com/av-elier/kworkerd/.github/workflows/release.yml@refs/tags/v0.2.0" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   SHA256SUMS.txt
 
@@ -993,7 +993,7 @@ sha256sum -c SHA256SUMS.txt</code></pre>
         <aside class="honesty-plaque" aria-labelledby="honesty-plaque-title">
           <div class="plaque-head">
             <h3 class="plaque-title" id="honesty-plaque-title">HONEST SCOPE PLAQUE &middot; V1ALPHA1</h3>
-            <span class="plaque-stamp">V0.1.0 DISCLOSURE</span>
+            <span class="plaque-stamp">V0.2.0 DISCLOSURE</span>
           </div>
           <ul class="plaque-list">
             <li class="plaque-item">
@@ -1010,7 +1010,7 @@ sha256sum -c SHA256SUMS.txt</code></pre>
             </li>
             <li class="plaque-item">
               <span class="plaque-marker">[PENDING EXTERNAL GATES]</span>
-              <p><code>v0.1.0</code> CI (<code>10/10</code>) and signed public GHCR release artifacts are live. A live app-repo caller run of <code>release-oci-bundle.yml</code>, real <code>gs://</code> GCS e2e, and EKS Pod Identity / GKE Workload Identity verification (<code>R7</code>) remain pending cloud/app setup.</p>
+              <p><code>v0.2.0</code> CI (<code>10/10</code>) and signed public GHCR release artifacts are live. A live app-repo caller run of <code>release-oci-bundle.yml</code>, real <code>gs://</code> GCS e2e, and EKS Pod Identity / GKE Workload Identity verification (<code>R7</code>) remain pending cloud/app setup.</p>
             </li>
           </ul>
         </aside>

@@ -27,8 +27,8 @@ Kubernetes-native operator for running [`cloudflare/workerd`](https://github.com
 ```bash
 # Render install.yaml with your cluster API-server IPv4 CIDR (no :dev leaks):
 make install-yaml \
-  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:6f192d0447fbfe8b69d0a8f9ebe03226aae6790c4c93ba1f8f8fb3e696bdad10" \
-  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:a991dbefb1cb31b94db3e8c6d8e23c08318ef9cd4f7baad28644d77f2e1b3c8f" \
+  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:2000e4fe2bfc31b796b1897d5a6b54f7d4bafccab011d048efe820e24e70df6b" \
+  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:5384d137f34bdda831bd5c21509cf66a21dbea548d2fe10716af26ca4a1f2ab0" \
   API_CIDR="<API_SERVER_IPV4_CIDR>" \
   OUTPUT_DIR=./dist
 
@@ -72,7 +72,7 @@ jobs:
   release:
     if: "!contains(github.event.head_commit.message, '[pin]')" # skip the workflow's own pin commit
     permissions: { contents: write, packages: write }
-    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@73f193ffd9fe779693cdd3bf73b76f3ce9e0b52c # v0.1.0
+    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@35b89033a4b0954cc577a6ee370da1e8fdd0c22f # v0.2.0
     with:
       image: ghcr.io/acme/agents-app
       build: npm ci && npx esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js && cp wrangler.json dist/
@@ -162,7 +162,7 @@ The demo installs `config/crd` and `config/` with `examples/clusterstore-s3.yaml
 
 ## Project Stage
 
-`kworkerd` **`v0.1.0` is the latest published release** at [`github.com/av-elier/kworkerd/releases/tag/v0.1.0`](https://github.com/av-elier/kworkerd/releases/tag/v0.1.0) (`73f193f`): all 10 GitHub Actions CI jobs (`lint`, `security` incl. `gitleaks`/`govulncheck`/`actionlint`/`trivy`, `coverage`, `race`, `verify`, `build`, `image`, `test 1.28.3 & 1.35.0`, and `kind-e2e` on Docker Engine `ubuntu-24.04`), signed multi-arch public GHCR images (`release.yml` with Cosign, SLSA provenance, SPDX SBOMs, `install.yaml`, and `SHA256SUMS.txt`), and GitHub Pages (`https://av-elier.github.io/kworkerd/`) are live and green. **Block 11 (`v0.2.0`, `1585dfa`)** closes the 6 `P0` day-2 gaps and is staged for tagging (see [CHANGELOG.md](CHANGELOG.md) for `v0.1.0 → v0.2.0` upgrade notes and `ContractVersion = 5`). Testing a live caller repo run of `release-oci-bundle.yml`, real `gs://` GCS, and EKS/GKE Workload Identity (`R7`) remain tracked in [docs/production-readiness.md](docs/production-readiness.md); `v0.3.0` → `v1.0.0` / `v1beta1` work (Blocks 12–14) is tracked in [docs/roadmap.md](docs/roadmap.md).
+`kworkerd` **`v0.2.0` is published** at [`github.com/av-elier/kworkerd/releases/tag/v0.2.0`](https://github.com/av-elier/kworkerd/releases/tag/v0.2.0) (`35b8903`): all 10 GitHub Actions CI jobs (`52475691935`: `lint`, `security` incl. `gitleaks`/`govulncheck`/`actionlint`/`trivy`, `coverage` `81.8%`, `race`, `verify`, `build`, `image`, `test 1.28.3 & 1.35.0`, and `kind-e2e` `15 PASS / 1 SKIP / 0 FAIL` incl. live `v0.1.0 → v0.2.0` upgrade and `StagerContractMismatch`), signed multi-arch public GHCR images (`release.yml` `52481358669` with Cosign, SLSA provenance, SPDX SBOMs, `crds.yaml`, `install.yaml`, and `SHA256SUMS.txt`), and GitHub Pages (`https://av-elier.github.io/kworkerd/`, `52475692087`) are live and green. See [CHANGELOG.md](CHANGELOG.md) for `v0.1.0 → v0.2.0` upgrade notes (`ContractVersion = 5`). Testing a live caller repo run of `release-oci-bundle.yml`, real `gs://` GCS, and EKS/GKE Workload Identity (`R7`) remain tracked in [docs/production-readiness.md](docs/production-readiness.md); `v0.3.0` → `v1.0.0` / `v1beta1` work (Blocks 12–14) is tracked in [docs/roadmap.md](docs/roadmap.md).
 
 ## License
 

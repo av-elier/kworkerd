@@ -11,7 +11,7 @@ kind: Kustomization
 # them with a patch:
 #   images:
 #     - name: ghcr.io/av-elier/kworkerd-manager
-#       newTag: v0.1.0
+#       newTag: v0.2.0
 #       digest: sha256:...
 #   patches:
 #     - patch: |-

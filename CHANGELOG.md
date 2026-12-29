@@ -2,7 +2,7 @@
 
 All notable changes to `kworkerd` are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [v0.2.0] — Unreleased (ready on `release/v0.2.0`)
+## [v0.2.0] — 2026-12-29 (`35b8903`)
 
 Block 11 (`M8`) closes the six `P0` day-2 reliability, scale, and real-registry gaps from [docs/audit-completeness.md](docs/audit-completeness.md), plus the `R10` `compatibility_date` decoupling slice. Implementation commit on `main`: `1585dfa` (zero CRD schema changes, zero RBAC changes).
 
