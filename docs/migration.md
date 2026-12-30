@@ -139,9 +139,11 @@ under `v1/do/`, telemetry under `v1/services/telemetry/`). Plan every migration 
 
 > **Validation status:** this procedure is compiled from the verified controller semantics
 > (`/scale` subresource, `status.bucketPrefix`, `deletionPolicy`) and the operations runbook in
-> [operations.md §4/§6](operations.md). **Live end-to-end validation against RustFS runs in
-> Batch 3** — treat the exact wait timings below as conservative starting points and confirm them
-> on your storage backend before relying on this in production.
+> [operations.md §4/§6](operations.md). The S3 `<prefix>/v1/` list/backup/delete/restore round-trip
+> was verified against live RustFS (`probe-12-rustfs-backup-v2.log`,
+> `rustfs_backup_restore_ok=yes objects=2 prefix=bkp-ns/bkp-wk/v1/`); treat the exact wait timings
+> below as conservative starting points and confirm them on your storage backend before relying on
+> this in production.
 
 **Prerequisites**
 
