@@ -66,8 +66,7 @@
               <a class="btn btn-secondary" href="https://github.com/av-elier/kworkerd/blob/main/docs/business-value.md">Business Value</a>
             </div>
             <p class="hero-status">
-              <span class="status-tag">[PASS]</span> Remote GitHub Actions CI <code>10/10</code> on <code>v0.2.0</code> (<code>35b8903</code>: <code>envtest 1.28.3 &amp; 1.35.0</code>, <code>81.8%</code> coverage, <code>race</code>, <code>gitleaks</code>, <code>govulncheck</code>, <code>actionlint</code>, <code>trivy</code>, <code>kind-e2e</code> <code>15 PASS / 1 SKIP / 0 FAIL</code> incl. live <code>v0.1.0 &rarr; v0.2.0</code> upgrade) + signed public multi-arch GHCR images &amp; <code>install.yaml</code>.
-              <span class="status-tag status-tag--pending">[V0.3.0 ON BRANCH]</span> Block 12 implemented on <code>block-12-v0.3.0</code> (ready to tag): Events + <code>kworkerd_*</code> metrics &amp; 7 alerts, <code>StartupProbe</code>, <code>--workerd-image-channels</code>, HA manager (<code>replicas: 2</code> + <code>RollingUpdate</code> + <code>PDB</code>), <code>spec.s3.addressingStyle</code>, opt-in <code>config/networkpolicy/</code> — <code>v0.2.0</code> (<code>35b8903</code>) remains the latest published GHCR tag.
+              <span class="status-tag">[PASS]</span> Remote GitHub Actions CI <code>10/10</code> on <code>v0.3.0</code> (<code>b022f81</code>: <code>envtest 1.28.3 &amp; 1.35.0</code>, <code>83.0%</code> coverage, <code>race</code>, <code>gitleaks</code>, <code>govulncheck</code>, <code>actionlint</code>, <code>trivy</code>, <code>kind-e2e</code> <code>17 PASS / 1 SKIP / 0 FAIL</code> incl. live <code>v0.2.0 &rarr; v0.3.0</code> upgrade, HA <code>replicas: 2</code> &amp; 2-release <code>workerd</code> DO SQLite rolling upgrade) + signed public multi-arch GHCR images &amp; <code>install.yaml</code>. Events + <code>kworkerd_*</code> metrics &amp; 7 alerts, <code>StartupProbe</code>, <code>--workerd-image-channels</code>, <code>spec.s3.addressingStyle</code>, and opt-in <code>config/networkpolicy/</code> are live.
               <span class="status-tag status-tag--pending">[PENDING]</span> Live caller run of <code>release-oci-bundle.yml</code>, real <code>gs://</code> GCS, and EKS/GKE Workload Identity (<code>R7</code>).
             </p>
           </div>
@@ -813,12 +812,12 @@
               <button class="copy-btn" type="button" data-copy-target="code-install">[copy]</button>
             </div>
             <div class="code-body">
-              <pre id="code-install"><code># Render install.yaml (digests below are the published v0.2.0 pins; v0.3.0 awaits tag).
+              <pre id="code-install"><code># Render install.yaml (published v0.3.0 digests).
 # Default install.yaml OMITS the manager NetworkPolicy; API_CIDR (dual-stack
 # IPv4/IPv6, 1-4 CIDRs, no :dev leaks) renders the opt-in config/networkpolicy/ lockdown:
 make install-yaml \
-  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:2000e4fe2bfc31b796b1897d5a6b54f7d4bafccab011d048efe820e24e70df6b" \
-  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:5384d137f34bdda831bd5c21509cf66a21dbea548d2fe10716af26ca4a1f2ab0" \
+  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:2336b9c8adec3495d249c946147dfc2d3d0c76ee582d3f42bf48fe8b6ac14541" \
+  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:eb5398594963ea5a54b27603e9f1abc7c89d44e386b62566d98e318043bdd6e0" \
   API_CIDR="10.96.0.1/32" \  # optional; omit for no manager NetworkPolicy
   OUTPUT_DIR=./dist
 
@@ -885,7 +884,7 @@ jobs:
   release:
     if: "!contains(github.event.head_commit.message, '[pin]')"
     permissions: { contents: write, packages: write }
-    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@35b89033a4b0954cc577a6ee370da1e8fdd0c22f # v0.2.0
+    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@b022f8141ee5478387a696cfdb0a189f0abebdb2 # v0.3.0
     with:
       image: ghcr.io/acme/agents-app
       build: npm ci &amp;&amp; npx esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js &amp;&amp; cp wrangler.json dist/
@@ -1013,7 +1012,7 @@ sha256sum -c SHA256SUMS.txt</code></pre>
             </li>
             <li class="plaque-item">
               <span class="plaque-marker">[PENDING EXTERNAL GATES]</span>
-              <p><code>v0.2.0</code> (<code>35b8903</code>) CI (<code>10/10</code>) and signed public GHCR release artifacts are live and remain the latest published tag. <code>v0.3.0</code> (Block 12) is implemented on <code>block-12-v0.3.0</code> and ready to tag &mdash; see the <a href="https://github.com/av-elier/kworkerd/blob/main/docs/migration.md">migration</a>, <a href="https://github.com/av-elier/kworkerd/blob/main/docs/homelab.md">homelab</a>, and <a href="https://github.com/av-elier/kworkerd/blob/main/docs/r9-private-egress-spike.md">R9 private-egress spike</a> guides. A live app-repo caller run of <code>release-oci-bundle.yml</code>, real <code>gs://</code> GCS e2e, and EKS Pod Identity / GKE Workload Identity verification (<code>R7</code>) remain pending cloud/app setup.</p>
+              <p><code>v0.3.0</code> (<code>b022f81</code>) CI (<code>10/10</code>, <code>52709285197</code>) and signed public GHCR release artifacts (<code>52715144452</code>) are live &mdash; see the <a href="https://github.com/av-elier/kworkerd/blob/main/docs/migration.md">migration</a>, <a href="https://github.com/av-elier/kworkerd/blob/main/docs/homelab.md">homelab</a>, and <a href="https://github.com/av-elier/kworkerd/blob/main/docs/r9-private-egress-spike.md">R9 private-egress spike</a> guides. A live app-repo caller run of <code>release-oci-bundle.yml</code>, real <code>gs://</code> GCS e2e, and EKS Pod Identity / GKE Workload Identity verification (<code>R7</code>) remain pending cloud/app setup.</p>
             </li>
           </ul>
         </aside>

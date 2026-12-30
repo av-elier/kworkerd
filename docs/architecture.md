@@ -177,7 +177,7 @@ Inside the pod's locked-down staging `initContainer`:
 
 ## 6. Block 12 (`v0.3.0`) Additions Summary
 
-Implemented on `block-12-v0.3.0` (ready to tag; `v0.2.0` `35b8903` remains the latest published release):
+Published in **`v0.3.0`** (`b022f81`, `release.yml` `52715144452`):
 
 - **`12.1` Events & metrics**: `events.k8s.io/v1` `EventRecorder` on `Worker`/`ClusterStore` reconciles (ClusterRole `create;patch` on `events.k8s.io/events`; core `""/events` stays confined to the `kworkerd-controller` Role) and 6 custom `kworkerd_*` Prometheus metrics (`kworkerd_worker_info`, `kworkerd_worker_ready`, `kworkerd_worker_phase`, `kworkerd_clusterstore_bucket_reachable`, `kworkerd_store_probe_duration_seconds`, `kworkerd_purge_total`), with opt-in `config/monitoring/{service,servicemonitor,metrics-overlay}.yaml` and 7 `PrometheusRule` alerts (base manager metrics stay fail-closed on `127.0.0.1:8080`).
 - **`12.2` `wrangler.json` DX**: general `compatibility_date` floor lowered to `2021-11-03` (`MinCompatibilityDate`), with `2024-04-03` (`MinSecretsStoreCompatibilityDate`) enforced strictly only on non-empty `secrets_store_secrets`; `assets.directory` trailing `/` normalized. A live probe on `workerd 2026-12-23` proved the 8 build/CLI-only keys (`rules`, `limits`, `dev`, `placement`, `build`, `find_additional_modules`, `tsconfig`, `minify`) are rejected by `workerd` itself (`rc=1 unknown field`), so the stager allowlist stayed closed.

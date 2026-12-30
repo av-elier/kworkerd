@@ -8,7 +8,7 @@
 >
 > **Authorship:** A human defined the goal, high-level direction, and quality bar, kept steering the agent threads, and learned along the way. From there, **every design and architectural decision, all code, tests, reviews, and documentation in this repository were written by AI agents.**
 >
-> **Current Completeness:** An independent post-`v0.1.0` completeness audit ([docs/audit-completeness.md](docs/audit-completeness.md)) rated `v0.1.0` at **~75–80% of the ideal** and identified 6 `P0` day-2 gaps — all 6 are now implemented for **`v0.2.0`** (Block 11 on `main`; see [CHANGELOG.md](CHANGELOG.md)). Block 12 (`v0.3.0`: Events & `kworkerd_*` metrics, `StartupProbe`, runtime channels, HA manager, migration/homelab guides) is **implemented on `block-12-v0.3.0`, ready to tag** — `v0.2.0` (`35b8903`) remains the latest published release, with `v0.3.0` → `v1.0.0` tracked in [docs/roadmap.md](docs/roadmap.md).
+> **Current Completeness:** An independent post-`v0.1.0` completeness audit ([docs/audit-completeness.md](docs/audit-completeness.md)) rated `v0.1.0` at **~75–80% of the ideal** and identified 6 `P0` day-2 gaps — all 6 shipped in **`v0.2.0`** (Block 11), and Block 12 (**`v0.3.0`**, published `b022f81`: Events & `kworkerd_*` metrics, `StartupProbe`, runtime channels, HA manager, opt-in `NetworkPolicy`, migration/homelab guides) is now live on GHCR (see [CHANGELOG.md](CHANGELOG.md)), with `v0.4.0` → `v1.0.0` tracked in [docs/roadmap.md](docs/roadmap.md).
 
 Kubernetes-native operator for running [`cloudflare/workerd`](https://github.com/cloudflare/workerd) clusters (Cloudflare Workers, Durable Objects, Facets, KV, D1, R2, Queues, Workflows, Cron Triggers, Secrets Store, Rate Limits, and Static Assets) as slim Custom Resources.
 
@@ -25,13 +25,12 @@ Kubernetes-native operator for running [`cloudflare/workerd`](https://github.com
 ## Install (`install.yaml`, CRDs First)
 
 ```bash
-# Render install.yaml (image digests below are the published v0.2.0 pins; v0.3.0 on
-# block-12-v0.3.0 awaits its tag). The default install.yaml OMITS the manager
-# NetworkPolicy; pass API_CIDR (dual-stack IPv4/IPv6, 1-4 CIDRs, no :dev leaks) to
-# render the opt-in config/networkpolicy/ API-server egress lockdown:
+# Render install.yaml (published v0.3.0 digests). The default install.yaml OMITS
+# the manager NetworkPolicy; pass API_CIDR (dual-stack IPv4/IPv6, 1-4 CIDRs, no :dev
+# leaks) to render the opt-in config/networkpolicy/ API-server egress lockdown:
 make install-yaml \
-  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:2000e4fe2bfc31b796b1897d5a6b54f7d4bafccab011d048efe820e24e70df6b" \
-  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:5384d137f34bdda831bd5c21509cf66a21dbea548d2fe10716af26ca4a1f2ab0" \
+  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:2336b9c8adec3495d249c946147dfc2d3d0c76ee582d3f42bf48fe8b6ac14541" \
+  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:eb5398594963ea5a54b27603e9f1abc7c89d44e386b62566d98e318043bdd6e0" \
   API_CIDR="<API_SERVER_CIDR>[,<CIDR>...]" \
   OUTPUT_DIR=./dist
 
@@ -75,7 +74,7 @@ jobs:
   release:
     if: "!contains(github.event.head_commit.message, '[pin]')" # skip the workflow's own pin commit
     permissions: { contents: write, packages: write }
-    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@35b89033a4b0954cc577a6ee370da1e8fdd0c22f # v0.2.0
+    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@b022f8141ee5478387a696cfdb0a189f0abebdb2 # v0.3.0
     with:
       image: ghcr.io/acme/agents-app
       build: npm ci && npx esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js && cp wrangler.json dist/
@@ -169,7 +168,7 @@ The demo installs `config/crd` and `config/` with `examples/clusterstore-s3.yaml
 
 ## Project Stage
 
-`kworkerd` **`v0.2.0` is published** at [`github.com/av-elier/kworkerd/releases/tag/v0.2.0`](https://github.com/av-elier/kworkerd/releases/tag/v0.2.0) (`35b8903`): all 10 GitHub Actions CI jobs (`52475691935`: `lint`, `security` incl. `gitleaks`/`govulncheck`/`actionlint`/`trivy`, `coverage` `81.8%`, `race`, `verify`, `build`, `image`, `test 1.28.3 & 1.35.0`, and `kind-e2e` `15 PASS / 1 SKIP / 0 FAIL` incl. live `v0.1.0 → v0.2.0` upgrade and `StagerContractMismatch`), signed multi-arch public GHCR images (`release.yml` `52481358669` with Cosign, SLSA provenance, SPDX SBOMs, `crds.yaml`, `install.yaml`, and `SHA256SUMS.txt`), and GitHub Pages (`https://av-elier.github.io/kworkerd/`, `52475692087`) are live and green. **`v0.3.0` (Block 12) is implemented on `block-12-v0.3.0` and ready to tag** — Events & 6 `kworkerd_*` metrics with 7 opt-in alerts, `StartupProbe` + auto `stageResources`, `spec.runtime` scheduling/service fields, `--workerd-image-channels` + `spec.runtime.channel`, `ClusterStore.spec.s3.addressingStyle`, HA manager (`replicas: 2` + `RollingUpdate` + `PDB`), opt-in `config/networkpolicy/` with dual-stack `--api-cidr`, and the [migration](docs/migration.md) / [homelab](docs/homelab.md) / [R9 spike](docs/r9-private-egress-spike.md) guides; no `v0.3.0` images are published yet. See [CHANGELOG.md](CHANGELOG.md) for `v0.1.0 → v0.2.0` upgrade notes (`ContractVersion 4 → 5`) and the unreleased `v0.2.0 → v0.3.0` notes (`ContractVersion 5 → 6`). Testing a live caller repo run of `release-oci-bundle.yml`, real `gs://` GCS, and EKS/GKE Workload Identity (`R7`) remain tracked in [docs/production-readiness.md](docs/production-readiness.md); `v0.3.0` → `v1.0.0` / `v1beta1` work (Blocks 12–14) is tracked in [docs/roadmap.md](docs/roadmap.md).
+`kworkerd` **`v0.3.0` is published** at [`github.com/av-elier/kworkerd/releases/tag/v0.3.0`](https://github.com/av-elier/kworkerd/releases/tag/v0.3.0) (`b022f81`): all 10 GitHub Actions CI jobs (`52709285197`: `lint`, `security` incl. `gitleaks`/`govulncheck`/`actionlint`/`trivy`, `coverage` `83.0%`, `race`, `verify`, `build`, `image`, `test 1.28.3 & 1.35.0`, and `kind-e2e` `17 PASS / 1 SKIP / 0 FAIL` incl. live `v0.2.0 → v0.3.0` upgrade, `StagerContractMismatch` CV 5 vs 6, HA `replicas: 2`, and 2-release `workerd 2026-12-17 → 2026-12-23` DO SQLite rolling upgrade), signed multi-arch public GHCR images (`release.yml` `52715144452` with Cosign, SLSA provenance, SPDX SBOMs, `crds.yaml`, `install.yaml`, `prometheusrule.yaml`, and `SHA256SUMS.txt`), and GitHub Pages (`https://av-elier.github.io/kworkerd/`, `52709285112`) are live and green. `v0.3.0` adds Events & 6 `kworkerd_*` metrics with 7 opt-in alerts, `StartupProbe` + auto `stageResources`, `spec.runtime` scheduling/service fields, `--workerd-image-channels` + `spec.runtime.channel`, `ClusterStore.spec.s3.addressingStyle`, HA manager (`replicas: 2` + `RollingUpdate` + `PDB`), opt-in `config/networkpolicy/` with dual-stack `--api-cidr`, and the [migration](docs/migration.md) / [homelab](docs/homelab.md) / [R9 spike](docs/r9-private-egress-spike.md) guides. See [CHANGELOG.md](CHANGELOG.md) for `v0.2.0 → v0.3.0` (`ContractVersion 5 → 6`) and `v0.1.0 → v0.2.0` (`ContractVersion 4 → 5`) upgrade notes. Testing a live caller repo run of `release-oci-bundle.yml`, real `gs://` GCS, and EKS/GKE Workload Identity (`R7`) remain tracked in [docs/production-readiness.md](docs/production-readiness.md); `v0.4.0` → `v1.0.0` / `v1beta1` work (Blocks 13–14) is tracked in [docs/roadmap.md](docs/roadmap.md).
 
 ## License
 

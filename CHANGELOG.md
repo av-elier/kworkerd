@@ -2,9 +2,9 @@
 
 All notable changes to `kworkerd` are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [v0.3.0] — Unreleased (Block 12 / M9)
+## [v0.3.0] — 2026-12-30 (`b022f81`)
 
-Block 12 (`M9`) closes the `P1` day-2 ergonomics, observability, and migration/install-UX gaps plus the `12.7` guide slice. **Implemented on `block-12-v0.3.0` (HEAD `6988018`), ready to tag: `v0.2.0` (`35b8903`) remains the latest published release** — no `v0.3.0` GHCR images or release assets exist yet.
+Block 12 (`M9`) closes the `P1` day-2 ergonomics, observability, and migration/install-UX gaps plus the `12.7` guide slice. **Published on GitHub Releases & GHCR (`release.yml` `52715144452`, `ci.yml` `52709285197` 10/10, `pages.yml` `52709285112` 2/2).**
 
 ### Added
 - **Kubernetes Events & custom `kworkerd_*` metrics (`12.1`, `P1.1`):** `events.k8s.io/v1` `EventRecorder` on `Worker`/`ClusterStore` reconciles (ClusterRole `create;patch` on `events.k8s.io/events`; core `""/events` stays confined to the `kworkerd-controller` Role), 6 custom Prometheus metrics (`kworkerd_worker_info`, `kworkerd_worker_ready`, `kworkerd_worker_phase`, `kworkerd_clusterstore_bucket_reachable`, `kworkerd_store_probe_duration_seconds`, `kworkerd_purge_total`), opt-in `config/monitoring/{service,servicemonitor,metrics-overlay}.yaml`, migrated `KworkerdPurgeFailed` to `increase(kworkerd_purge_total{result="failed"}[15m]) > 0` (no `kube-state-metrics` label allowlist), and new `KworkerdWorkerDegraded` & `KworkerdStoreUnreachable` alerts (7 total in `config/monitoring/prometheusrule.yaml`). The base manager `Deployment` keeps metrics fail-closed on `127.0.0.1:8080`.

@@ -1,6 +1,6 @@
 # Block 12 — Day-2 Ergonomics, Migration & Install UX (`v0.3.0` / `M9`)
 
-> **Branch:** `block-12-v0.3.0` (based on `main` `bdd44bf`; latest published release remains `v0.2.0` `35b8903`).
+> **Status:** **Published as `v0.3.0` (`b022f81`, `release.yml` `52715144452`, `ci.yml` `52709285197` 10/10, `pages.yml` `52709285112` 2/2).** Built on `block-12-v0.3.0` (from `bdd44bf`, `v0.2.0` `35b8903`) and fast-forward merged to `main`.
 > **Contract:** `ContractVersion = 6` (single bump covering `12.6` `--s3-addressing-style`; prior `--contract=4` and `--contract=5` skew tests kept per `AGENTS.md`).
 
 ## Commits
