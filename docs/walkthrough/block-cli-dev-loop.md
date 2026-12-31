@@ -56,21 +56,21 @@ All pre-plan probes ran against scratch copies under `/c/Users/<user>/.t3/userda
 | `internal/stager/inspect.go` | New | Read-only config inspection seam reusing existing unexported validators (`stripJSONC`, `parseWranglerJSON`, `checkNoDuplicateKeys`, `allowedTopLevelKeys`, `knownUnsupportedWranglerKeys`, `validateTriggers`, `validateMainField`, `validateAssetsField`, `validateVarsField`, `validCompatibilityDate`, `secrets_store_secrets` floor). Exports `InspectConfig`, `ConfigReport`, `ConfigFinding`, `StripJSONC`, `IsAllowedWranglerKey`, and `IsKnownUnsupportedWranglerKey`. **Does NOT export CLI deploy-strip policy** (kept in `internal/cli`). Zero changes to `ValidateAndNormalizeConfig` or `cmd/stager`. |
 | `internal/stager/oci_client.go` | New (thin export) | Exports `NewOCIRepositoryWithOptions` (reusing `originGuardTransport`, `validateWWWAuthenticate`, `allowedBearerRealm`, built-in Docker Hub & GitLab `/jwt/auth` rules, `--allowed-bearer-realms`, custom CA TLS >= 1.2, `CheckRedirect` `Authorization` stripping on cross-origin hops) and `ParseDockerConfigStatic` / `NormalizeLookupHost` (reusing `auth.go`'s strict static `.dockerconfigjson` parser without executing helpers). Zero behavior change to `StageOCI`. |
 | `internal/stager/inspect_test.go` | New | Parity tests proving `InspectConfig` agrees 100% with `ValidateAndNormalizeConfig`, plus canary-leak tests and `NewOCIRepositoryWithOptions` realm-validation reuse tests. |
-| `internal/cli/app.go` | New | Router (`init`, `check`, `deploy`, `status`, `tail`, `version`, `help`), `kubectl-kworkerd` detection (`os.Args[0]` base stripping `.exe`), global `clientcmd` override flag mapping (`--kubeconfig`, `--context`, `-n`/`--namespace`, `-s`/`--server`, `--token`, `--user`, `--cluster`, `--as`, `--certificate-authority`, `--insecure-skip-tls-verify`), usage note that `kubectl` global flags must follow the plugin name, flag mutual-exclusion validator, and exit codes (`0`, `1`, `2`, `10`, `11`, `12`). |
+| `internal/cli/app.go` | New | Router (`init`, `check`, `deploy`, `status`, `tail`, `version`, `help`), `kubectl-kworkerd` detection (`os.Args[0]` base stripping `.exe`), `fs.SetOutput(io.Discard)` on all flagsets (sensitive flag values never echoed), global `clientcmd` override flag mapping (`--kubeconfig`, `--context`, `-n`/`--namespace`, `-s`/`--server`, `--token`, `--user`, `--cluster`, `--as`, `--certificate-authority`, `--insecure-skip-tls-verify`), usage note that `kubectl` global flags must follow the plugin name, flag mutual-exclusion validator, and exit codes (`0`, `1`, `2`, `10`, `11`, `12`). |
 | `internal/cli/wrangler.go` | New | Discovers `wrangler.toml`/`wrangler.json`/`wrangler.jsonc` (rejects ambiguity unless `--config`), parses TOML (`BurntSushi/toml v1.6.0`: maps dup `vars.*` → exit `11`, other dup/parse errors → exit `10`, never prints `LastKey`/`ErrorWithPosition`/`ErrorWithUsage`, converts midnight `time.Time` at `compatibility_date` to `"YYYY-MM-DD"`, JSON-round-trips decoded map so `[[table]]` becomes `[]any` and `int64` stays exact) and JSON/JSONC (`stager.StripJSONC` + `UseNumber()` + duplicate-key check), resolves `--env <name>` (hard error exit `2` if `<name>-<env>` fails `stagercontract.ValidWorkerName` unless `--worker-name` overrides), owns the **20-key CLI build-only strip allowlist** (parity-tested against `stager.IsKnownUnsupportedWranglerKey` and `!stager.IsAllowedWranglerKey`), and validates raw and post-strip configs via `stager.InspectConfig`. |
-| `internal/cli/init.go` | New | Project inspector (`wrangler.*`, `package.json` hints for Hono/Astro/TS/JS/assets/`secrets_store_secrets`) + safe confined generator (`os.Root` + `Lstat` + `filepath.Clean`, atomic create, refuses overwrite without `--force`) for `deploy/worker.yaml` (omits `spec.runtime.replicas` unless `--replicas` explicitly passed, or sets valid default with HPA note), optional `Containerfile`, and optional `.github/workflows/kworkerd-release.yml` (pinned to `v0.4.0` SHA `8efcbcecff199c80741dd3af5d7a4496ab16e07e`). |
+| `internal/cli/init.go` | New | Project inspector (`wrangler.*`, `package.json` hints for Hono/Astro/TS/JS/assets/`secrets_store_secrets`) + safe confined generator (`os.Root` + `Lstat` + `filepath.Clean`, atomic create, refuses overwrite without `--force`, validates `--namespace`/`--store-ref`/`--registry`, pre-checks parent dirs & all targets) for `deploy/worker.yaml` (unconditionally omits `spec.runtime.replicas` unless `--replicas` explicitly passed), optional `Containerfile`, and optional `.github/workflows/kworkerd-release.yml` (pinned to `v0.4.0` SHA `8efcbcecff199c80741dd3af5d7a4496ab16e07e`). |
 | `internal/cli/build.go` | New | Injectable `cmdRunner` interface. Modes: `--dist-dir` (copy into temp dir), `--skip-build` (use existing `no_bundle: true` JS dir), `--build-cmd <cmd>` (explicit user command; `#nosec G204` documented), or `--auto-build` (opt-in local `./node_modules/.bin/esbuild` — passing `tsconfig` if present — or `package.json` `scripts.build` via local package manager without network download; **never runs repo scripts silently without `--auto-build` or `--build-cmd`**). If `no_bundle: true` and `main` is already `.js`/`.mjs`, copies directly with zero shell exec. Notes if `define`/`alias` exist and `--build-cmd`/`--auto-build` was not run. Excludes (case-insensitive basename/segment match, warning by name only, zero content read): `.env`, `.env.*`, `.dev.vars`, `.dev.vars.*`, `.npmrc`, `.netrc`, `.ssh/`, `.aws/`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `credentials.json`, `.git`, `node_modules`. Stages canonical `wrangler.json`, enforces tar-stream overhead margin against `appDirSizeLimit`, and runs `stager.CheckBundle` before push. |
-| `internal/cli/oci.go` | New | Pure-Go deterministic `FROM scratch` OCI builder (`PAX` tar sorted lexicographically, zeroed `ModTime`/`Uid`/`Gid`, modes `0644`/`0755`, gzip `BestCompression` `ModTime=0` `OS=255`, `v1.Image` config with `DiffID` — noted as OCI-compliance only, unverified by `StageOCI` — and `v1.Manifest`). Rejects symlinks, non-regular files, and bundles whose **uncompressed tar stream size** exceeds `appDirSizeLimit` (exit `12`). Pushes via `stager.NewOCIRepositoryWithOptions` (inheriting full `originGuardTransport` + `validateWWWAuthenticate` + `allowedBearerRealm` + custom `--ca-file` TLS >= 1.2 + `--allowed-bearer-realms` + cross-origin redirect `Authorization` strip!). Refuses sending credentials over `--plain-http` unless target host is loopback (`127.0.0.1`, `localhost`, `[::1]`) or `--allow-insecure-http-creds` is passed. Reads Docker/Podman creds: `$DOCKER_CONFIG/config.json` → `~/.docker/config.json` → `${XDG_RUNTIME_DIR}/containers/auth.json`; static `auths` checked FIRST via `stager.ParseDockerConfigStatic`, falling back to `credentials.NewStore` only when no static entry matches and `--no-credential-helpers` is false (warning cleanly on missing/failing helper). Always pushes by digest (`Manifests().PushReference(..., string(mfDesc.Digest))`); when `--tag <tag>` is set, also pushes tag ref (protects against registries that GC untagged manifests). Supports `--pin-registry <host>` for port-forward push→in-cluster pull workflows. |
+| `internal/cli/oci.go` | New | Pure-Go deterministic `FROM scratch` OCI builder (`PAX` tar sorted lexicographically, zeroed `ModTime`/`Uid`/`Gid`, modes `0644`/`0755`, gzip `BestCompression` `ModTime=0` `OS=255`, `v1.Image` config with `DiffID` — noted as OCI-compliance only, unverified by `StageOCI` — and `v1.Manifest`). Rejects symlinks, non-regular files, and bundles whose **uncompressed tar stream size** exceeds `appDirSizeLimit` (exit `12`). Pushes via `stager.NewOCIRepositoryWithOptions` (inheriting full `originGuardTransport` + `validateWWWAuthenticate` + `allowedBearerRealm` + bounded non-symlink `--ca-file` read (1 MiB cap) with TLS >= 1.2 + scheme-lock/max-10-redirects + `--allowed-bearer-realms` + cross-origin redirect `Authorization` strip!). Refuses sending credentials over `--plain-http` unless target host is loopback (`127.0.0.1`, `localhost`, `[::1]`) or `--allow-insecure-http-creds` is passed. Reads Docker/Podman creds: `$DOCKER_CONFIG/config.json` → `~/.docker/config.json` → `${XDG_RUNTIME_DIR}/containers/auth.json`; static `auths` checked FIRST via `stager.ParseDockerConfigStatic`, falling back to `credentials.NewStore` only when no static entry matches and `--no-credential-helpers` is false (warning cleanly on missing/failing helper). Always pushes by digest (`Manifests().PushReference(..., string(mfDesc.Digest))`); when `--tag <tag>` is set, also pushes tag ref (protects against registries that GC untagged manifests). Supports `--pin-registry <host>` for port-forward push→in-cluster pull workflows. |
 | `internal/cli/yamlpin.go` | New | Byte-surgical YAML updater using `go.yaml.in/yaml/v3` `yaml.Node` coordinates to replace only `spec.source.oci.reference` inside the matching `kworkerd.io/...` `Worker` document (handles plain/single/double-quoted styles, multi-doc selection by `--worker-name`, rejects anchors/aliases/block scalars/ambiguous docs, re-parses to verify post-condition, preserves all comments/blank lines/CRLF/LF, atomic temp+rename). |
 | `internal/cli/kube.go` | New | Injectable `kubernetes.Interface`, `dynamic.Interface`, and `pfRunner` interfaces. Standard `clientcmd` loader honoring all mapped override flags. Unstructured `Worker` client (`kworkerd.io/v1alpha1`, resource `workers`; **never writes `status`**). Forward-compatible `workerStatusURL(u *unstructured.Unstructured) string`. `deploy --apply` uses **Server-Side Apply with `fieldManager="kworkerd-cli"`** (never `kworkerd`), **never sets `ForceOwnership` unless `--force-conflicts`** (names conflicting managers on conflict), warns on Argo CD (`argocd.argoproj.io/tracking-id`) / Flux (`kustomize.toolkit.fluxcd.io/name`, `helm.toolkit.fluxcd.io/name`) tracking annotations, **omits `spec.runtime.replicas` unless `--replicas` is explicitly passed** (and uses the `/scale` subresource for replica changes on existing Workers!). `deploy --apply --dry-run` uses **server-side dry-run** (`DryRun: ["All"]`) so CRD CEL immutability checks fire. `--inline` embeds single-file ESM JS (`<= 64 KiB` UTF-8) + optional `wranglerJson` (`<= 16 KiB` UTF-8), rejects `assets`. `--wait` prints live status transitions and `status.url` if present. `--port-forward` picks a `Ready` non-terminating pod via `workerd` label selector, targets pod port `8787`, binds strictly `127.0.0.1`, and re-resolves across rollouts/disconnects. |
 | `internal/cli/tail.go` | New | Injectable `logOpener` + fake `kubernetes.Interface`/`dynamic.Interface`. Watches pods (`app.kubernetes.io/managed-by=kworkerd,app.kubernetes.io/component=workerd,app.kubernetes.io/name=<worker>`) attaching/detaching `workerd` container logs dynamically across rollouts; emits `initContainer/stage` logs on staging failure/non-zero exit (unless `--stage-logs=false`); watches **both `events.k8s.io/v1` (controller) AND `core/v1` (kubelet/scheduler)** Events for the Worker and its pods (deduped by `UID+reason+message+second`); watches `Worker.status` transitions (`WorkerdCrashLoop`, `ContainerOOMKilled`, `RolloutPaused`/`Queued`/`Halted`, `StoreReady`, `InputsReady`, `status.url`). Human-readable prefixed lines + `--json` NDJSON. |
 | `internal/cli/*_test.go` | New | Unit + fake/envtest tests (shared `TestMain` control plane if `envtest` is used). Coverage targets: `internal/cli >= 75%`, `cmd/kworkerd >= 70%`. |
 | `cmd/kworkerd/main.go` + `main_test.go` | New | Minimal `main()` calling `cli.Run(os.Args, os.Stdout, os.Stderr)`. |
 | `hack/build-cli.sh` + `Makefile` | Modify | `make cli` (local binary) and `make cli-dist` (`CGO_ENABLED=0` 6-target matrix `{linux,darwin,windows}/{amd64,arm64}` + standalone `SHA256SUMS.txt`). |
-| `.github/workflows/ci.yml` | Modify | Cross-compile `cmd/kworkerd` for `linux`/`darwin`/`windows` in `build` job; add `TestE2ECLIDevLoop` to `PASS1_RE` in exact byte-for-byte lockstep with `hack/e2e.sh`. |
+| `.github/workflows/ci.yml` | Modify | Cross-compile `cmd/kworkerd` for `linux`/`darwin`/`windows` in `build` job; add `TestE2ECLIDevLoop` to `PASS1_RE` in exact byte-for-byte lockstep with `hack/e2e.sh` (`PASS2_TESTS` untouched and byte-identical). |
 | `test/e2e/cli_test.go` + `hack/e2e.sh` | New/Modify | Live `kind` + `Calico v3.33.1` `TestE2ECLIDevLoop` (host-push → in-cluster-pull via `--pin-registry`, see §7). |
 | `docs/site/index.html` + `docs/site/style.css` | Modify | **Merge-conflict-isolated:** insert ONE self-contained `<section id="cli">` (`§03B // DEVELOPER WORKFLOW CLI`) right after `#quickstart` without renumbering `§01..§05` or editing Hero `STATUS:`/`Honesty Plaque`/`§05` cards; add ONE fenced CSS block at the bottom of `style.css`. Strict `SPEC-KMD` / CSP compliance. |
-| `README.md`, `docs/business-value.md`, `docs/migration.md`, `docs/development.md`, `docs/install.md`, `docs/roadmap.md`, `examples/oci-app/README.md`, `CHANGELOG.md`, `docs/walkthrough/README.md` | Modify | **Merge-conflict-isolated:** `CHANGELOG.md` strictly under `### CLI (\`kworkerd\`)` in `## [Unreleased]`; `docs/roadmap.md` updates line 102 (`dropped in v0.4.0; delivered in v0.5.0`) + one CLI note without touching Block 14/routes rows; `docs/install.md` documents CLI-user RBAC (`workers` get/list/watch/patch, `workers/scale` patch, `pods` get/list/watch, `pods/log` get, `pods/portforward` create, `events` get/list/watch in both `""` and `events.k8s.io`); `docs/api-reference.md` stays untouched. |
+| `README.md`, `docs/business-value.md`, `docs/migration.md`, `docs/development.md`, `docs/install.md`, `docs/roadmap.md`, `examples/oci-app/README.md`, `CHANGELOG.md`, `docs/walkthrough/README.md` | Modify | **Merge-conflict-isolated:** `CHANGELOG.md` strictly under `### CLI (\`kworkerd\`)` in `## [Unreleased]`; `docs/roadmap.md` updates lines `101` and `159` (`dropped in v0.4.0; delivered in v0.5.0`) without touching Block 14/routes rows; `docs/install.md` documents CLI-user RBAC (`workers` get/list/watch/create/patch, `workers/scale` patch, `pods` get/list/watch, `pods/log` get, `pods/portforward` create, `events` get/list/watch in both `""` and `events.k8s.io`); `docs/api-reference.md` stays untouched. |
 
 ### 4. Wrangler `--env` Inheritance & Build-Key Policy (`internal/cli/wrangler.go`)
 
@@ -118,9 +118,9 @@ Matches Cloudflare Wrangler rules (`developers.cloudflare.com/workers/wrangler/e
 
 When the user approves editing protected `.github/workflows/release.yml` for `v0.5.0`:
 1. Add a SHA-pinned `actions/setup-go` step (`go-version-file: go.mod`) to the `build` job (not currently present in `release.yml`).
-2. Run `bash hack/build-cli.sh --version "${GITHUB_REF_NAME}" --out "${RUNNER_TEMP}/cli-dist"` to cross-compile the 6 `CGO_ENABLED=0` binaries (`kworkerd-{linux,darwin,windows}-{amd64,arm64}`, `.exe` on Windows).
+2. Run `bash hack/build-cli.sh --dist --version "${TAG}" --out "${RUNNER_TEMP}/cli-dist"` (using validated `env.TAG` from `steps.meta.outputs.tag`, matching `release.yml`'s convention) to cross-compile the 6 `CGO_ENABLED=0` binaries (`kworkerd-{linux,darwin,windows}-{amd64,arm64}`, `.exe` on Windows).
 3. Copy **only the 6 CLI binaries** (excluding `hack/build-cli.sh`'s standalone `SHA256SUMS.txt`) into `${RUNNER_TEMP}/release-assets/`.
-4. Append all 6 binary filenames to the explicit `LC_ALL=C sha256sum ... > SHA256SUMS.txt` invocation (`release.yml:252-261`) **before** `cosign sign-blob` so the `listed == actual` check (`release.yml:316-361`) stays green (`softprops/action-gh-release` automatically uploads `${{ runner.temp }}/release-assets/*`).
+4. Append all 6 binary filenames to the explicit `LC_ALL=C sha256sum ... > SHA256SUMS.txt` invocation (`release.yml:252-261`) **before** `cosign sign-blob` so the `listed == actual` and `sha256sum -c` checks (`release.yml:316-367`) stay green (`softprops/action-gh-release` automatically uploads `${{ runner.temp }}/release-assets/*`).
 5. Update `docs/install.md` with CLI download, `cosign verify-blob`, and `sha256sum -c` commands.
 
 ### 7. Verification & Acceptance Criteria
@@ -144,4 +144,122 @@ When the user approves editing protected `.github/workflows/release.yml` for `v0
 
 - **K8s API/UX (`mistral-5-0-flash`, `not sound` — 0 Blocker, 4 Major, 6 Minor, 2 Info):** Accepted all — `kworkerd-cli` SSA without `ForceOwnership` + conflict/GitOps warnings, omit `spec.runtime.replicas` / use `/scale`, dual `events.k8s.io/v1` + `core/v1` Events in `tail`, hard exit `2` on invalid `<name>-<env>`, unified `check`/`deploy` build-key semantics (`--strict`), `clientcmd` override flags, mutual-exclusion matrix + server dry-run, TOML scalar handling, `--port-forward` Ready pod re-resolution, strippable allowlist moved to `internal/cli`, exit codes / `--json` schemas / CLI-user RBAC docs.
 - **Cloud-native/OCI/sec (`mistral-5-0-nano`, `not sound` — 1 Blocker, 2 Major, 6 Minor, 3 Info):** Accepted all — reuse `stager`'s `originGuardTransport` + `validateWWWAuthenticate` + `allowedBearerRealm` on push, move `jurisdiction`/`compatibility_flag`/`node_compat` (and `main_module`) to refused list, sanitize real local paths to `/c/Users/<user>/...`, `--plain-http` cred guard, static-first Docker/Podman creds (explicit `XDG_RUNTIME_DIR/containers/auth.json` + missing-helper resilience), tar-stream overhead check, extended secret-file denylist, opt-in `--auto-build` + `#nosec G204`, accurate `go.mod`/`go.sum` delta, Linux-only `StageOCI` test guard, `DiffID` & toolchain-pin notes.
-- **Work plan (`gemini-4-neon`, `not sound` — 1 Blocker, 5 Major, 3 Minor, 1 Info):** Accepted all — `--pin-registry` host-push→in-cluster-pull bridge for `TestE2ECLIDevLoop`, completed Probes 6/7a/7b/8 + `--tag` semantics, coverage targets & injectable interfaces, per-file merge-conflict isolation rules (incl. `docs/roadmap.md:102` and `docs/api-reference.md` untouched), execution order & `--strict`/`--inline` specs, corrected `go.mod` dependency claim, Windows skip guard, corrected §6 `release.yml` spec (`setup-go`, 6 binaries only, `sha256sum` list, `softprops/action-gh-release`), full sanitized probe paths & scoped CSP check + missing static checks, cross-OS `ci.yml` build + timeout mutation note.
+- **Work plan (`gemini-4-neon`, `not sound` — 1 Blocker, 5 Major, 3 Minor, 1 Info):** Accepted all — `--pin-registry` host-push→in-cluster-pull bridge for `TestE2ECLIDevLoop`, completed Probes 6/7a/7b/8 + `--tag` semantics, coverage targets & injectable interfaces, per-file merge-conflict isolation rules (incl. `docs/roadmap.md:101,159` and `docs/api-reference.md` untouched), execution order & `--strict`/`--inline` specs, corrected `go.mod` dependency claim, Windows skip guard, corrected §6 `release.yml` spec (`setup-go`, 6 binaries only, `sha256sum` list, `softprops/action-gh-release`), full sanitized probe paths & scoped CSP check + missing static checks, cross-OS `ci.yml` build + timeout mutation note.
+
+### r2 — Reviewed commit: `ac5912e`
+
+| Lens | Model | Verdict | Findings & Resolution |
+| :--- | :--- | :--- | :--- |
+| Work plan | `gemini-4-neon` | `sound` | 0 Blocker / 0 Major / 0 Minor / 3 Info (`roadmap.md:101,159`, `release.yml` `--version "${TAG}"`, live `--apply --wait` in `TestE2ECLIDevLoop` — all honored). |
+| Cloud-native / OCI / sec | `mistral-5-0-nano` | `sound with minor findings` | 2 Minor wording regressions (`fs.SetOutput(io.Discard)` and bounded 1 MiB non-symlink `--ca-file` read) restored in code & plan; 1 Info (`release.yml:316-367` citation fixed). |
+| K8s API / UX | `mistral-5-0-flash` | `sound with minor findings` | 3 Minor (`PASS2_TESTS` lockstep note, restored `fs.SetOutput` + `--ca-file` bounds, unconditional `spec.runtime.replicas` omit in `init.go`) + 2 Info (`--env` exit rationale, `--manifest` + `--apply` composition — all honored in code). |
+
+---
+
+## Implementation & Deviations vs. Plan
+
+- **Primary implementation commit:** `2c0e1c8` (37 files, `+7020/-11`).
+- **Packages created:** `internal/stager/{inspect.go,oci_client.go,inspect_test.go}`, `internal/cli/{app.go,wrangler.go,init.go,build.go,oci.go,yamlpin.go,kube.go,tail.go,*_test.go}`, `cmd/kworkerd/{main.go,main_test.go}`, `hack/build-cli.sh`, `test/e2e/cli_test.go`.
+- **Exact `go.mod`/`go.sum` delta:** +1 direct (`github.com/BurntSushi/toml v1.6.0`), +3 promoted indirects (`k8s.io/streaming v0.37.0`, `github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674`, `github.com/moby/spdystream v0.5.1`). `Containerfile` binaries (`manager`/`stager`) do not import `internal/cli`.
+- **Deviations / minor additions vs. plan:**
+  1. `internal/stager/inspect.go` additionally exports `CheckNoDuplicateKeys` (added in `147d9c5` so `parseJSONCConfig` rejects duplicate JSON/JSONC keys before collapsing into `map[string]any`).
+  2. `reorderFlagsBeforeArgs` added in `internal/cli/app.go` so `kworkerd status demo --json` and `kworkerd tail demo --follow=false` work naturally with Go stdlib `flag`.
+  3. `docs/site/` `app.js` required **zero** edits (`[data-copy-target]` auto-wires copy buttons).
+  4. `shellcheck` is not installed in local WSL `FedoraLinux-43` (recorded honestly; `bash -n hack/*.sh` and `actionlint@v1.7.9` passed).
+  5. Protected `.github/workflows/release.yml` remained **untouched**; zero edits to `api/`, `cmd/manager/`, `cmd/stager/`, `internal/controller/`, `charts/`, `config/`, or `docs/api-reference.md`.
+- **Minor follow-ups carried (non-blocking):**
+  - Helium r2 Info #5: `runAutoBuild` passes full `limit` to `copyAssetsSubdirSafe` and `copyBundleTree` counts `1024B` overhead on regular files only (`BuildDeterministicOCIArtifact` enforces the exact uncompressed tar stream limit pre-push).
+  - Helium r2 Info #7b: active TOML `[env.<name>.vars]` duplicate keys return exit `11`, whereas JSON/JSONC `env.<name>.vars` duplicates return exit `10` because `stager.CheckNoDuplicateKeys` is intentionally env-agnostic (keeping `cmd/stager` unchanged).
+  - Flash e2e results Minor #1 / Info #2: `TestE2ECLIDevLoop` probes pod port `8787` directly (Service `80 -> 8787` ClusterIP routing is already covered by `TestE2EBaselineInlineHappyPath` and matrix tests); optional per-step `t.Logf` lines can be added later.
+
+---
+
+## Implementation Reviews
+
+### r1 — `gemini-helium` (`thought_level: xhigh`) — Reviewed commit: `2c0e1c8`
+
+- **Verdict:** `not sound` (4 Major, 13 Minor, 1 Info) — triggered mandatory focused r2 review.
+- **Closed in `147d9c5`:**
+  - `#1` Major (`kube.go`): `-race` data race on `readyURL` + goroutine leaks → `attemptDone`/`readyWG` and `pfDone`/`stopWG`.
+  - `#2` Major (`stager/inspect.go`, `cli/wrangler.go`): JSON/JSONC dup keys & trailing garbage → `stager.CheckNoDuplicateKeys` + `dec.Decode(&extra) == io.EOF`.
+  - `#3` Major (`build.go`): local `esbuild` main rewrite → decode canonical `normalizedCfg` with `UseNumber()`, set `main="index.js"`, re-encode.
+  - `#4` Major (`kube.go`): `baseManifest` `spec.runtime.replicas` leak → strip when `opts.Replicas == nil || exists`.
+  - `#5`–`#16`, `#18` Minor/Info: `podStreamHandle` token delete, `runWatchLoop` reconnect + `Previous: true` stage crash + snapshot RVs + `sync.Once` + stderr warnings, `define`/`alias` warning on all non-`--build-cmd` modes, `copyAssetsSubdirSafe` segment `Lstat` + `limit`, exact TOML dup-`vars` depth, fail-fast multi-doc manifest check before OCI push + `--env` mismatch guard, `--inline --manifest` render + `--dry-run --diff`, cred-helper fallback across all config paths + tightened `--tag`/`--pin-registry`, ancestor YAML anchor rejection, `init` input validation (`host:port/repo` allowed) + transactional target pre-check, cumulative per-entry tar overhead, post-open `f.Stat()`, `--port-forward --json` exit `2`, `shasum -a 256` fallback, `docs/site` inline example clarification.
+  - `#17` Minor (tests): `build_oci_test.go`, `yamlpin_test.go`, `regression_test.go`.
+
+### r2 (Focused) — `gemini-helium` (`thought_level: xhigh`) — Reviewed commit: `147d9c5`
+
+- **Verdict:** `sound with minor findings` (0 Blocker, 0 Major, 3 Minor, 4 Info). All 4 prior Major findings, Flash e2e plan notes, protected paths, `PASS1_RE`/`PASS2_TESTS` parity, and hygiene confirmed clean.
+- **Closed in `3022979`:**
+  - Minor `#1` (`tail.go`): guarded `warnErr` writes to `opts.ErrOut` with `errMu`.
+  - Minor `#2` (`build_oci_test.go`): non-vacuous `401 WWW-Authenticate: Basic realm="test"` challenge verifying `Authorization` sent to origin and stripped on cross-origin redirect.
+  - Minor `#3` (`tail.go`): backoff resets only after event or 30s healthy window, exponential backoff on instant close/`410`, skip `watch.Bookmark`, emit listed events in `relist` callbacks.
+  - Info `#4` (`oci.go`): allow leading `[` in `registryHostPattern` for `[::1]:5000`.
+  - Info `#6` (`init.go`): pre-check parent dirs (`deploy`, `.github`, `.github/workflows`) for symlink/non-dir before writing any target.
+  - Info `#7a` (`app.go`): `filepath.Clean` + `os.Lstat` rejects existing symlink/non-regular `--manifest` under `--inline`.
+  - Info `#5` and `#7b` recorded above as non-blocking follow-ups.
+
+---
+
+## Mutation Testing (Outside Worktree)
+
+All mutations ran one at a time in scratch copies outside the worktree (sanitized base `/c/Users/<user>/.t3/userdata/providers/antigravity/<account-hash>/antigravity-acp/brain/<conversation-id>/scratch/`):
+
+| Suite | Log File | Result | Notes |
+| :--- | :--- | :--- | :--- |
+| Initial (r1–r3, on `2c0e1c8`) | `mutations.log`, `mutations-r2.log`, `mutations-r3.log` | **`14/14` killed** | Covers `env` non-inheritance (`[env.bare]`), `yamlpin` anchor rejection, `flag.SetOutput(io.Discard)` canary (`--replicas=TOK_CANARY_999`), clock/timeout mutation on `--wait --timeout`, and all core criteria. |
+| Review fixes (r4–r5, on `147d9c5`) | `mutations-r4.log`, `mutations-r5.log` | **`12/12` killed** | JSONC dup check (`R4_M1`), JSONC trailing data (`R5_M2`), TOML env-vars depth (`R4_M3`), auto-build `main` rewrite (`R4_M4`), `define`/`alias` warning guard (`R4_M5`), existing-Worker `replicas` strip (`R4_M6`), ancestor YAML anchor rejection (`R5_M7`), `init` namespace validation (`R4_M8`), `init` pre-check (`R4_M9`), `tail` `Previous: true` stage log (`R4_M10`), custom `CAFile` wiring (`R5_M11`), cumulative tar overhead (`R4_M12`). |
+
+---
+
+## Verification Matrix
+
+| Check | Commit | Result |
+| :--- | :--- | :--- |
+| `gofmt -l .` | `147d9c5`, `3022979` | clean (`exit 0`) |
+| `bash -n hack/*.sh` | `147d9c5` | ok (`exit 0`) |
+| `PASS1_RE` & `PASS2_TESTS` byte parity (`ci.yml` vs `hack/e2e.sh`) | `147d9c5` | identical (`exit 0`) |
+| Hygiene scan (personal paths, UUIDs, internal thread URIs) & `docs/site/` strict CSP | `147d9c5` | clean (`exit 0`) |
+| `hack/verify-deps.sh v0.25.3` | `2c0e1c8` | ok (`exit 0`) |
+| `go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.9` | `2c0e1c8` | ok (`exit 0`) |
+| `hack/lint.sh` (standard + `--build-tags=e2e`, incl. `gosec`) | `147d9c5`, `3022979` | `0 issues.` × 2 (`exit 0`) |
+| `go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...` | `3022979` | `No vulnerabilities found.` (`exit 0`) |
+| `ENVTEST_K8S_VERSION=1.28.3 hack/coverage.sh` | `3022979` | **`81.7%`** (`min 75.0%`; `cmd/kworkerd` `100.0%`, `internal/cli` `78.1%`, `internal/stager` `82.7%`, `coverage_gate=ok`) |
+| `ENVTEST_K8S_VERSION=1.35.0 hack/test.sh` | `147d9c5` / `3022979` | `16/16` ok on `147d9c5`; on `3022979`, `TestValidatingAdmissionPolicy` hit one timing flake (`refreshing policies`) and passed on re-run (`ok 7.238s`, all other 15 packages ok) |
+| WSL Linux `go test -race -count=1 ./internal/stager ./internal/cli ./cmd/kworkerd` | `147d9c5`, `3022979` | ok (`exit 0`, zero races, `StageOCI` round-trip & POSIX parent-symlink tests ok) |
+| `hack/build-cli.sh --dist --version v0.5.0-dev` | `147d9c5` | all 6 `{linux,darwin,windows}/{amd64,arm64}` binaries + `SHA256SUMS.txt` (`exit 0`) |
+| WSL `shellcheck` | — | not installed locally in WSL `FedoraLinux-43` (CI runs `shellcheck` / `actionlint`) |
+
+---
+
+## Live `kind` + `Calico v3.33.1` E2E (`TestE2ECLIDevLoop`)
+
+- **E2E plan review (`mistral-5-0-flash`, reviewed `2c0e1c8`):** `sound with minor findings` — both Low items applied in `147d9c5`: renamed ClusterStore `e2e-s3` → `e2e-cli-s3`, added 10s `wait.PollUntilContextTimeout` around `tail` checking `status`, `workerd`, and `event`.
+- **Cluster & pre-gates:** WSL `FedoraLinux-43` rootful Podman, `14 GiB` available RAM, isolated `CLUSTER=kcelld-e2e`, `WORK_DIR=/tmp/kcelld-cli-e2e`, `KUBECONFIG_OUT=/tmp/kcelld-cli-e2e/kubeconfig`, `E2E_ENABLE_MATRIX=1`, `bash -n hack/e2e-kind.sh hack/e2e.sh`, staged via `git bundle create` + `/tmp/kworkerd-cli-e2e-repo`. Logs stored outside `WORK_DIR` (`/tmp/kworkerd-cli-e2e-logs-r2/` and Windows copy under `/c/Users/<user>/.t3/userdata/providers/antigravity/<account-hash>/antigravity-acp/brain/<conversation-id>/scratch/e2e-logs-r2/`).
+- **Run 1 (`147d9c5`, `e2e-logs-r1/`, `exit 1`):** `up_rc=0`, `init` → `check` → `deploy` (pure-Go push to `registry:2`, byte-surgical YAML pin, SSA apply, `stage` pull via CoreDNS, `Worker` `Ready`) passed; failed on step 4 (`Get "http://127.0.0.1:44931/ping": EOF`) because `openServicePortForward(t, e, ns, "cli-loop", 80)` targets the backing pod directly where `workerd` listens on `8787`. Fixed in `0368d38` (`80` → `8787`). `down_done=true`.
+- **Run 2 (`0368d38`, `e2e-logs-r2/`, `exit 0`):**
+  - `up_rc=0`, `E2E_REGISTRY_HOST=registry.e2e-registry.svc.cluster.local:5000`, `E2E_REGISTRY_NAMESPACE=e2e-registry`
+  - `test_rc=0`: `cli_deploy_http=200 ns=e2e-cli-81508520`, `cli_dev_loop_e2e=ok`, **`PASS` in `53.98s`**
+  - `manager-final.log` clean (only INFO + expected dev-mode WARNs); `manager-final-previous.log` confirms 0 restarts; `down.log` = `e2e_down=ok cluster=kcelld-e2e`.
+- **E2E results review (`mistral-5-0-flash`, reviewed `0368d38`):** `sound with minor findings` (confirms Run 1 diagnosis, clean logs/teardown, and `test/e2e/cli_test.go` assertions; optional notes on Service `80->8787` ClusterIP probe and per-step `t.Logf`).
+
+---
+
+## Block CLI Close-Out (`v0.5.0` Track)
+
+- **Commits on `feat/kworkerd-cli-dev-loop` (base `86b63b3`):**
+  1. `5b0c977` — `docs(cli): add pre-plan probes and Dev-Loop CLI plan (v0.5.0)`
+  2. `ac5912e` — `docs(cli): revise Dev-Loop CLI plan (r2) closing all r1 findings`
+  3. `2c0e1c8` — `feat(cli): implement kworkerd Dev-Loop CLI (init/check/deploy/status/tail)`
+  4. `147d9c5` — `fix(cli): address Helium r1 impl review (#1-#18) and Flash e2e plan notes`
+  5. `3022979` — `fix(cli): close Helium r2 minor/info findings (#1-#4, #6, #7a)`
+  6. `0368d38` — `fix(e2e): target workerd pod port 8787 in TestE2ECLIDevLoop port-forward`
+  7. *(this commit)* — walkthrough close-out & `docs/walkthrough/README.md` status sync (updated with final SHA by PM review if edited, or referenced in close-out reply).
+- **Open items & owners:**
+  - **User approval required before editing `.github/workflows/release.yml`:** apply §6 spec (`setup-go`, 6 CLI binaries via `hack/build-cli.sh --dist --version "${TAG}"`, append to `sha256sum` before `cosign sign-blob`, update `docs/install.md` with Cosign verification commands).
+  - **User approval required before pushing:** branch `feat/kworkerd-cli-dev-loop` is kept strictly local (not pushed to `origin`).
+  - **Merge coordination (`v0.5.0`):** zero code/CRD/chart/RBAC file overlap with `feat/routes-and-ephemeral-previews`; `status.url` is already read forward-compatibly via `unstructured.Unstructured` (`workerStatusURL`). Additive conflict-isolated doc edits limited to `CHANGELOG.md`, `docs/roadmap.md:101,159`, `docs/site/index.html` (`§03B`), `docs/site/style.css` (bottom block), `README.md`, `docs/install.md` §7, `docs/migration.md`, `docs/development.md`, `docs/business-value.md`, `examples/oci-app/README.md`.
+- **Closing checklist:**
+  - Block CLI commits: `5b0c977`, `ac5912e`, `2c0e1c8`, `147d9c5`, `3022979`, `0368d38` (+ this walkthrough commit)
+  - Mutation logs: `/c/Users/<user>/.t3/userdata/providers/antigravity/<account-hash>/antigravity-acp/brain/<conversation-id>/scratch/mutations{,-r2,-r3,-r4,-r5}.log` (`14/14` + `12/12` killed)
+  - `docs/api-reference.md` §7 check: not modified (zero controller validation guard changes; `cmd/stager` contract unchanged)
