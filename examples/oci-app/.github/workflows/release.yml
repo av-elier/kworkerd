@@ -13,7 +13,7 @@ jobs:
     permissions:
       contents: write
       packages: write
-    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@b022f8141ee5478387a696cfdb0a189f0abebdb2 # v0.3.0
+    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@8efcbcecff199c80741dd3af5d7a4496ab16e07e # v0.4.0
     with:
       image: ghcr.io/acme/agents-app
       # For reproducible builds in a real repo, commit package.json and
@@ -21,4 +21,3 @@ jobs:
       #   build: npm ci && npm run build
       build: rm -rf dist && npx --yes esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js && cp wrangler.json dist/wrangler.json
       manifest: deploy/worker.yaml
-    secrets: inherit

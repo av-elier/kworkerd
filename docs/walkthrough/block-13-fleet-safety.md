@@ -1,6 +1,6 @@
 # Block 13 — GitOps-Safe Fleet Operations & Hardened Platform Delivery (`v0.4.0` / `M10`)
 
-> **Status:** **Implemented on `block-13-v0.4.0` (unreleased; `v0.3.0` `b022f81` remains the latest published release).** Branched from `f05c823`. Protected `.github/workflows/release.yml` edit and single-chart templated CRDs (`crds.install`/`crds.keep`) were explicitly approved by the user prior to implementation.
+> **Status:** **Published as `v0.4.0` (`8efcbce`, `release.yml` `52958826697`, `ci.yml` `52952777739` `11/11`, `pages.yml` `52952777830` `2/2`).** Branched from `f05c823` and fast-forward merged to `main`. Protected `.github/workflows/release.yml` edit and single-chart templated CRDs (`crds.install`/`crds.keep`) were explicitly approved by the user prior to implementation.
 
 ## Commits on `block-13-v0.4.0`
 
@@ -40,5 +40,5 @@
 
 ## Open / Carried Items
 
-- **Release pending:** Neon sign-off Low/Info follow-ups (fork-safe `repository:` injection in `release.yml`, `mgr_ns` in `hack/e2e.sh`, `v0.3.0` Cosign/plaque stamps on `docs/site/index.html`, `matrix_test.go:2160` log string, `operations.md:133` summary sentence) closed right after `734b4e0`; `v0.4.0` tag pending post-fix CI green (`examples/oci-app/` updates with published `v0.4.0` digests after release).
+- **Release published (`8efcbce`):** `ci.yml` **`52952777739`** **`11/11` green** (`kind-e2e-core` `42m15s`, `kind-e2e-helm` `5m24s`), `pages.yml` **`52952777830`** **`2/2` green**, `release.yml` **`52958826697`** **`5m6s` success** (`MANAGER_IMAGE` `@sha256:18e1c6121f4d12a4f11cd4d85a571eabd8216c4bb1e70ce232cb83cb749095df`, `STAGER_IMAGE` `@sha256:634f73d85537efffbb9d64feb73d77ab271ba26f6c37f29fba295745a9465d07`, Helm chart `oci://ghcr.io/av-elier/charts/kworkerd:0.4.0` `@sha256:28ff06742bcfbbf938390108cc3df7e21d98abaddf9fbce4bb84f4263a56bab9`, 10 release assets incl. `kworkerd-0.4.0.tgz`).
 - **Carried to `v0.5.0` / Block 14:** `13.2a` `ImageVolume` (`K8s 1.33+`, conditional GO Option A per `docs/spikes/imagevolume-1.33.md`), `13.2b` in-stager cloud-native registry auth (gated on live `R7` + SA-isolation design), `#3` (live caller-repo `release-oci-bundle.yml` + real `gs://`), `R7` (EKS Pod Identity & GKE WI), `#4`/`v1beta1` (`14.1`), `#16`/`#21` multi-release matrix (`14.2`), and `14.3` upstream `R9` private egress.

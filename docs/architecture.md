@@ -187,7 +187,7 @@ Published in **`v0.3.0`** (`b022f81`, `release.yml` `52715144452`):
 - **`12.6` S3 addressing & HA manager**: `ClusterStore.spec.s3.addressingStyle` (`Auto|Path|VirtualHosted`) wired to the operator, stager `--s3-addressing-style`, and `AWS_VIRTUAL_HOSTED_STYLE_REQUEST`; manager `Deployment` now HA (`replicas: 2`, `RollingUpdate`, `PDB` `minAvailable: 1`, `/readyz` staying `healthz.Ping`); `cmd/manager` unit tests (`92.1%`).
 - **`12.7` install UX & guides**: opt-in `config/networkpolicy/` (default `install.yaml` omits the manager `NetworkPolicy`), dual-stack IPv4/IPv6 `--api-cidr`, and the [migration guide](migration.md), [homelab guide](homelab.md), [R9 private-egress spike](r9-private-egress-spike.md), and `examples/homelab/`.
 
-## 7. Block 13 (`v0.4.0`, Unreleased) Additions Summary
+## 7. Block 13 (`v0.4.0`, Published `8efcbce`) Additions Summary
 
 - **`13.1` dual-resource VAP & `status.storeUID` (`#14`, `#15`)**: opt-in `config/security/{validatingadmissionpolicy,tenant-annotations-policy}.yaml` (dual-resource `Policy` + `Binding` protecting `workers` and `clusterstores` main resources from accidental controller-SA mutations, plus tenant annotation guardrails); fail-closed `Worker.status.storeUID` pinning (contract reversal from `v0.3.0`).
 - **`13.2` Fleet Rollout Gate (`D16`)**: `internal/controller/rollout_gate.go` (`--max-concurrent-fleet-rollouts`, `--halt-rollout-on-degraded`, `kworkerd.io/rollout-paused: "true"`, leader-failover `Rehydrate`, `source.Channel` wakeup, `explicitPhase="RollingOut"`, `kworkerd_fleet_rollout_in_flight` / `kworkerd_fleet_rollout_blocked`, `KworkerdFleetRolloutHalted` alert — 25 flags / 8 metrics / 8 alerts total).

@@ -1,4 +1,4 @@
-# Production Readiness & Support Policy (`v1alpha1` / `v0.3.0` published `b022f81`)
+# Production Readiness & Support Policy (`v1alpha1` / `v0.4.0` published `8efcbce`)
 
 ## 1. Local & CI Sign-Off Checklist (Block 11 / `v0.2.0` — published `35b8903`)
 
@@ -23,7 +23,7 @@
 | Live `kind` + `Calico v3.33.1` e2e suite | **PASS** | Local (`WSL FedoraLinux-43`, rootful `podman`): **`17 PASS / 1 SKIP (gs://) / 0 FAIL`** (incl. HA `replicas: 2` + PDB + both pod IPs, `TestE2EV030FeaturesAndObservability` `79.73s`, `TestE2EV030WorkerdChannels` `145.69s`, real `workerd 2026-12-17 -> 2026-12-23` DO SQLite rolling upgrade `132.77s`, `TestE2EStagerMismatchAndImagePullBackOff` CV 5 vs 6 `94.89s`, and live `v0.2.0 (35b8903) -> HEAD` `TestE2EManagerUpgradeFromPrev` `114.99s`); standalone RustFS `<prefix>/v1/` backup/restore probe `rustfs_backup_restore_ok=yes`. Remote CI `52709285197` `kind-e2e`: **PASS** (`10/10` jobs green) |
 | `v0.3.0` tag, GHCR images & release assets | **PASS** | Signed multi-arch public GHCR images & 9 release assets published via `release.yml` `52715144452` (`pages.yml` `52709285112` `2/2` green); workflow pins synced to `@b022f81` |
 
-## 1c. Block 13 / `v0.4.0` Readiness (merged on `main` / unreleased)
+## 1c. Block 13 / `v0.4.0` Readiness (published `8efcbce`)
 
 | Gate | Status | Evidence |
 | :--- | :---: | :--- |
@@ -32,7 +32,7 @@
 | Static analysis, lint & workflow guard tests | **PASS** | `hack/lint.sh` `0 issues` × 2; `actionlint@v1.7.9` exit `0`; `gofmt -l .` & `bash -n hack/*.sh` exit `0`; `PASS1_RE`/`PASS2_TESTS` byte-identical `ci.yml` vs `hack/e2e.sh`; `hack/test-release-oci-workflow.sh` **`57/57`** on WSL (strict symlinks); `kworkerd-stager check` ok on both `examples/migrations/` fixtures |
 | Live `kind` + `Calico v3.33.1` **`kind-e2e-core`** (`659c43e`) | **PASS** | WSL `FedoraLinux-43` (rootful `podman`): **`20 PASS / 1 SKIP (gs://) / 0 FAIL`** — incl. `TestE2EValidatingAdmissionPolicy` (`55.52s`), `TestE2EStoreUIDPinningAndUpgrade` (`122.97s`), `TestE2EFleetRolloutGate` (`161.17s`), `TestE2EStagerMismatchAndImagePullBackOff` CV 5 vs 6 (`78.83s`), `TestE2EManagerUpgradeFromPrev` `v0.3.0 (b022f81) -> 659c43e` (`117.98s`), `TestE2EWorkerdUpgradeAndDOContinuity` (`132.79s`), `TestE2EV030FeaturesAndObservability` (`80.56s`), `TestE2EV030WorkerdChannels` (`147.62s`), `TestE2EWorkerdCrashLoop` (`12.10s`) |
 | Live `kind` + `Calico v3.33.1` **`kind-e2e-helm`** (`659c43e`) | **PASS** | WSL `FedoraLinux-43` (`--skip-manager`, `helm v3.19.0`): `TestE2EHelmInstallAndUpgrade` **`98.89s` PASS** (`small-cluster` install -> Worker HTTP -> `ha` + `networkPolicy` + `monitoring` + VAP upgrade -> `helm uninstall` preserves CRDs & Worker CR) |
-| `v0.4.0` tag, GHCR images & OCI Helm chart release | Pending | `main` CI **`52937705921`** (`11/11`) and `pages` **`52937705825`** (`2/2`) green on `734b4e0`; `v0.3.0` `b022f81` remains latest published release until `v0.4.0` tag is pushed; `release.yml` injects both repository and digest into `charts/kworkerd/values.yaml` with SHA-256-verified Helm `v3.19.0` (`a7f81ce08007091b86d8bd696eb4d86b8d0f2e1b9f6c714be62f82f96a594496`), OCI chart push, Cosign sign, and `.tgz` in `SHA256SUMS.txt` |
+| `v0.4.0` tag, GHCR images & OCI Helm chart release | **PASS** | `main` CI **`52952777739`** (`11/11`: `kind-e2e-core` `42m15s`, `kind-e2e-helm` `5m24s`) and `pages` **`52952777830`** (`2/2`) green on `8efcbce`; signed multi-arch public GHCR images, OCI Helm chart (`oci://ghcr.io/av-elier/charts/kworkerd:0.4.0` `@sha256:28ff06742bcfbbf938390108cc3df7e21d98abaddf9fbce4bb84f4263a56bab9`), and 10 release assets (incl. `kworkerd-0.4.0.tgz`) published via `release.yml` **`52958826697`** (`5m6s`) |
 
 ## 2. `workerd` Compatibility Matrix
 

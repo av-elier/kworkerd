@@ -2,9 +2,9 @@
 
 All notable changes to `kworkerd` are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [v0.4.0] — Unreleased (Block 13 / `M10`)
+## [v0.4.0] — 2026-12-31 (`8efcbce`)
 
-Block 13 (`M10`) delivers GitOps-safe fleet operations, defense-in-depth admission & purge pinning, a Cosign-signed OCI Helm chart, offline bundle validation, and an isolated 3-job multi-registry release workflow — across Kubernetes `1.28–1.35` with **`ContractVersion` staying `6`** and **`config/rbac/role.yaml` unchanged**.
+Block 13 (`M10`) delivers GitOps-safe fleet operations, defense-in-depth admission & purge pinning, a Cosign-signed OCI Helm chart, offline bundle validation, and an isolated 3-job multi-registry release workflow — across Kubernetes `1.28–1.35` with **`ContractVersion` staying `6`** and **`config/rbac/role.yaml` unchanged**. **Published on GitHub Releases & GHCR (`release.yml` `52958826697`, `ci.yml` `52952777739` 11/11, `pages.yml` `52952777830` 2/2).**
 
 ### Added
 - **Dual-resource `ValidatingAdmissionPolicy` + `Binding` (`13.1`, `#14`):** opt-in [`config/security/validatingadmissionpolicy.yaml`](config/security/validatingadmissionpolicy.yaml) (outside default `install.yaml`) ships both `ValidatingAdmissionPolicy` and `ValidatingAdmissionPolicyBinding` (`validationActions: [Deny]`, `admissionregistration.k8s.io/v1` default; `v1beta1` documented for `1.28–1.29`) blocking controller-SA `UPDATE` mutations of `spec`, `metadata.labels`, `metadata.annotations`, and `metadata.ownerReferences` on **both** `workers` and `clusterstores` main resources while preserving `metadata.finalizers`, `/status`, `/scale`, `CREATE`, and `DELETE`. Separate opt-in [`config/security/tenant-annotations-policy.yaml`](config/security/tenant-annotations-policy.yaml) gates `kworkerd.io/skip-purge-on-delete`, `kworkerd.io/rollout-paused`, and `kworkerd.io/pin-store-uid`. Explicitly scoped as an **accidental-patch + audit guardrail** (not full compromise resistance against separately authorized subresources).
@@ -24,7 +24,7 @@ Block 13 (`M10`) delivers GitOps-safe fleet operations, defense-in-depth admissi
 - **Existing `v0.3.0` Workers (`status.storeUID` unset):** after upgrading, existing Workers keep serving with a one-time `Warning/StoreUIDUnpinned` Event and never auto-claim or auto-purge. Before deleting a `deletionPolicy: Purge` legacy Worker (or to pin it to its verified live `ClusterStore`), inspect `kubectl get cstore <name> -o jsonpath='{.metadata.uid}'` and annotate `kworkerd.io/pin-store-uid: "<uid>"` (or set `kworkerd.io/skip-purge-on-delete: "true"`).
 - **Opt-in rollout gate defaults:** `--max-concurrent-fleet-rollouts=0` and `--halt-rollout-on-degraded=false` preserve exact `v0.3.0` rollout behavior until enabled.
 - **Helm `values.yaml` vs `install.yaml`:** existing `install.yaml` users can adopt the Helm chart cleanly by passing `--set crds.install=false` on first install (or applying `crds.yaml` beforehand; see [docs/install.md](docs/install.md)).
-- **`release-oci-bundle.yml` callers:** `v0.4.0` splits `release-oci-bundle.yml` into 3 isolated jobs (`build -> push-* -> pin-*`) without `secrets: inherit`; keep caller repos pinned to `@b022f8141ee5478387a696cfdb0a189f0abebdb2` (`v0.3.0`) until migrating to the explicit per-mode inputs/secrets when `v0.4.0` is tagged.
+- **`release-oci-bundle.yml` callers:** `v0.4.0` (`@8efcbcecff199c80741dd3af5d7a4496ab16e07e`) splits `release-oci-bundle.yml` into 3 isolated jobs (`build -> push-* -> pin-*`) without `secrets: inherit`; remove `secrets: inherit` on `ghcr` callers and pass explicit per-mode secrets for `aws-ecr-oidc` / `gcp-gar-wif` / `basic`.
 
 ## [v0.3.0] — 2026-12-30 (`b022f81`)
 

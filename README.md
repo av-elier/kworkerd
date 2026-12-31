@@ -8,7 +8,7 @@
 >
 > **Authorship:** A human defined the goal, high-level direction, and quality bar, kept steering the agent threads, and learned along the way. From there, **every design and architectural decision, all code, tests, reviews, and documentation in this repository were written by AI agents.**
 >
-> **Current Completeness:** An independent post-`v0.1.0` completeness audit ([docs/audit-completeness.md](docs/audit-completeness.md)) rated `v0.1.0` at **~75–80% of the ideal** and identified 6 `P0` day-2 gaps — all 6 shipped in **`v0.2.0`** (Block 11), Block 12 (**`v0.3.0`**, latest published release `b022f81`: Events & `kworkerd_*` metrics, `StartupProbe`, runtime channels, HA manager, opt-in `NetworkPolicy`, migration/homelab guides) is live on GHCR, and Block 13 (**`v0.4.0`**, implemented on `main` / unreleased: signed OCI Helm chart, dual-resource VAP + `status.storeUID`, Fleet Rollout Gate, offline `kworkerd-stager check`, isolated 3-job multi-registry `release-oci-bundle.yml`) is tracked in [CHANGELOG.md](CHANGELOG.md) and [docs/roadmap.md](docs/roadmap.md).
+> **Current Completeness:** An independent post-`v0.1.0` completeness audit ([docs/audit-completeness.md](docs/audit-completeness.md)) rated `v0.1.0` at **~75–80% of the ideal** and identified 6 `P0` day-2 gaps — all 6 shipped in **`v0.2.0`** (Block 11), Block 12 (**`v0.3.0`**, `b022f81`) added Events, metrics, `StartupProbe`, channels, HA manager & guides, and Block 13 (**`v0.4.0`**, published `8efcbce`: signed OCI Helm chart, dual-resource VAP + `status.storeUID`, Fleet Rollout Gate, offline `kworkerd-stager check`, isolated 3-job multi-registry `release-oci-bundle.yml`) is now live on GHCR (see [CHANGELOG.md](CHANGELOG.md)), with `v1.0.0` / `v1beta1` tracked in [docs/roadmap.md](docs/roadmap.md).
 
 Kubernetes-native operator for running [`cloudflare/workerd`](https://github.com/cloudflare/workerd) clusters (Cloudflare Workers, Durable Objects, Facets, KV, D1, R2, Queues, Workflows, Cron Triggers, Secrets Store, Rate Limits, and Static Assets) as slim Custom Resources.
 
@@ -25,12 +25,12 @@ Kubernetes-native operator for running [`cloudflare/workerd`](https://github.com
 ## Install (`install.yaml`, CRDs First)
 
 ```bash
-# Render install.yaml (published v0.3.0 digests). The default install.yaml OMITS
+# Render install.yaml (published v0.4.0 digests). The default install.yaml OMITS
 # the manager NetworkPolicy; pass API_CIDR (dual-stack IPv4/IPv6, 1-4 CIDRs, no :dev
 # leaks) to render the opt-in config/networkpolicy/ API-server egress lockdown:
 make install-yaml \
-  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:2336b9c8adec3495d249c946147dfc2d3d0c76ee582d3f42bf48fe8b6ac14541" \
-  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:eb5398594963ea5a54b27603e9f1abc7c89d44e386b62566d98e318043bdd6e0" \
+  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:18e1c6121f4d12a4f11cd4d85a571eabd8216c4bb1e70ce232cb83cb749095df" \
+  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:634f73d85537efffbb9d64feb73d77ab271ba26f6c37f29fba295745a9465d07" \
   API_CIDR="<API_SERVER_CIDR>[,<CIDR>...]" \
   OUTPUT_DIR=./dist
 
@@ -74,12 +74,11 @@ jobs:
   release:
     if: "!contains(github.event.head_commit.message, '[pin]')" # skip the workflow's own pin commit
     permissions: { contents: write, packages: write }
-    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@b022f8141ee5478387a696cfdb0a189f0abebdb2 # v0.3.0
+    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@8efcbcecff199c80741dd3af5d7a4496ab16e07e # v0.4.0
     with:
       image: ghcr.io/acme/agents-app
       build: npm ci && npx esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js && cp wrangler.json dist/
       manifest: deploy/worker.yaml
-    secrets: inherit
 ```
 
 ```dockerfile
@@ -170,7 +169,7 @@ The demo installs `config/crd` and `config/` with `examples/clusterstore-s3.yaml
 
 ## Project Stage
 
-`kworkerd` **`v0.3.0` is published** at [`github.com/av-elier/kworkerd/releases/tag/v0.3.0`](https://github.com/av-elier/kworkerd/releases/tag/v0.3.0) (`b022f81`): all 10 GitHub Actions CI jobs (`52709285197`: `lint`, `security` incl. `gitleaks`/`govulncheck`/`actionlint`/`trivy`, `coverage` `83.0%`, `race`, `verify`, `build`, `image`, `test 1.28.3 & 1.35.0`, and `kind-e2e` `17 PASS / 1 SKIP / 0 FAIL` incl. live `v0.2.0 → v0.3.0` upgrade, `StagerContractMismatch` CV 5 vs 6, HA `replicas: 2`, and 2-release `workerd 2026-12-17 → 2026-12-23` DO SQLite rolling upgrade), signed multi-arch public GHCR images (`release.yml` `52715144452` with Cosign, SLSA provenance, SPDX SBOMs, `crds.yaml`, `install.yaml`, `prometheusrule.yaml`, and `SHA256SUMS.txt`), and GitHub Pages (`https://av-elier.github.io/kworkerd/`, `52709285112`) are live and green. `v0.3.0` adds Events & 6 `kworkerd_*` metrics with 7 opt-in alerts, `StartupProbe` + auto `stageResources`, `spec.runtime` scheduling/service fields, `--workerd-image-channels` + `spec.runtime.channel`, `ClusterStore.spec.s3.addressingStyle`, HA manager (`replicas: 2` + `RollingUpdate` + `PDB`), opt-in `config/networkpolicy/` with dual-stack `--api-cidr`, and the [migration](docs/migration.md) / [homelab](docs/homelab.md) / [R9 spike](docs/r9-private-egress-spike.md) guides. See [CHANGELOG.md](CHANGELOG.md) for `v0.2.0 → v0.3.0` (`ContractVersion 5 → 6`) and `v0.1.0 → v0.2.0` (`ContractVersion 4 → 5`) upgrade notes. Testing a live caller repo run of `release-oci-bundle.yml`, real `gs://` GCS, and EKS/GKE Workload Identity (`R7`) remain tracked in [docs/production-readiness.md](docs/production-readiness.md); `v0.4.0` → `v1.0.0` / `v1beta1` work (Blocks 13–14) is tracked in [docs/roadmap.md](docs/roadmap.md).
+`kworkerd` **`v0.4.0` is published** at [`github.com/av-elier/kworkerd/releases/tag/v0.4.0`](https://github.com/av-elier/kworkerd/releases/tag/v0.4.0) (`8efcbce`): all 11 GitHub Actions CI jobs (`52952777739`: `lint`, `security` incl. `gitleaks`/`govulncheck`/`actionlint`/`trivy`, `coverage`, `race`, `verify` incl. `test-release-oci-workflow.sh` & `kworkerd-stager check`, `build`, `image`, `test 1.28.3 & 1.35.0` w/ `HELM_PARITY_REQUIRED=1`, `kind-e2e-core` `42m15s`, and `kind-e2e-helm` `5m24s`), signed multi-arch public GHCR images & OCI Helm chart (`release.yml` `52958826697`: `oci://ghcr.io/av-elier/charts/kworkerd:0.4.0` `@sha256:28ff06742bcfbbf938390108cc3df7e21d98abaddf9fbce4bb84f4263a56bab9`, Cosign signatures, SLSA provenance, SPDX SBOMs, `crds.yaml`, `install.yaml`, `kworkerd-0.4.0.tgz`, `prometheusrule.yaml`, and `SHA256SUMS.txt`), and GitHub Pages (`https://av-elier.github.io/kworkerd/`, `52952777830`) are live and green. `v0.4.0` adds the Cosign-signed OCI Helm chart (`charts/kworkerd/`), dual-resource `ValidatingAdmissionPolicy` + `Binding` & fail-closed `Worker.status.storeUID` purge pinning (`#14`, `#15`), blast-radius-bounded Fleet Rollout Gate (25 flags, 8 metrics, 8 alerts), offline `kworkerd-stager check`, isolated 3-job multi-registry `release-oci-bundle.yml`, lean `examples/migrations/`, and the `ImageVolume` (`1.33+`) spike — keeping `ContractVersion = 6` and `config/rbac/role.yaml` unchanged. See [CHANGELOG.md](CHANGELOG.md) for `v0.3.0 → v0.4.0` upgrade notes. Testing a live caller repo run of `release-oci-bundle.yml`, real `gs://` GCS, and EKS/GKE Workload Identity (`R7`) remain tracked in [docs/production-readiness.md](docs/production-readiness.md); `v1.0.0` / `v1beta1` work (Block 14) is tracked in [docs/roadmap.md](docs/roadmap.md).
 
 ## License
 
