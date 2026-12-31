@@ -2,3 +2,9 @@
 # test/manifests/role_test.go:491 contains base64("not-the-key") as a
 # negative-test payload (inline gitleaks:allow added in commit 6196cfd).
 4355ff799e44485f68f1fa4eaad533f36e302d1d:test/manifests/role_test.go:generic-api-key:491
+
+# Historical false positive in commit 147d9c5:
+# internal/cli/build_oci_test.go:285 contains base64("user:supersecret") as a
+# negative-test payload for cross-origin redirect auth stripping (computed at
+# runtime via encoding/base64 in HEAD).
+147d9c5ac97427d231943be19b3c5d9d3482137d:internal/cli/build_oci_test.go:generic-api-key:285

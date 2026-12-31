@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"io"
 	"net/http"
@@ -293,7 +294,8 @@ func TestDeterministicOCIBuildTarLimitAndPush(t *testing.T) {
 	}))
 	defer redirSrc.Close()
 	redirHost := strings.TrimPrefix(redirSrc.URL, "http://")
-	redirCfg := writeTempFile(t, t.TempDir(), "config.json", `{"auths":{"`+redirHost+`":{"auth":"dXNlcjpzdXBlcnNlY3JldA=="}}}`)
+	redirAuth := base64.StdEncoding.EncodeToString([]byte("user:test-redirect-cred"))
+	redirCfg := writeTempFile(t, t.TempDir(), "config.json", `{"auths":{"`+redirHost+`":{"auth":"`+redirAuth+`"}}}`)
 	_, _ = PushOCIArtifact(t.Context(), a1, PushOptions{
 		RegistryRepo:     redirHost + "/acme/demo",
 		PlainHTTP:        true,
