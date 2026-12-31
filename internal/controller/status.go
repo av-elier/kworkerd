@@ -144,6 +144,7 @@ func WriteStatus(ctx context.Context, c ctrlclient.Client, object ctrlclient.Obj
 	if w, ok := object.(*v1alpha1.Worker); ok {
 		uw := updated.(*v1alpha1.Worker)
 		w.Status.StoreName = uw.Status.StoreName
+		w.Status.StoreUID = uw.Status.StoreUID
 		w.Status.BucketPrefix = uw.Status.BucketPrefix
 		w.Status.ReconciledRevision = uw.Status.ReconciledRevision
 	}

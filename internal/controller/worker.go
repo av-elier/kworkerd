@@ -28,6 +28,13 @@ import (
 	"github.com/av-elier/kworkerd/internal/hmackey"
 )
 
+// PinStoreUIDAnnotation lets an operator pin a legacy Worker (bound before
+// v0.4.0, so holding no status.storeUID) to the verified metadata.uid of
+// its ClusterStore. The controller never backfills status.storeUID on its
+// own: only this annotation, naming the live UID exactly, pins it (#15).
+// It lives here, not in conditions.go, which another change owns.
+const PinStoreUIDAnnotation = "kworkerd.io/pin-store-uid"
+
 // ProjectionOptions are what the Worker controller needs to project
 // the credentials of a store into the namespace of a Worker.
 type ProjectionOptions struct {
@@ -59,7 +66,10 @@ type WorkerReconciler struct {
 	// recorder emits the Events of the controller; nil emits nothing, so a
 	// reconciler built without a manager never panics.
 	recorder events.EventRecorder
-	now      func() time.Time
+	// rolloutGate bounds concurrent fleet rollouts and circuit-breaks
+	// (channel, workerdImage) promotions (roadmap 13.2).
+	rolloutGate *RolloutCoordinator
+	now         func() time.Time
 	// memory guards known and memo.
 	memory sync.Mutex
 	// known tells, per name of a projection, the UID of the Worker for
@@ -98,6 +108,12 @@ func NewWorkerReconciler(client, direct ctrlclient.Client, holder *hmackey.Holde
 		known: map[string]apitypes.UID{},
 		memo:  map[memoKey]memoEntry{},
 	}
+}
+
+// SetRolloutCoordinator attaches the leader-only fleet rollout gate to the
+// reconciler. Call before the controller starts reconciling.
+func (r *WorkerReconciler) SetRolloutCoordinator(gate *RolloutCoordinator) {
+	r.rolloutGate = gate
 }
 
 // Reconcile binds a Worker to its store, projects the credentials of
@@ -293,9 +309,73 @@ func (r *WorkerReconciler) bind(ctx context.Context, worker *v1alpha1.Worker) (r
 		return r.write(ctx, worker, bucketMismatch(storeName, store.Spec.Bucket, *worker.Status.BucketPrefix), "", "", 0)
 	}
 
+	// 5b. The pinned store must be the store the pin names, by UID as
+	// well as by name (#15): a store deleted and created again under the
+	// same name holds a new UID and is a different store, so the Worker
+	// fails closed instead of silently rebinding to its bucket. storeUID
+	// is the UID the status writes of this reconcile persist: the live UID
+	// on a first bind or a verified legacy pin, and empty for a legacy
+	// Worker without one, whose status.storeUID stays unset.
+	storeUID := ""
+	legacyUnpinned := false
+	if pin != "" {
+		pinnedUID := ""
+		if worker.Status.StoreUID != nil {
+			pinnedUID = *worker.Status.StoreUID
+		}
+		if pinnedUID != "" {
+			// Case A: the pin holds a UID. It must be the UID of the
+			// live store; a mismatch is never re-pinned and never
+			// claimed.
+			if string(store.GetUID()) != pinnedUID {
+				if err := r.scaleDownIfSuspended(ctx, worker); err != nil {
+					return reconcile.Result{}, err
+				}
+				return r.write(ctx, worker, storeUIDMismatch(storeName, pinnedUID, string(store.GetUID())), "", "", 0)
+			}
+			storeUID = pinnedUID
+		} else {
+			// Case B: a Worker bound before v0.4.0 holds no
+			// status.storeUID. It is never backfilled automatically:
+			// only the verified kworkerd.io/pin-store-uid annotation
+			// pins it.
+			annotation := strings.TrimSpace(worker.GetAnnotations()[PinStoreUIDAnnotation])
+			switch {
+			case annotation == "":
+				// No verified UID: the Worker keeps serving and
+				// projecting on the store it is pinned to by name,
+				// but never claims it (the finalizer is a write to
+				// the store, and the store is not verified) and
+				// never writes a UID it did not verify. The warning
+				// is emitted once per generation.
+				legacyUnpinned = true
+				noteStoreUIDUnpinned(r.recorder, worker)
+			case annotation != string(store.GetUID()):
+				if err := r.scaleDownIfSuspended(ctx, worker); err != nil {
+					return reconcile.Result{}, err
+				}
+				return r.write(ctx, worker, failure(ReasonStoreMismatch,
+					fmt.Sprintf("ClusterStore %s has the UID %s, which does not match the %s annotation %s; verify the UID or remove the annotation", storeName, store.GetUID(), PinStoreUIDAnnotation, annotation)), "", "", 0)
+			default:
+				// The annotation names the live UID exactly: persist
+				// it as the pin before any further write to the
+				// store, and proceed normally, the claim included.
+				if err := r.writeStatusWithCompleted(ctx, worker, WorkerConditions(store), storeName, prefix, annotation, true); err != nil {
+					return reconcile.Result{}, err
+				}
+				storeUID = annotation
+			}
+		}
+	} else {
+		// A first bind persists the UID of the store it claims,
+		// atomically with the name and the prefix (#15).
+		storeUID = string(store.GetUID())
+	}
+
 	// 6. A bound Worker claims again only when the pinned store does not
-	// hold the finalizer, so that a store created again is protected.
-	if pin != "" && !HasFinalizer(store, InUseFinalizer) {
+	// hold the finalizer, so that a store created again is protected. A
+	// legacy Worker without a verified UID pin never claims.
+	if pin != "" && !legacyUnpinned && !HasFinalizer(store, InUseFinalizer) {
 		if deleting, err := r.deletionStarted(ctx, worker); err != nil {
 			return reconcile.Result{}, err
 		} else if deleting {
@@ -317,11 +397,12 @@ func (r *WorkerReconciler) bind(ctx context.Context, worker *v1alpha1.Worker) (r
 	}
 	conditions := WorkerConditions(store)
 	storeReady := FindCondition(conditions, CondStoreReady)
-	// Persist status.storeName and status.bucketPrefix before creating any
-	// projection or child object (#20). Unevaluated Workload Identity stores
-	// skip this intermediate write so pending binds emit a single status write.
+	// Persist status.storeName, status.storeUID, and status.bucketPrefix
+	// before creating any projection or child object (#20, #15). Unevaluated
+	// Workload Identity stores skip this intermediate write so pending binds
+	// emit a single status write.
 	if pin == "" && (store.Spec.CredentialsSecretRef != nil || store.Spec.CABundleConfigMapRef != nil || (storeReady != nil && storeReady.Status == True)) {
-		if err := r.writeStatusWithCompleted(ctx, worker, conditions, storeName, prefix, false); err != nil {
+		if err := r.writeStatusWithCompleted(ctx, worker, conditions, storeName, prefix, storeUID, false); err != nil {
 			return reconcile.Result{}, err
 		}
 		pin = storeName
@@ -334,6 +415,13 @@ func (r *WorkerReconciler) bind(ctx context.Context, worker *v1alpha1.Worker) (r
 		}
 		if freshStore.GetDeletionTimestamp() != nil {
 			return r.unbound(ctx, worker, pin, storeTerminating(storeName))
+		}
+		if string(freshStore.GetUID()) != string(store.GetUID()) {
+			// The store was deleted and created again under the same
+			// name between the claim and the pin: the pin records the
+			// UID of the store that was claimed, and the Worker fails
+			// closed on the recreated store (#15).
+			return r.unbound(ctx, worker, pin, storeUIDMismatch(storeName, string(store.GetUID()), string(freshStore.GetUID())))
 		}
 		store = freshStore
 		conditions = WorkerConditions(store)
@@ -380,7 +468,7 @@ func (r *WorkerReconciler) bind(ctx context.Context, worker *v1alpha1.Worker) (r
 			return reconcile.Result{}, err
 		}
 	}
-	return r.writeWith(ctx, worker, conditions, storeName, prefix, requeue, applyStatus)
+	return r.writeWith(ctx, worker, conditions, storeName, prefix, storeUID, requeue, applyStatus)
 }
 
 // SetRecorder installs the Event recorder of the controller. It is called
@@ -661,6 +749,95 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	if err != nil {
 		return nil, nil, err
 	}
+	desired := effectiveReplicas(worker)
+	workerKey := apitypes.NamespacedName{Namespace: worker.GetNamespace(), Name: worker.GetName()}
+	if r.rolloutGate != nil && (r.rolloutGate.Enabled() || IsRolloutPaused(worker)) {
+		if r.rolloutGate.NeedsRehydrate() {
+			if err := r.rolloutGate.Rehydrate(ctx, r.client); err != nil {
+				return nil, nil, err
+			}
+		}
+		depState, liveObj, foreignErr, err := classifyLive(ctx, r.direct, scheme, worker, dep)
+		if err != nil {
+			return nil, nil, err
+		}
+		if depState == Foreign {
+			r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: "Deployment", objName: dep.Name})
+			failed := conditionPointer(NewCondition(CondFleetAvailable, False, ReasonForeignObject, foreignErr.Error()))
+			conditions = replaceCondition(conditions, *failed)
+			conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, nil, failed))
+			return conditions, nil, nil
+		}
+		var liveDep *appsv1.Deployment
+		if depState == Managed && liveObj != nil {
+			liveDep = liveObj.(*appsv1.Deployment)
+		}
+		if decision := r.rolloutGate.Evaluate(worker, liveDep, workerOpts.WorkerdImage); !decision.Allow {
+			var pf podFailure
+			stageSucceeded := false
+			if desired > 0 && liveDep != nil && liveDep.Status.ObservedGeneration >= liveDep.Generation {
+				pf, stageSucceeded, err = inspectPods(ctx, r.client, worker, liveDep)
+				if err != nil {
+					return nil, nil, err
+				}
+			}
+			var inputsCond *v1alpha1.Condition
+			removeInputs := false
+			switch {
+			case pf.inputsReason != "":
+				c := NewCondition(CondInputsReady, False, pf.inputsReason, pf.inputsMsg)
+				inputsCond = &c
+				conditions = replaceCondition(conditions, c)
+			case pf.fleetReason == ReasonContainerOOMKilled || pf.fleetReason == ReasonWorkerdCrashLoop:
+				if stageSucceeded {
+					c := NewCondition(CondInputsReady, True, "", "all referenced objects exist and bundle staging succeeded")
+					inputsCond = &c
+					conditions = replaceCondition(conditions, c)
+				} else {
+					removeInputs = true
+				}
+			case pf.fleetReason != "":
+				removeInputs = true
+			case stageSucceeded:
+				c := NewCondition(CondInputsReady, True, "", "all referenced objects exist and bundle staging succeeded")
+				inputsCond = &c
+				conditions = replaceCondition(conditions, c)
+			}
+			// Never mask a real live crash/OOM/stalled failure behind a hold reason.
+			liveFleet, _ := evaluateFleet(worker, liveDep, pf)
+			r.rolloutGate.ReportLiveHealth(workerKey, workerdChannelOf(worker), workerdImageOfDeployment(liveDep), desired, liveFleet, isMidRollout(liveDep, desired))
+			fleetCond := NewCondition(CondFleetAvailable, Unknown, decision.Reason, decision.Message)
+			explicitPhase := PhaseRollingOut
+			if liveFleet.Status == False && isBreakerReason(liveFleet.Reason) {
+				fleetCond = liveFleet
+				explicitPhase = ""
+			}
+			conditions = replaceCondition(conditions, fleetCond)
+			conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, inputsCond, &fleetCond))
+			selector := metav1.FormatLabelSelector(&metav1.LabelSelector{MatchLabels: podLabels(worker)})
+			serviceName := worker.GetName()
+			replicas := liveDep.Status.Replicas
+			readyReplicas := liveDep.Status.ReadyReplicas
+			updatedReplicas := liveDep.Status.UpdatedReplicas
+			applyStatus := func(status StatusNext) {
+				if removeInputs {
+					RemoveCondition(status.Conditions, CondInputsReady)
+				}
+				bound := status.Object.(*v1alpha1.Worker)
+				bound.Status.Replicas = ptr.To(replicas)
+				bound.Status.DesiredReplicas = ptr.To(desired)
+				bound.Status.ReadyReplicas = ptr.To(readyReplicas)
+				bound.Status.UpdatedReplicas = ptr.To(updatedReplicas)
+				bound.Status.Selector = ptr.To(selector)
+				bound.Status.ServiceName = ptr.To(serviceName)
+				// Intentionally leave Status.ReconciledRevision at the live Deployment revision.
+				if explicitPhase != "" {
+					*status.Phase = explicitPhase
+				}
+			}
+			return conditions, applyStatus, nil
+		}
+	}
 	appliedDepObj, failed, err := r.applyFreshMemo(ctx, worker, dep)
 	if err != nil {
 		return nil, nil, err
@@ -693,7 +870,6 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		}
 	}
 	liveDep := appliedDepObj.(*appsv1.Deployment)
-	desired := effectiveReplicas(worker)
 	var pf podFailure
 	stageSucceeded := false
 	// Run inspectPods even when isRolloutStalled is true so persistent stager
@@ -742,6 +918,9 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		conditions = replaceCondition(conditions, c)
 	}
 	fleetCond, explicitPhase := evaluateFleet(worker, liveDep, pf)
+	if r.rolloutGate != nil {
+		r.rolloutGate.ReportLiveHealth(workerKey, workerdChannelOf(worker), workerdImageOfDeployment(liveDep), desired, fleetCond, desired > 0 && isMidRollout(liveDep, desired))
+	}
 	conditions = replaceCondition(conditions, fleetCond)
 	conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, inputsCond, &fleetCond))
 
@@ -1300,6 +1479,10 @@ func (r *WorkerReconciler) forget(worker *v1alpha1.Worker) {
 	ns, wname := worker.GetNamespace(), worker.GetName()
 	forgetWorkerMetrics(ns, wname)
 	forgetReservedAnnotations(ns, wname)
+	forgetStoreUIDUnpinned(ns, wname)
+	if r.rolloutGate != nil {
+		r.rolloutGate.Forget(apitypes.NamespacedName{Namespace: ns, Name: wname})
+	}
 	r.memory.Lock()
 	defer r.memory.Unlock()
 	for _, name := range []string{StoreCredsName(worker), StoreCAName(worker), RegistryCAName(worker)} {
@@ -1356,7 +1539,7 @@ func (r *WorkerReconciler) claim(ctx context.Context, worker *v1alpha1.Worker, s
 		if err := r.scaleDownIfSuspended(ctx, worker); err != nil {
 			return nil, err
 		}
-		return nil, r.writeStatus(ctx, worker, unavailable(reason, storeName), "", "")
+		return nil, r.writeStatus(ctx, worker, unavailable(reason, storeName), "", "", "")
 	}
 	return claimed, nil
 }
@@ -1364,11 +1547,11 @@ func (r *WorkerReconciler) claim(ctx context.Context, worker *v1alpha1.Worker, s
 // write writes the status of the Worker and says, with requeue, when it
 // is to be looked at again; zero is never.
 func (r *WorkerReconciler) write(ctx context.Context, worker *v1alpha1.Worker, conditions []v1alpha1.Condition, storeName, prefix string, requeue time.Duration) (reconcile.Result, error) {
-	return r.writeWith(ctx, worker, conditions, storeName, prefix, requeue, nil)
+	return r.writeWith(ctx, worker, conditions, storeName, prefix, "", requeue, nil)
 }
 
-func (r *WorkerReconciler) writeWith(ctx context.Context, worker *v1alpha1.Worker, conditions []v1alpha1.Condition, storeName, prefix string, requeue time.Duration, applyStatus func(StatusNext)) (reconcile.Result, error) {
-	if err := r.writeStatus(ctx, worker, conditions, storeName, prefix, applyStatus); err != nil {
+func (r *WorkerReconciler) writeWith(ctx context.Context, worker *v1alpha1.Worker, conditions []v1alpha1.Condition, storeName, prefix, storeUID string, requeue time.Duration, applyStatus func(StatusNext)) (reconcile.Result, error) {
+	if err := r.writeStatus(ctx, worker, conditions, storeName, prefix, storeUID, applyStatus); err != nil {
 		return reconcile.Result{}, err
 	}
 	return RequeueAfter(requeue), nil
@@ -1378,15 +1561,21 @@ func (r *WorkerReconciler) writeWith(ctx context.Context, worker *v1alpha1.Worke
 // when storeName is not empty and the Worker has none, the prefix, and
 // optional fleet status fields. The generation is complete: the outcome
 // for it is known, and only an event on another object changes it.
-func (r *WorkerReconciler) writeStatus(ctx context.Context, worker *v1alpha1.Worker, conditions []v1alpha1.Condition, storeName, prefix string, applyStatus ...func(StatusNext)) error {
-	return r.writeStatusWithCompleted(ctx, worker, conditions, storeName, prefix, true, applyStatus...)
+func (r *WorkerReconciler) writeStatus(ctx context.Context, worker *v1alpha1.Worker, conditions []v1alpha1.Condition, storeName, prefix, storeUID string, applyStatus ...func(StatusNext)) error {
+	return r.writeStatusWithCompleted(ctx, worker, conditions, storeName, prefix, storeUID, true, applyStatus...)
 }
 
-func (r *WorkerReconciler) writeStatusWithCompleted(ctx context.Context, worker *v1alpha1.Worker, conditions []v1alpha1.Condition, storeName, prefix string, completed bool, applyStatus ...func(StatusNext)) error {
+func (r *WorkerReconciler) writeStatusWithCompleted(ctx context.Context, worker *v1alpha1.Worker, conditions []v1alpha1.Condition, storeName, prefix, storeUID string, completed bool, applyStatus ...func(StatusNext)) error {
 	err := r.writeStatusAndEmit(ctx, worker, completed, func(status StatusNext) {
 		bound := status.Object.(*v1alpha1.Worker)
 		if pinned(worker) == "" && storeName != "" {
 			bound.Status.StoreName = &storeName
+		}
+		// The UID pin is written only where it is absent: a stored
+		// status.storeUID is never overwritten by a reconcile, and a
+		// legacy Worker without a verified pin keeps it unset.
+		if storeUID != "" && (worker.Status.StoreUID == nil || *worker.Status.StoreUID == "") {
+			bound.Status.StoreUID = &storeUID
 		}
 		if storeName != "" && (worker.Status.BucketPrefix == nil || *worker.Status.BucketPrefix != prefix) {
 			bound.Status.BucketPrefix = &prefix
@@ -1454,6 +1643,19 @@ func (r *WorkerReconciler) afterStatusWrite(before, after *v1alpha1.Worker) {
 			recordPurgeResult("failed")
 		}
 	}
+	// RolloutPaused / RolloutQueued / RolloutHalted: emit one transition Event
+	// when FleetAvailable enters one of the rollout gate hold reasons.
+	if fleet := FindCondition(after.Status.Conditions, CondFleetAvailable); fleet != nil && fleet.Status == Unknown &&
+		(fleet.Reason == ReasonRolloutPaused || fleet.Reason == ReasonRolloutQueued || fleet.Reason == ReasonRolloutHalted) {
+		prior := FindCondition(before.Status.Conditions, CondFleetAvailable)
+		if prior == nil || prior.Status != Unknown || prior.Reason != fleet.Reason {
+			evType := EventTypeNormal
+			if fleet.Reason == ReasonRolloutHalted {
+				evType = EventTypeWarning
+			}
+			emitEvent(r.recorder, after, evType, fleet.Reason, fleet.Message)
+		}
+	}
 	// ReservedAnnotationIgnored: once per generation of a stored Worker
 	// that carries reserved kworkerd.io/* pod annotations.
 	noteReservedAnnotations(r.recorder, after)
@@ -1476,6 +1678,16 @@ func unavailable(reason, storeName string) []v1alpha1.Condition {
 		return storeTerminating(storeName)
 	}
 	return storeMissing(storeName)
+}
+
+// storeUIDMismatch is the failure of a Worker whose pinned store holds
+// another UID than the one the pin recorded: the store was deleted and
+// created again under the same name, and the Worker must not silently
+// rebind to the bucket of a different store, nor purge it (#15). The
+// message names the expected and the actual UID; a UID is not a secret.
+func storeUIDMismatch(storeName, expected, actual string) []v1alpha1.Condition {
+	return failure(ReasonStoreMismatch,
+		fmt.Sprintf("ClusterStore %s has the UID %s, which does not match the pinned status.storeUID %s; restore the original store", storeName, actual, expected))
 }
 
 // replaceCondition puts condition in place of the condition of its

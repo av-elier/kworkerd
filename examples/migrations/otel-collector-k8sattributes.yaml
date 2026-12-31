@@ -1,0 +1,78 @@
+# OpenTelemetry Collector k8sattributes processor — ConfigMap snippet
+#
+# !!! IMPORTANT — READ BEFORE COPYING !!!
+#
+# This processor ONLY enriches collector-side resource attributes on telemetry
+# that passes THROUGH the OpenTelemetry Collector. It adds Kubernetes metadata
+# such as:
+#   - k8s.namespace.name
+#   - k8s.pod.name
+#   - k8s.deployment.name
+#
+# It does NOT:
+#   * Change the service.name that workerd exports (that is set by the
+#     workerd --otel flag / OTEL_SERVICE_NAME env var on the Worker pod).
+#   * Enable R9 private egress (workerd's outbound fetch/connect to RFC 1918
+#     addresses remains blocked regardless of collector configuration).
+#   * Create or modify `services` bindings in wrangler.json (Worker-to-Worker
+#     RPC bindings are a separate wrangler.json concern).
+#   * Grant any Kubernetes RBAC permissions (the collector's own ServiceAccount
+#     needs its own k8s API read permissions, configured separately).
+#
+# Deploy this as a ConfigMap and reference it from your OTel Collector
+# DaemonSet/Deployment. The collector must run as a separate workload; kworkerd
+# does not bundle an OTel Collector.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector-config
+  namespace: observability
+data:
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+
+    processors:
+      k8sattributes:
+        auth_type: serviceAccount
+        passthrough: false
+        extract:
+          metadata:
+            - k8s.namespace.name
+            - k8s.pod.name
+            - k8s.deployment.name
+            - k8s.node.name
+        pod_association:
+          - sources:
+              - from: resource_attribute
+                name: k8s.pod.ip
+
+      batch:
+        send_batch_size: 1024
+        timeout: 5s
+
+    exporters:
+      otlp:
+        endpoint: "${OTEL_EXPORTER_OTLP_ENDPOINT}"
+        tls:
+          insecure: false
+
+    service:
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [k8sattributes, batch]
+          exporters: [otlp]
+        metrics:
+          receivers: [otlp]
+          processors: [k8sattributes, batch]
+          exporters: [otlp]
+        logs:
+          receivers: [otlp]
+          processors: [k8sattributes, batch]
+          exporters: [otlp]

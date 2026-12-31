@@ -1139,6 +1139,11 @@ func (in *WorkerStatus) DeepCopyInto(out *WorkerStatus) {
 		*out = new(string)
 		**out = **in
 	}
+	if in.StoreUID != nil {
+		in, out := &in.StoreUID, &out.StoreUID
+		*out = new(string)
+		**out = **in
+	}
 	if in.Replicas != nil {
 		in, out := &in.Replicas, &out.Replicas
 		*out = new(int32)

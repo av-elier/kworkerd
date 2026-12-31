@@ -1199,6 +1199,23 @@ func TestPurgeFailedGuardsAndProjections(t *testing.T) {
 		_, w = reconcileDepWorker(t, r, w)
 		expectPurgeCond(t, w, controller.False, controller.ReasonPurgeFailed)
 		replaceStoreBucket("s3://st-b")
+		// The store created again with the pinned bucket holds a new UID:
+		// the purge fails closed on it (#15) until the operator re-pins
+		// the verified UID.
+		recreated := &v1alpha1.ClusterStore{}
+		if err := direct.Get(t.Context(), apitypes.NamespacedName{Name: store.Name}, recreated); err != nil {
+			t.Fatal(err)
+		}
+		_, w = reconcileDepWorker(t, r, w)
+		uidCond := expectPurgeCond(t, w, controller.False, controller.ReasonPurgeFailed)
+		if !strings.Contains(uidCond.Message, "does not match pinned status.storeUID") {
+			t.Fatalf("the purge of a recreated store failed with %q, want the UID mismatch", uidCond.Message)
+		}
+		wb := w.DeepCopy()
+		w.Status.StoreUID = ptr.To(string(recreated.GetUID()))
+		if err := direct.Status().Patch(t.Context(), w, ctrlclient.MergeFrom(wb)); err != nil {
+			t.Fatal(err)
+		}
 
 		// 4. Foreign <name>-store-creds -> NOT force-taken.
 		credsKey := apitypes.NamespacedName{Namespace: ns, Name: controller.StoreCredsName(w)}
@@ -1303,7 +1320,7 @@ func TestPurgeAlreadyExistsAndTerminatingNSAndFail(t *testing.T) {
 	mkBase := func(name string) (*corev1.Namespace, *v1alpha1.ClusterStore, *v1alpha1.Worker) {
 		nsObj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenants"}}
 		store := &v1alpha1.ClusterStore{
-			ObjectMeta: metav1.ObjectMeta{Name: "prod", Generation: 1},
+			ObjectMeta: metav1.ObjectMeta{Name: "prod", Generation: 1, UID: "uid-prod"},
 			Spec:       v1alpha1.ClusterStoreSpec{Bucket: "s3://prod"},
 		}
 		w := &v1alpha1.Worker{
@@ -1321,6 +1338,7 @@ func TestPurgeAlreadyExistsAndTerminatingNSAndFail(t *testing.T) {
 			},
 			Status: v1alpha1.WorkerStatus{
 				StoreName:    ptr.To("prod"),
+				StoreUID:     ptr.To(string(store.GetUID())),
 				BucketPrefix: ptr.To("s3://prod/tenants/" + name + "/"),
 			},
 		}

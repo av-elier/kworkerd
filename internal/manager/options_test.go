@@ -56,6 +56,8 @@ func TestValidateNamesTheFlag(t *testing.T) {
 		{"--worker-concurrency", func(o *Options) { o.WorkerConcurrency = 65 }},
 		{"--store-concurrency", func(o *Options) { o.StoreConcurrency = 0 }},
 		{"--store-concurrency", func(o *Options) { o.StoreConcurrency = 65 }},
+		{"--max-concurrent-fleet-rollouts", func(o *Options) { o.MaxConcurrentFleetRollouts = -1 }},
+		{"--max-concurrent-fleet-rollouts", func(o *Options) { o.MaxConcurrentFleetRollouts = 1001 }},
 		{"--pprof-bind-address", func(o *Options) { o.PprofBindAddress = "0.0.0.0:6060" }},
 		{"--pprof-bind-address", func(o *Options) { o.PprofBindAddress = "example.com:6060" }},
 		{"--pprof-bind-address", func(o *Options) { o.PprofBindAddress = ":6060" }},
@@ -154,6 +156,10 @@ func TestDefaultOptions(t *testing.T) {
 	if o.WorkerConcurrency != 4 || o.StoreConcurrency != 4 {
 		t.Errorf("default concurrencies = (%d, %d), want (4, 4)", o.WorkerConcurrency, o.StoreConcurrency)
 	}
+	if o.MaxConcurrentFleetRollouts != 0 || o.HaltRolloutOnDegraded {
+		t.Errorf("default fleet rollout gate = (%d, %v), want (0, false) — the v0.3.0 parity",
+			o.MaxConcurrentFleetRollouts, o.HaltRolloutOnDegraded)
+	}
 	if o.LeaderElect != true || o.LeaderLeaseDuration != 15*time.Second || o.LeaderRenewDeadline != 10*time.Second || o.LeaderRetryPeriod != 2*time.Second {
 		t.Errorf("the defaults of the lease changed: %+v", o)
 	}
@@ -169,6 +175,24 @@ func TestValidateAcceptsTheProbeInterval(t *testing.T) {
 		if err := options.Validate(); err != nil {
 			t.Errorf("an interval of %s is refused: %v", interval, err)
 		}
+	}
+}
+
+// TestValidateAcceptsFleetRolloutBounds pins the accepted range of
+// --max-concurrent-fleet-rollouts: 0 (unbounded, the v0.3.0 parity default),
+// 1, and 1000, the largest accepted.
+func TestValidateAcceptsFleetRolloutBounds(t *testing.T) {
+	for _, bound := range []int{0, 1, 1000} {
+		options := validOptions()
+		options.MaxConcurrentFleetRollouts = bound
+		if err := options.Validate(); err != nil {
+			t.Errorf("a bound of %d is refused: %v", bound, err)
+		}
+	}
+	options := validOptions()
+	options.HaltRolloutOnDegraded = true
+	if err := options.Validate(); err != nil {
+		t.Errorf("halt-rollout-on-degraded is refused: %v", err)
 	}
 }
 

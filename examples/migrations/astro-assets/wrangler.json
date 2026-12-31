@@ -1,0 +1,9 @@
+{
+  "name": "astro-assets",
+  "main": "index.js",
+  "no_bundle": true,
+  "compatibility_date": "2025-01-01",
+  "assets": {
+    "directory": "./public/"
+  }
+}

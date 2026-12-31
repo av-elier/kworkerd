@@ -1,0 +1,68 @@
+# Opt-in tenant-annotation guardrail for kworkerd (roadmap 13.1, #14).
+#
+# THIS FILE IS NOT PART OF THE DEFAULT INSTALL. config/kustomization.yaml
+# deliberately does not list config/security; apply this directory only where
+# the guardrail is wanted:
+#
+#     kubectl apply -k config/security
+#
+# This policy restricts who may set, change, or remove the operator-level
+# Worker annotations
+#
+#     kworkerd.io/skip-purge-on-delete
+#     kworkerd.io/rollout-paused
+#     kworkerd.io/pin-store-uid
+#
+# on CREATE and UPDATE. skip-purge-on-delete releases the purge finalizer
+# without deleting bucket data, rollout-paused holds a fleet rollout, and
+# pin-store-uid pins the verified UID of the bound ClusterStore (#15): all
+# three are operator decisions, not tenant decisions, so a namespace tenant
+# must not be able to flip them on its own Workers.
+#
+# BEFORE APPLYING, replace the placeholder cluster-admin group in the
+# not-cluster-admin matchCondition below with the group (or user) of your
+# cluster administrators - 'system:masters' on a vanilla cluster. While the
+# placeholder stands, real cluster administrators are NOT excluded and are
+# denied these annotations too, which would lock out the very escape hatches
+# the annotations provide.
+#
+# admissionregistration.k8s.io/v1 requires Kubernetes 1.30+ (v1beta1 on
+# 1.28-1.29, removed in 1.33+); see validatingadmissionpolicy.yaml.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kworkerd-tenant-annotations
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["kworkerd.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["workers"]
+  matchConditions:
+    - name: not-controller
+      expression: "request.userInfo.username != 'system:serviceaccount:kworkerd-controller:kworkerd-controller'"
+    - name: not-cluster-admin
+      # PLACEHOLDER: replace 'cluster-admins' with your cluster-admin group
+      # (or match request.userInfo.username against your admin users).
+      expression: "!(request.userInfo.groups.exists(g, g == 'cluster-admins'))"
+  validations:
+    # One rule per operation. metadata.annotations of a custom resource is
+    # untyped (dyn) to CEL, so map-wide operations such as filter() and
+    # has() on an indexed key do not compile against it; the expressions
+    # below guard every access with has() on the map itself and exists()
+    # on the key, which do compile, and compare the protected keys one by
+    # one so unrelated annotations stay writable.
+    - expression: "request.operation == 'CREATE' ? (has(object.metadata.annotations) ? !object.metadata.annotations.exists(k, k in ['kworkerd.io/skip-purge-on-delete', 'kworkerd.io/rollout-paused', 'kworkerd.io/pin-store-uid']) : true) : true"
+      message: "kworkerd.io/skip-purge-on-delete, kworkerd.io/rollout-paused, and kworkerd.io/pin-store-uid may be set only by cluster administrators"
+    - expression: "request.operation == 'UPDATE' ? ((has(object.metadata.annotations) && object.metadata.annotations.exists(k, k == 'kworkerd.io/skip-purge-on-delete') ? object.metadata.annotations['kworkerd.io/skip-purge-on-delete'] : null) == (has(oldObject.metadata.annotations) && oldObject.metadata.annotations.exists(k, k == 'kworkerd.io/skip-purge-on-delete') ? oldObject.metadata.annotations['kworkerd.io/skip-purge-on-delete'] : null)) && ((has(object.metadata.annotations) && object.metadata.annotations.exists(k, k == 'kworkerd.io/rollout-paused') ? object.metadata.annotations['kworkerd.io/rollout-paused'] : null) == (has(oldObject.metadata.annotations) && oldObject.metadata.annotations.exists(k, k == 'kworkerd.io/rollout-paused') ? oldObject.metadata.annotations['kworkerd.io/rollout-paused'] : null)) && ((has(object.metadata.annotations) && object.metadata.annotations.exists(k, k == 'kworkerd.io/pin-store-uid') ? object.metadata.annotations['kworkerd.io/pin-store-uid'] : null) == (has(oldObject.metadata.annotations) && oldObject.metadata.annotations.exists(k, k == 'kworkerd.io/pin-store-uid') ? oldObject.metadata.annotations['kworkerd.io/pin-store-uid'] : null)) : true"
+      message: "kworkerd.io/skip-purge-on-delete, kworkerd.io/rollout-paused, and kworkerd.io/pin-store-uid may be changed or removed only by cluster administrators"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kworkerd-tenant-annotations
+spec:
+  policyName: kworkerd-tenant-annotations
+  validationActions: [Deny]

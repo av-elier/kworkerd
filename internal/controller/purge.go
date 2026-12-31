@@ -233,6 +233,32 @@ func (r *WorkerReconciler) reconcileDeletion(ctx context.Context, worker *v1alph
 	if BucketPrefix(store.Spec.Bucket, worker.GetNamespace(), worker.GetName()) != prefix {
 		return r.purgeFailed(ctx, worker, fmt.Sprintf("ClusterStore %s bucket no longer matches status.bucketPrefix; restore it or set kworkerd.io/skip-purge-on-delete=true", storeName), r.projectionDelay())
 	}
+	// The store must be the store the pin names, by UID as well as by
+	// name (#15): a store deleted and created again under the same name
+	// holds a new UID and its bucket may hold another workload's data, so
+	// the purge fails closed instead of deleting the wrong prefix.
+	expectedUID := ""
+	if worker.Status.StoreUID != nil {
+		expectedUID = *worker.Status.StoreUID
+	}
+	if expectedUID == "" {
+		// A Worker bound before v0.4.0 holds no status.storeUID. The
+		// purge is allowed only on the verified kworkerd.io/pin-store-uid
+		// annotation naming the live UID exactly; it is never allowed on
+		// an unverified store.
+		pinAnn := strings.TrimSpace(worker.GetAnnotations()[PinStoreUIDAnnotation])
+		switch {
+		case pinAnn != "" && pinAnn == string(store.GetUID()):
+			expectedUID = pinAnn
+		case pinAnn != "":
+			return r.purgeFailed(ctx, worker, fmt.Sprintf("ClusterStore %s UID %s does not match the %s annotation %s; verify the UID or set kworkerd.io/skip-purge-on-delete=true", storeName, store.GetUID(), PinStoreUIDAnnotation, pinAnn), r.projectionDelay())
+		default:
+			return r.purgeFailed(ctx, worker, fmt.Sprintf("Worker status.storeUID is unset (legacy pre-v0.4.0 bind); verify ClusterStore %s UID and set %s=<uid> or set kworkerd.io/skip-purge-on-delete=true", storeName, PinStoreUIDAnnotation), r.projectionDelay())
+		}
+	}
+	if expectedUID != string(store.GetUID()) {
+		return r.purgeFailed(ctx, worker, fmt.Sprintf("ClusterStore %s UID %s does not match pinned status.storeUID %s; restore original store or set kworkerd.io/skip-purge-on-delete=true", storeName, store.GetUID(), expectedUID), r.projectionDelay())
+	}
 	provider := providerOf(store)
 	if provider == "s3" && store.Spec.Endpoint != nil && *store.Spec.Endpoint != "" {
 		if _, _, _, err := objstore.ParseEndpoint(*store.Spec.Endpoint, r.runtime.AllowHTTPBucketEndpoints); err != nil {

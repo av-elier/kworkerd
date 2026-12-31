@@ -202,7 +202,7 @@ func TestFailureMessagesHoldNoCount(t *testing.T) {
 }
 
 func TestClaimPatch(t *testing.T) {
-	body, err := claimPatch("12", nil, true)
+	body, err := claimPatch("12", "uid-prod", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,27 +210,32 @@ func TestClaimPatch(t *testing.T) {
 	if err := json.Unmarshal(body, &patch); err != nil {
 		t.Fatal(err)
 	}
-	if len(patch) != 3 {
-		t.Fatalf("the claim holds %d operations, want 3: %s", len(patch), body)
+	if len(patch) != 4 {
+		t.Fatalf("the claim holds %d operations, want 4: %s", len(patch), body)
 	}
-	if string(patch[0]["value"]) != `"12"` || patch[0]["op"] == nil || string(patch[0]["path"]) != `"/metadata/resourceVersion"` {
-		t.Errorf("the first operation is not the test of the version: %s", body)
+	// The UID test comes first: a store deleted and created again under
+	// the same name holds another UID and is never claimed (#15).
+	if string(patch[0]["value"]) != `"uid-prod"` || patch[0]["op"] == nil || string(patch[0]["path"]) != `"/metadata/uid"` {
+		t.Errorf("the first operation is not the test of the UID: %s", body)
+	}
+	if string(patch[1]["value"]) != `"12"` || patch[1]["op"] == nil || string(patch[1]["path"]) != `"/metadata/resourceVersion"` {
+		t.Errorf("the second operation is not the test of the version: %s", body)
 	}
 	// The null of the deletion test must be written out.
-	if string(patch[1]["value"]) != "null" || string(patch[1]["path"]) != `"/metadata/deletionTimestamp"` {
-		t.Errorf("the second operation is not the test of the deletion: %s", body)
+	if string(patch[2]["value"]) != "null" || string(patch[2]["path"]) != `"/metadata/deletionTimestamp"` {
+		t.Errorf("the third operation is not the test of the deletion: %s", body)
 	}
-	if string(patch[2]["path"]) != `"/metadata/finalizers"` || string(patch[2]["value"]) != `["kworkerd.io/in-use"]` {
-		t.Errorf("the third operation does not set the finalizer: %s", body)
+	if string(patch[3]["path"]) != `"/metadata/finalizers"` || string(patch[3]["value"]) != `["kworkerd.io/in-use"]` {
+		t.Errorf("the fourth operation does not set the finalizer: %s", body)
 	}
-	body, err = claimPatch("12", []string{"other.io/keep"}, false)
+	body, err = claimPatch("12", "uid-prod", []string{"other.io/keep"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(body, &patch); err != nil {
 		t.Fatal(err)
 	}
-	if len(patch) != 2 {
-		t.Errorf("a store that holds the finalizer is claimed by %d operations, want 2: %s", len(patch), body)
+	if len(patch) != 3 {
+		t.Errorf("a store that holds the finalizer is claimed by %d operations, want 3: %s", len(patch), body)
 	}
 }

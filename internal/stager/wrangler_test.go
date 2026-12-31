@@ -430,3 +430,70 @@ func TestValidateAssetsDir(t *testing.T) {
 		t.Fatalf("symlink inside assets dir pointing to ../wrangler.json must fail, got %v", err)
 	}
 }
+
+// TestReportAllUnsupportedKeys verifies that ConfigOptions.ReportAllUnsupportedKeys
+// switches the rejection message from naming only the lexicographically smallest
+// known-unsupported key (stage behavior) to naming ALL sorted known-unsupported
+// keys (check behavior), while unknown keys and raw values stay strictly hidden.
+func TestReportAllUnsupportedKeys(t *testing.T) {
+	const canary = "CANARY_SECRET_VALUE"
+	raw := `{"main":"index.js","no_bundle":true,"compatibility_date":"2026-01-01","minify":true,"build":{"cmd":"` + canary + `"},"dev":{},"` + canary + `":1}`
+
+	// Default (stage) behavior: only the smallest known key is named.
+	_, _, err := ValidateAndNormalizeConfig([]byte(raw), ConfigOptions{WorkerName: "wk", Inline: false})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if got := err.Error(); got != `wrangler.json contains unsupported top-level key "build"` {
+		t.Fatalf("stage-mode err=%q, want only build named", got)
+	}
+	if strings.Contains(err.Error(), canary) {
+		t.Fatalf("canary leaked in stage mode: %v", err)
+	}
+
+	// ReportAllUnsupportedKeys: all sorted known keys are named, unknown hidden.
+	_, _, err = ValidateAndNormalizeConfig([]byte(raw), ConfigOptions{
+		WorkerName:               "wk",
+		Inline:                   false,
+		ReportAllUnsupportedKeys: true,
+	})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "unsupported top-level keys:") {
+		t.Fatalf("check-mode err=%q, want plural form", msg)
+	}
+	for _, want := range []string{`"build"`, `"dev"`, `"minify"`} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("check-mode err=%q missing %s", msg, want)
+		}
+	}
+	if strings.Contains(msg, canary) {
+		t.Fatalf("canary leaked in check mode: %v", err)
+	}
+
+	// Single known key with ReportAllUnsupportedKeys uses the singular form.
+	_, _, err = ValidateAndNormalizeConfig(
+		[]byte(`{"main":"index.js","no_bundle":true,"compatibility_date":"2026-01-01","minify":true}`),
+		ConfigOptions{WorkerName: "wk", Inline: false, ReportAllUnsupportedKeys: true},
+	)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if got := err.Error(); got != `wrangler.json contains unsupported top-level key "minify"` {
+		t.Fatalf("single-key check-mode err=%q, want singular form", got)
+	}
+
+	// Unknown-only keys still produce the generic fixed message even in check mode.
+	_, _, err = ValidateAndNormalizeConfig(
+		[]byte(`{"main":"index.js","no_bundle":true,"compatibility_date":"2026-01-01","`+canary+`":1}`),
+		ConfigOptions{WorkerName: "wk", Inline: false, ReportAllUnsupportedKeys: true},
+	)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if got := err.Error(); got != "wrangler.json contains unsupported top-level key" {
+		t.Fatalf("unknown-key check-mode err=%q, want generic fixed message", got)
+	}
+}

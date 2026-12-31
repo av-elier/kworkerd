@@ -81,6 +81,17 @@ type WorkerStatus struct {
 	// silent rebinding if the cluster default ClusterStore changes.
 	StoreName *string `json:"storeName,omitempty"`
 
+	// Pinned metadata.uid of the bound ClusterStore, recorded atomically with
+	// StoreName and BucketPrefix at first bind. Prevents a wrong-bucket Purge
+	// and a silent rebind when the store is deleted and created again under
+	// the same name (a recreated store holds a new UID): bind and Purge fail
+	// closed with StoreMismatch until the original store is restored (#15).
+	// Workers bound before v0.4.0 hold no StoreUID; they are never backfilled
+	// automatically and fail closed until the operator sets the verified
+	// kworkerd.io/pin-store-uid annotation.
+	// +kubebuilder:validation:MaxLength=128
+	StoreUID *string `json:"storeUID,omitempty"`
+
 	// Current Deployment replica count (wired to /scale).
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Format=int32

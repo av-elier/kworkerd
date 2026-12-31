@@ -313,6 +313,44 @@ func TestIsImmutableFieldErrorStructuredCauses(t *testing.T) {
 	}
 }
 
+// TestIsImmutableFieldErrorUppercaseFallback verifies that the message-text
+// fallback path (used when structured causes are absent or carry no
+// immutability signal) catches UPPERCASE "IMMUTABLE" / "MAY NOT CHANGE" via
+// its strings.ToLower normalization, matching the API server's occasional
+// all-caps emphasis in forbidden answers.
+func TestIsImmutableFieldErrorUppercaseFallback(t *testing.T) {
+	// No structured causes at all: the top-level message carries uppercase
+	// "IMMUTABLE" and the fallback must still match after ToLower.
+	uppercaseImmutable := syntheticStatusError(metav1.StatusReasonInvalid, 422, `Deployment "d" is invalid: spec.selector: IMMUTABLE field cannot be changed`)
+	if !IsImmutableFieldError(uppercaseImmutable) {
+		t.Errorf("uppercase IMMUTABLE in message fallback is not recognized: %v", uppercaseImmutable)
+	}
+
+	// Uppercase "MAY NOT CHANGE" in the message fallback.
+	uppercaseMayNotChange := syntheticStatusError(metav1.StatusReasonForbidden, 403, `Secret "s" is forbidden: data MAY NOT CHANGE when immutable is set`)
+	if !IsImmutableFieldError(uppercaseMayNotChange) {
+		t.Errorf("uppercase MAY NOT CHANGE in message fallback is not recognized: %v", uppercaseMayNotChange)
+	}
+
+	// Structured causes present but carrying no immutability signal; the
+	// uppercase top-level message must still trigger the fallback.
+	mixedCauses := syntheticStatusError(metav1.StatusReasonInvalid, 422, `Secret "s" is invalid: type IMMUTABLE`, metav1.StatusCause{
+		Type:    metav1.CauseTypeFieldValueInvalid,
+		Field:   "data",
+		Message: "must be base64",
+	})
+	if !IsImmutableFieldError(mixedCauses) {
+		t.Errorf("uppercase IMMUTABLE in message with unrelated causes is not recognized: %v", mixedCauses)
+	}
+
+	// A non-immutable uppercase message must NOT match (guard against
+	// over-matching on any uppercase text).
+	unrelated := syntheticStatusError(metav1.StatusReasonInvalid, 422, `Pod "p" is invalid: spec.containers: REQUIRED field missing`)
+	if IsImmutableFieldError(unrelated) {
+		t.Errorf("an unrelated uppercase message is taken for an immutable field: %v", unrelated)
+	}
+}
+
 func TestIsBinaryDataInvalidStructuredCauses(t *testing.T) {
 	invalid := func(causes ...metav1.StatusCause) error {
 		return syntheticStatusError(metav1.StatusReasonInvalid, 422, `ConfigMap "c" is invalid`, causes...)

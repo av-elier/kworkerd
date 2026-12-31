@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Opt-in admission guardrails (roadmap 13.1, #14). This directory is
+# deliberately NOT listed in config/kustomization.yaml: the default install
+# stays unchanged, and a cluster applies the guardrails only on purpose with
+# `kubectl apply -k config/security`. Read the header comments of each file
+# before applying: validatingadmissionpolicy.yaml is an accidental-patch and
+# audit guardrail for the controller service account, and
+# tenant-annotations-policy.yaml needs its placeholder cluster-admin group
+# replaced before it is applied.
+resources:
+  - validatingadmissionpolicy.yaml
+  - tenant-annotations-policy.yaml

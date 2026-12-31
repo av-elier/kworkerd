@@ -122,6 +122,14 @@ type RuntimeOptions struct {
 	AllowedBearerRealms         string
 	WorkerConcurrency           int
 	StoreConcurrency            int
+	// MaxConcurrentFleetRollouts bounds how many Worker fleets roll out to
+	// a new workerd image at the same time (0 = unbounded, the v0.3.0
+	// behavior). It feeds the RolloutCoordinator of the Worker controller.
+	MaxConcurrentFleetRollouts int
+	// HaltRolloutOnDegraded stops remaining Worker rollouts that target the
+	// same (channel, workerdImage) when a Worker already running that image
+	// reports WorkerdCrashLoop, ContainerOOMKilled, or RolloutStalled.
+	HaltRolloutOnDegraded bool
 }
 
 // DefaultWorkerdChannel is the channel a Worker tracks when

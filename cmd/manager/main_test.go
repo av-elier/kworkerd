@@ -191,7 +191,7 @@ func TestRunInvalidOptions(t *testing.T) {
 	}
 }
 
-// TestRunAllFlags passes all 23 flags and checks every one of them lands in
+// TestRunAllFlags passes all 25 flags and checks every one of them lands in
 // the options the build receives and in the controller settings derived from
 // them.
 func TestRunAllFlags(t *testing.T) {
@@ -209,6 +209,8 @@ func TestRunAllFlags(t *testing.T) {
 		"--allowed-bearer-realms=http://auth.example.com/token",
 		"--worker-concurrency=8",
 		"--store-concurrency=6",
+		"--max-concurrent-fleet-rollouts=3",
+		"--halt-rollout-on-degraded=true",
 		"--store-probe-interval=30s",
 		"--purge-deadline=5m",
 		"--leader-elect=true",
@@ -220,8 +222,8 @@ func TestRunAllFlags(t *testing.T) {
 		"--pprof-bind-address=127.0.0.1:6060",
 		"--log-level=debug",
 	}
-	if len(args) != 23 {
-		t.Fatalf("the test must pass all 23 flags, passes %d", len(args))
+	if len(args) != 25 {
+		t.Fatalf("the test must pass all 25 flags, passes %d", len(args))
 	}
 	var captured manager.Options
 	var capturedOut io.Writer
@@ -256,6 +258,8 @@ func TestRunAllFlags(t *testing.T) {
 		AllowedBearerRealms:         "http://auth.example.com/token",
 		WorkerConcurrency:           8,
 		StoreConcurrency:            6,
+		MaxConcurrentFleetRollouts:  3,
+		HaltRolloutOnDegraded:       true,
 		LeaderElect:                 true,
 		LeaderLeaseDuration:         20 * time.Second,
 		LeaderRenewDeadline:         10 * time.Second,
@@ -291,6 +295,8 @@ func TestRunAllFlags(t *testing.T) {
 		AllowedBearerRealms:         "http://auth.example.com/token",
 		WorkerConcurrency:           8,
 		StoreConcurrency:            6,
+		MaxConcurrentFleetRollouts:  3,
+		HaltRolloutOnDegraded:       true,
 	}
 	if got := runtimeOptions(captured); !reflect.DeepEqual(got, wantRuntime) {
 		t.Errorf("runtimeOptions = %+v, want %+v", got, wantRuntime)

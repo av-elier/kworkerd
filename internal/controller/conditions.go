@@ -98,6 +98,9 @@ const (
 	ReasonBundleTooLarge         = "BundleTooLarge"
 	ReasonScaledToZero           = "ScaledToZero"
 	ReasonRolloutStalled         = "RolloutStalled"
+	ReasonRolloutPaused          = RolloutReasonPaused
+	ReasonRolloutQueued          = RolloutReasonQueued
+	ReasonRolloutHalted          = RolloutReasonHalted
 	ReasonStagingFailed          = "StagingFailed"
 	ReasonStagerContractMismatch = "StagerContractMismatch"
 	ReasonDigestMismatch         = "DigestMismatch"
@@ -121,6 +124,7 @@ var reasons = []string{
 	ReasonStoreTerminating, ReasonStoreMismatch, ReasonCredentialsInvalid, ReasonBucketUnreachable,
 	ReasonProbedByWorkloadPods, ReasonReferenceNotFound, ReasonRuntimeClassNotFound, ReasonRuntimeChannelNotFound, ReasonBindingNameConflict,
 	ReasonWranglerJsonInvalid, ReasonBundleTooLarge, ReasonScaledToZero, ReasonRolloutStalled,
+	ReasonRolloutPaused, ReasonRolloutQueued, ReasonRolloutHalted,
 	ReasonStagingFailed, ReasonStagerContractMismatch, ReasonDigestMismatch, ReasonContainerOOMKilled, ReasonWorkerdCrashLoop, ReasonImagePullBackOff, ReasonForeignObject, ReasonReconciling,
 	ReasonGenerationStale, ReasonReconcileError, ReasonImmutableField, ReasonClusterKeyMissing,
 	ReasonInvalidResources, ReasonPurgeFailed,

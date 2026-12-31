@@ -2198,3 +2198,14 @@ set:
 expect: reject
 rule: schema:Worker:spec.runtime.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[].namespaceSelector.matchExpressions[]:required
 field: spec.runtime.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution.0.namespaceSelector.matchExpressions.0.key
+---
+name: worker-status-store-uid-too-long
+kind: Worker
+base: worker-minimal
+via: status
+set:
+  status:
+    storeUID: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+expect: reject
+rule: schema:Worker:status.storeUID:maxLength
+field: status.storeUID

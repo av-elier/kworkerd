@@ -58,6 +58,10 @@ func parseFlags(args []string, stderr io.Writer) (manager.Options, bool, error) 
 		"number of concurrent Worker reconciles (1..64)")
 	fs.IntVar(&opts.StoreConcurrency, "store-concurrency", opts.StoreConcurrency,
 		"number of concurrent ClusterStore reconciles (1..64)")
+	fs.IntVar(&opts.MaxConcurrentFleetRollouts, "max-concurrent-fleet-rollouts", opts.MaxConcurrentFleetRollouts,
+		"maximum concurrent Worker fleet rollouts (0..1000; 0 = unbounded)")
+	fs.BoolVar(&opts.HaltRolloutOnDegraded, "halt-rollout-on-degraded", opts.HaltRolloutOnDegraded,
+		"halt remaining Worker rollouts targeting the same (channel, workerdImage) when a Worker on that image enters WorkerdCrashLoop, ContainerOOMKilled, or RolloutStalled")
 	fs.DurationVar(&opts.StoreProbeInterval, "store-probe-interval", opts.StoreProbeInterval,
 		"how often a ClusterStore with static credentials is probed again; 0 turns the periodic probe off")
 	fs.DurationVar(&opts.PurgeDeadline, "purge-deadline", opts.PurgeDeadline,
@@ -114,6 +118,8 @@ func runtimeOptions(opts manager.Options) controller.RuntimeOptions {
 		AllowedBearerRealms:         opts.AllowedBearerRealms,
 		WorkerConcurrency:           opts.WorkerConcurrency,
 		StoreConcurrency:            opts.StoreConcurrency,
+		MaxConcurrentFleetRollouts:  opts.MaxConcurrentFleetRollouts,
+		HaltRolloutOnDegraded:       opts.HaltRolloutOnDegraded,
 	}
 }
 

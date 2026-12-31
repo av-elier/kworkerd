@@ -188,4 +188,11 @@ These seven anchors match `runbook_url` in [`config/monitoring/prometheusrule.ya
 - **Expression:** `kworkerd_clusterstore_bucket_reachable == 0` (`for: 5m`, `critical`; custom `kworkerd_*` metric, no `kube-state-metrics` required). Stores in Workload Identity mode carry no series (their pods probe the bucket on startup).
 - **Meaning:** The controller's bucket probe of a `ClusterStore` with static credentials has failed for 5 minutes. The series carries `store` and `provider` labels.
 - **Triage:** Check the store's conditions (`kubectl get clusterstore <name> -o jsonpath='{.status.conditions}'`): `BucketReachable=False/BucketUnreachable` names the failed probe step; `CredentialsInvalid` means the bucket refused the credentials. Verify the bucket exists, the endpoint/CIDR egress rules (manager `NetworkPolicy` from `config/networkpolicy/`), DNS, TLS/CA bundle (`caBundleConfigMapRef`), and — for S3-compatible stores — that `spec.s3.addressingStyle` matches what the provider expects.
+
+<a id="alert-fleet-rollout-halted"></a>
+### KworkerdFleetRolloutHalted
+
+- **Expression:** `kworkerd_fleet_rollout_blocked{reason="circuit_breaker"} > 0` (`for: 5m`, `warning`; custom `kworkerd_*` metric, no `kube-state-metrics` required).
+- **Meaning:** At least one `Worker` rollout on the labelled `channel` is held with `FleetAvailable=Unknown/RolloutHalted` (`status.phase: RollingOut`) because another `Worker` already running the target `workerd` image reported `WorkerdCrashLoop`, `ContainerOOMKilled`, or `RolloutStalled` while `--halt-rollout-on-degraded` is enabled.
+- **Triage:** List `Worker`s on that channel (`kubectl get workers -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,PHASE:.status.phase,REASON:.status.conditions[?(@.type=='FleetAvailable')].reason`), inspect the failing `Worker` pods/events, and either fix the underlying issue, pause/scale-to-0/delete the crashing `Worker` (which clears the breaker immediately), promote a new channel digest, or temporarily disable `--halt-rollout-on-degraded` for an emergency rollout.
 - **Mitigation:** Restore bucket reachability or fix the credentials/CA; the probe re-runs every `--store-probe-interval` (60s default) and on source changes, and bound Workers recover automatically once `BucketReachable=True`.

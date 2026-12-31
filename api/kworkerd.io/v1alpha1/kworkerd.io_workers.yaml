@@ -2080,6 +2080,18 @@ spec:
                   Pinned name of the resolved ClusterStore assigned at first bind. Prevents
                   silent rebinding if the cluster default ClusterStore changes.
                 type: string
+              storeUID:
+                description: |-
+                  Pinned metadata.uid of the bound ClusterStore, recorded atomically with
+                  StoreName and BucketPrefix at first bind. Prevents a wrong-bucket Purge
+                  and a silent rebind when the store is deleted and created again under
+                  the same name (a recreated store holds a new UID): bind and Purge fail
+                  closed with StoreMismatch until the original store is restored (#15).
+                  Workers bound before v0.4.0 hold no StoreUID; they are never backfilled
+                  automatically and fail closed until the operator sets the verified
+                  kworkerd.io/pin-store-uid annotation.
+                maxLength: 128
+                type: string
               updatedReplicas:
                 description: |-
                   Number of pods running the latest reconciled source, env, and workerd

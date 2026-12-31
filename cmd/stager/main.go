@@ -109,15 +109,17 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		_, _ = fmt.Fprintln(stderr, "kworkerd-stager: expected subcommand 'stage' or 'purge'")
+		_, _ = fmt.Fprintln(stderr, "kworkerd-stager: expected subcommand 'stage', 'purge', or 'check'")
 		return stagercontract.ExitUsage
 	}
 	switch args[0] {
 	case stagercontract.StageSubcommand:
 	case stagercontract.PurgeSubcommand:
 		return runPurge(args[1:], stdout, stderr)
+	case "check":
+		return runCheck(args[1:], stdout, stderr)
 	default:
-		_, _ = fmt.Fprintln(stderr, "kworkerd-stager: expected subcommand 'stage' or 'purge'")
+		_, _ = fmt.Fprintln(stderr, "kworkerd-stager: expected subcommand 'stage', 'purge', or 'check'")
 		return stagercontract.ExitUsage
 	}
 	// Check --contract before fs.Parse so a stager speaking a newer contract
@@ -331,4 +333,54 @@ func formatStageError(err error) string {
 		return se.Msg
 	}
 	return "internal staging error"
+}
+
+// runCheck executes the offline `check` subcommand: it validates a
+// pre-bundled Worker directory without any network access, registry
+// credentials, or --contract flag (it is a human/CI offline CLI, not a
+// controller-facing contract surface).
+func runCheck(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	// Discard flag package output so raw invalid values (or canary strings)
+	// are never echoed to stderr.
+	fs.SetOutput(io.Discard)
+
+	var dir, workerName onceStringFlag
+	var appDirSizeLimit onceInt64Flag
+	var inline onceBoolFlag
+
+	fs.Var(&dir, "dir", "bundle directory to validate")
+	fs.Var(&workerName, stagercontract.FlagWorkerName, "Worker name")
+	fs.Var(&inline, "inline", "validate as an inline (ConfigMap-sourced) Worker")
+	fs.Var(&appDirSizeLimit, stagercontract.FlagAppDirSizeLimit, "maximum cumulative bundle bytes")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = fmt.Fprintln(stderr, "usage: stager check --dir=<dir> --worker-name=<name> [--inline] [--app-dir-size-limit=<bytes>]")
+			return stagercontract.ExitUsage
+		}
+		_, _ = fmt.Fprintln(stderr, "kworkerd-stager: invalid check flags")
+		return stagercontract.ExitUsage
+	}
+	if fs.NArg() != 0 {
+		_, _ = fmt.Fprintln(stderr, "kworkerd-stager: unexpected positional arguments")
+		return stagercontract.ExitUsage
+	}
+	if !dir.set || dir.val == "" || !workerName.set || workerName.val == "" {
+		_, _ = fmt.Fprintln(stderr, "kworkerd-stager: missing or invalid required check flags")
+		return stagercontract.ExitUsage
+	}
+
+	res, err := stager.CheckBundle(context.Background(), stager.CheckOptions{
+		Dir:             dir.val,
+		WorkerName:      workerName.val,
+		Inline:          inline.val,
+		AppDirSizeLimit: appDirSizeLimit.val,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "kworkerd-stager: %s\n", formatStageError(err))
+		return stagercontract.ExitCodeOf(err)
+	}
+	_, _ = fmt.Fprintf(stdout, "ok worker=%s files=%d bytes=%d compatibility_date=%s\n", res.WorkerName, res.Files, res.Bytes, res.CompatibilityDate)
+	return stagercontract.ExitOK
 }

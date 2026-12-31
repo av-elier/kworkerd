@@ -38,8 +38,8 @@ func TestRunCLI(t *testing.T) {
 			if code := run(args, &out, &errBuf); code != stagercontract.ExitUsage {
 				t.Fatalf("args=%v code=%d, want %d", args, code, stagercontract.ExitUsage)
 			}
-			if !strings.Contains(errBuf.String(), "expected subcommand 'stage' or 'purge'") {
-				t.Fatalf("args=%v stderr=%q, want expected subcommand 'stage' or 'purge'", args, errBuf.String())
+			if !strings.Contains(errBuf.String(), "expected subcommand 'stage', 'purge', or 'check'") {
+				t.Fatalf("args=%v stderr=%q, want expected subcommand 'stage', 'purge', or 'check'", args, errBuf.String())
 			}
 		}
 	})

@@ -1,23 +1,38 @@
 # Reusable workflow: build a pre-bundled Worker ("no_bundle": true) into a slim
-# FROM scratch OCI artifact, push it, and pin the immutable @sha256:... digest
-# into a Worker manifest. Call it from your app repo's CI:
+# FROM scratch OCI artifact, push it to any OCI registry (GHCR, AWS ECR via
+# OIDC, GCP GAR via WIF, or basic auth), and pin the immutable @sha256:...
+# digest into a Worker manifest. Call it from your app repo's CI:
 #
 #   jobs:
 #     release:
 #       permissions: { contents: write, packages: write }
-#       uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@b022f8141ee5478387a696cfdb0a189f0abebdb2 # v0.3.0
+#       uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@<40-hex-sha> # v0.4.0
 #       with:
 #         image: ghcr.io/acme/agents-app
 #         build: npm ci && npx esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js
 #         manifest: deploy/worker.yaml
-#       secrets: inherit
+#       secrets:
+#         registry_username: ${{ secrets.REGISTRY_USERNAME }}   # only for auth_mode: basic
+#         registry_password: ${{ secrets.REGISTRY_PASSWORD }}   # only for auth_mode: basic
 #
-# SECURITY WARNING: inputs.build executes a caller-supplied shell command. Pass
-# only trusted static strings from your own workflow YAML — never untrusted PR
-# data or dynamic input. GITHUB_TOKEN is only sent when registry is ghcr.io.
+# SECURITY MODEL (3 strictly isolated jobs):
+#   1. build  — zero registry credentials, zero id-token: write, zero secrets.
+#               Validates every input, runs the trusted static inputs.build,
+#               optionally runs `kworkerd-stager check` offline, then uploads
+#               a SHA-256-manifested artifact.
+#   2. push-* — one job per auth_mode, each with minimal permissions. The
+#               FIRST step after download-artifact verifies the SHA-256
+#               manifest BEFORE any registry login or secret is touched.
+#   3. pin    — verifies the digest format, then commits or opens a PR.
 #
-# CI needs only a registry token (GITHUB_TOKEN) and Git access — never
-# ClusterStore bucket credentials.
+# SECURITY WARNING: inputs.build executes a caller-supplied shell command in
+# the build job (which holds NO secrets). Pass only trusted static strings
+# from your own workflow YAML — never untrusted PR data or dynamic input.
+# GITHUB_TOKEN is only sent to the push-ghcr job when auth_mode is "ghcr"
+# and registry is exactly "ghcr.io".
+#
+# CI needs only a registry token and Git access — never ClusterStore bucket
+# credentials.
 on:
   workflow_call:
     inputs:
@@ -26,7 +41,7 @@ on:
         type: string
         required: true
       registry:
-        description: "Registry to log in to (only ghcr.io is allowed with GITHUB_TOKEN)"
+        description: "Registry host to log in to (must match the image host)"
         type: string
         required: false
         default: ghcr.io
@@ -44,7 +59,7 @@ on:
         description: "Build context in the caller repo"
         type: string
         required: false
-        default: .
+        default: "."
       build:
         description: "Trusted static shell command producing dist/ before the image build (empty = dist/ already present)"
         type: string
@@ -55,138 +70,886 @@ on:
         type: string
         required: false
         default: ""
+      auth_mode:
+        description: "Registry auth mode: ghcr | aws-ecr-oidc | gcp-gar-wif | basic"
+        type: string
+        required: false
+        default: ghcr
+      push_mode:
+        description: "Push mechanism: docker (build-push-action) | oras (ORAS CLI)"
+        type: string
+        required: false
+        default: docker
+      pin_mode:
+        description: "Digest pinning mode: commit | pr | none (empty = commit when manifest is set, else none)"
+        type: string
+        required: false
+        default: ""
+      pin_branch:
+        description: "Base branch for pin_mode: pr (strict allowlist + git check-ref-format)"
+        type: string
+        required: false
+        default: ""
+      validate_bundle:
+        description: "Run kworkerd-stager check on bundle_dir before building (requires worker_name)"
+        type: boolean
+        required: false
+        default: false
+      bundle_dir:
+        description: "Directory containing the pre-bundled Worker files (default: dist)"
+        type: string
+        required: false
+        default: dist
+      worker_name:
+        description: "Worker name for validate_bundle (required when validate_bundle is true)"
+        type: string
+        required: false
+        default: ""
+      stager_image:
+        description: "Digest-pinned kworkerd-stager image for validate_bundle (v0.4.0 digest synced post-release)"
+        type: string
+        required: false
+        default: "ghcr.io/av-elier/kworkerd-stager@sha256:eb5398594963ea5a54b27603e9f1abc7c89d44e386b62566d98e318043bdd6e0"
+      app_dir_size_limit:
+        description: "Maximum cumulative bundle bytes for validate_bundle (default: 134217728 = 128 MiB)"
+        type: string
+        required: false
+        default: "134217728"
+      aws_region:
+        description: "AWS region for auth_mode: aws-ecr-oidc (e.g. us-east-1)"
+        type: string
+        required: false
+        default: ""
+      aws_role_arn:
+        description: "IAM role ARN to assume for auth_mode: aws-ecr-oidc"
+        type: string
+        required: false
+        default: ""
+      gcp_workload_identity_provider:
+        description: "GCP workload identity provider for auth_mode: gcp-gar-wif"
+        type: string
+        required: false
+        default: ""
+      gcp_service_account:
+        description: "GCP service account email for auth_mode: gcp-gar-wif"
+        type: string
+        required: false
+        default: ""
+    secrets:
+      registry_username:
+        description: "Registry username (only used when auth_mode is basic)"
+        required: false
+      registry_password:
+        description: "Registry password or token (only used when auth_mode is basic)"
+        required: false
     outputs:
       digest:
         description: "Digest of the pushed artifact, sha256:..."
-        value: ${{ jobs.release.outputs.digest }}
+        value: ${{ jobs.push-ghcr.outputs.digest }}${{ jobs.push-oidc-ecr.outputs.digest }}${{ jobs.push-oidc-gar.outputs.digest }}${{ jobs.push-basic.outputs.digest }}
       reference:
         description: "Digest-pinned reference, <image>@sha256:..."
-        value: ${{ jobs.release.outputs.reference }}
+        value: ${{ jobs.push-ghcr.outputs.reference }}${{ jobs.push-oidc-ecr.outputs.reference }}${{ jobs.push-oidc-gar.outputs.reference }}${{ jobs.push-basic.outputs.reference }}
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
-  release:
+  # =========================================================================
+  # Job 1: build — ZERO registry credentials, ZERO id-token: write, ZERO secrets.
+  # =========================================================================
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
-      packages: write
     outputs:
-      digest: ${{ steps.digest.outputs.digest }}
-      reference: ${{ steps.digest.outputs.reference }}
+      artifact_sha256: ${{ steps.validate.outputs.artifact_sha256 }}
+      registry: ${{ steps.validate.outputs.registry }}
+      image: ${{ steps.validate.outputs.image }}
+      tag: ${{ steps.validate.outputs.tag }}
+      resolved_pin_mode: ${{ steps.validate.outputs.resolved_pin_mode }}
+      auth_mode: ${{ steps.validate.outputs.auth_mode }}
+      push_mode: ${{ steps.validate.outputs.push_mode }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+
+      # === VALIDATION BLOCK START ===
       - name: Validate workflow inputs
         id: validate
         shell: bash
         env:
-          INPUT_REGISTRY: ${{ inputs.registry }}
           INPUT_IMAGE: ${{ inputs.image }}
+          INPUT_REGISTRY: ${{ inputs.registry }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_DOCKERFILE: ${{ inputs.dockerfile }}
           INPUT_CONTEXT: ${{ inputs.context }}
+          INPUT_MANIFEST: ${{ inputs.manifest }}
+          INPUT_AUTH_MODE: ${{ inputs.auth_mode }}
+          INPUT_PUSH_MODE: ${{ inputs.push_mode }}
+          INPUT_PIN_MODE: ${{ inputs.pin_mode }}
+          INPUT_PIN_BRANCH: ${{ inputs.pin_branch }}
+          INPUT_VALIDATE_BUNDLE: ${{ inputs.validate_bundle }}
+          INPUT_BUNDLE_DIR: ${{ inputs.bundle_dir }}
+          INPUT_WORKER_NAME: ${{ inputs.worker_name }}
+          INPUT_STAGER_IMAGE: ${{ inputs.stager_image }}
+          INPUT_APP_DIR_SIZE_LIMIT: ${{ inputs.app_dir_size_limit }}
+          INPUT_AWS_REGION: ${{ inputs.aws_region }}
+          INPUT_AWS_ROLE_ARN: ${{ inputs.aws_role_arn }}
+          INPUT_GCP_WIP: ${{ inputs.gcp_workload_identity_provider }}
+          INPUT_GCP_SA: ${{ inputs.gcp_service_account }}
         run: |
           set -euo pipefail
-          if [ "${INPUT_REGISTRY}" != "ghcr.io" ]; then
-            echo "FATAL: only registry ghcr.io is permitted with GITHUB_TOKEN" >&2
-            exit 1
-          fi
-          case "${INPUT_IMAGE}" in
-            *$'\n'*|*$'\r'*) echo "FATAL: invalid image repository" >&2; exit 1 ;;
+
+          fatal() { echo "FATAL: $1" >&2; exit 1; }
+
+          # Reject CR/LF in every input (injection defense).
+          for var in INPUT_IMAGE INPUT_REGISTRY INPUT_TAG INPUT_DOCKERFILE \
+            INPUT_CONTEXT INPUT_MANIFEST INPUT_AUTH_MODE INPUT_PUSH_MODE \
+            INPUT_PIN_MODE INPUT_PIN_BRANCH INPUT_BUNDLE_DIR INPUT_WORKER_NAME \
+            INPUT_STAGER_IMAGE INPUT_APP_DIR_SIZE_LIMIT INPUT_AWS_REGION \
+            INPUT_AWS_ROLE_ARN INPUT_GCP_WIP INPUT_GCP_SA; do
+            val="${!var}"
+            case "${val}" in
+              *$'\n'*|*$'\r'*) fatal "${var} contains CR/LF" ;;
+            esac
+          done
+
+          # auth_mode allowlist.
+          case "${INPUT_AUTH_MODE}" in
+            ghcr|aws-ecr-oidc|gcp-gar-wif|basic) ;;
+            *) fatal "invalid auth_mode: must be ghcr, aws-ecr-oidc, gcp-gar-wif, or basic" ;;
           esac
+
+          # push_mode allowlist.
+          case "${INPUT_PUSH_MODE}" in
+            docker|oras) ;;
+            *) fatal "invalid push_mode: must be docker or oras" ;;
+          esac
+
+          # Resolve pin_mode: empty -> commit if manifest set, else none.
+          resolved_pin_mode="${INPUT_PIN_MODE}"
+          if [ -z "${resolved_pin_mode}" ]; then
+            if [ -n "${INPUT_MANIFEST}" ]; then
+              resolved_pin_mode="commit"
+            else
+              resolved_pin_mode="none"
+            fi
+          fi
+          case "${resolved_pin_mode}" in
+            commit|pr|none) ;;
+            *) fatal "invalid pin_mode: must be commit, pr, or none" ;;
+          esac
+
+          # pin_mode pr requires manifest and pin_branch.
+          if [ "${resolved_pin_mode}" = "pr" ]; then
+            [ -n "${INPUT_MANIFEST}" ] || fatal "pin_mode=pr requires manifest"
+            [ -n "${INPUT_PIN_BRANCH}" ] || fatal "pin_mode=pr requires pin_branch"
+          fi
+
+          # pin_branch: strict allowlist + git check-ref-format.
+          if [ -n "${INPUT_PIN_BRANCH}" ]; then
+            case "${INPUT_PIN_BRANCH}" in
+              main|master|develop|release/*|hotfix/*) ;;
+              *) fatal "pin_branch must be main, master, develop, release/*, or hotfix/*" ;;
+            esac
+            git check-ref-format --branch "${INPUT_PIN_BRANCH}" >/dev/null 2>&1 \
+              || fatal "pin_branch fails git check-ref-format"
+          fi
+
+          # Registry: lowercase canonical hostname, no trailing dot, no uppercase.
+          case "${INPUT_REGISTRY}" in
+            *[A-Z]*|*.) fatal "registry must be lowercase with no trailing dot" ;;
+          esac
+          if ! printf '%s' "${INPUT_REGISTRY}" | grep -Eq '^[a-z0-9][a-z0-9.-]*[a-z0-9]$'; then
+            fatal "invalid registry hostname"
+          fi
+
+          # Registry-specific strict regexes.
+          case "${INPUT_AUTH_MODE}" in
+            aws-ecr-oidc)
+              if ! printf '%s' "${INPUT_REGISTRY}" | grep -Eq '^[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com(\.cn)?$'; then
+                fatal "registry must be a valid ECR hostname for aws-ecr-oidc"
+              fi
+              if ! printf '%s' "${INPUT_AWS_REGION}" | grep -Eq '^[a-z]{2}(-[a-z]+)+-[0-9]+$'; then
+                fatal "invalid aws_region (expected e.g. us-east-1)"
+              fi
+              if ! printf '%s' "${INPUT_AWS_ROLE_ARN}" | grep -Eq '^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$'; then
+                fatal "invalid aws_role_arn"
+              fi
+              ;;
+            gcp-gar-wif)
+              if ! printf '%s' "${INPUT_REGISTRY}" | grep -Eq '^[a-z0-9-]+-docker\.pkg\.dev$'; then
+                fatal "registry must be a valid GAR hostname for gcp-gar-wif"
+              fi
+              if ! printf '%s' "${INPUT_GCP_WIP}" | grep -Eq '^projects/[0-9]+/locations/[a-z0-9-]+/workloadIdentityPools/[A-Za-z0-9-]+/providers/[A-Za-z0-9-]+$'; then
+                fatal "invalid gcp_workload_identity_provider"
+              fi
+              if ! printf '%s' "${INPUT_GCP_SA}" | grep -Eq '^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$'; then
+                fatal "invalid gcp_service_account email"
+              fi
+              ;;
+            ghcr)
+              # GITHUB_TOKEN is only allowed for ghcr.io.
+              if [ "${INPUT_REGISTRY}" != "ghcr.io" ]; then
+                fatal "auth_mode=ghcr requires registry=ghcr.io (GITHUB_TOKEN is only sent to ghcr.io)"
+              fi
+              ;;
+            basic)
+              # Basic auth uses caller-provided secrets; any validated registry host is OK.
+              ;;
+          esac
+
+          # Image: strict regex, host must match registry.
           if ! printf '%s' "${INPUT_IMAGE}" | grep -Eq '^[a-z0-9][a-z0-9._/-]*$'; then
-            echo "FATAL: invalid image repository" >&2
-            exit 1
+            fatal "invalid image repository"
           fi
           img_host="${INPUT_IMAGE%%/*}"
           if [ "${img_host}" != "${INPUT_REGISTRY}" ]; then
-            echo "FATAL: image host (${img_host}) must match registry (${INPUT_REGISTRY})" >&2
-            exit 1
+            fatal "image host (${img_host}) must match registry (${INPUT_REGISTRY})"
           fi
+
+          # Tag: strict Docker tag regex.
           resolved_tag="${INPUT_TAG:-${GITHUB_SHA}}"
-          case "${resolved_tag}" in
-            *$'\n'*|*$'\r'*) echo "FATAL: invalid image tag" >&2; exit 1 ;;
-          esac
           if ! printf '%s' "${resolved_tag}" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$'; then
-            echo "FATAL: invalid image tag" >&2
-            exit 1
+            fatal "invalid image tag"
           fi
+
+          # check_rel_path for dockerfile, context, manifest, bundle_dir.
           check_rel_path() {
             local label="$1"
             local val="$2"
             case "${val}" in
               ""|/*|*/|*\\*|..|../*|*/..|*/../*|*$'\n'*|*$'\r'*)
-                echo "FATAL: ${label} must be a clean relative path without .., backslashes, or trailing /" >&2
-                exit 1
+                fatal "${label} must be a clean relative path without .., backslashes, or trailing /"
                 ;;
             esac
             if [ -L "${val}" ]; then
-              echo "FATAL: ${label} must not be a symlink" >&2
-              exit 1
+              fatal "${label} must not be a symlink"
             fi
           }
           check_rel_path "dockerfile" "${INPUT_DOCKERFILE}"
           if [ "${INPUT_CONTEXT}" != "." ]; then
             check_rel_path "context" "${INPUT_CONTEXT}"
           fi
-          printf 'tag=%s\n' "${resolved_tag}" >> "${GITHUB_OUTPUT}"
-          printf 'image=%s\n' "${INPUT_IMAGE}" >> "${GITHUB_OUTPUT}"
+          if [ -n "${INPUT_MANIFEST}" ]; then
+            check_rel_path "manifest" "${INPUT_MANIFEST}"
+          fi
+          check_rel_path "bundle_dir" "${INPUT_BUNDLE_DIR}"
+
+          # worker_name: required when validate_bundle is true; strict regex.
+          if [ "${INPUT_VALIDATE_BUNDLE}" = "true" ]; then
+            [ -n "${INPUT_WORKER_NAME}" ] || fatal "worker_name is required when validate_bundle=true"
+          fi
+          if [ -n "${INPUT_WORKER_NAME}" ]; then
+            if ! printf '%s' "${INPUT_WORKER_NAME}" | grep -Eq '^[a-z]([a-z0-9-]{0,48}[a-z0-9])?$'; then
+              fatal "invalid worker_name"
+            fi
+          fi
+
+          # stager_image: must be digest-pinned @sha256:<64 lower-hex>.
+          if ! printf '%s' "${INPUT_STAGER_IMAGE}" | grep -Eq '^[a-zA-Z0-9][a-zA-Z0-9._/-]*@sha256:[a-f0-9]{64}$'; then
+            fatal "stager_image must be digest-pinned (@sha256:<64 lower-hex>)"
+          fi
+
+          # app_dir_size_limit: positive integer.
+          if ! printf '%s' "${INPUT_APP_DIR_SIZE_LIMIT}" | grep -Eq '^[0-9]+$'; then
+            fatal "app_dir_size_limit must be a positive integer"
+          fi
+          if [ "${INPUT_APP_DIR_SIZE_LIMIT}" -lt 1 ] 2>/dev/null; then
+            fatal "app_dir_size_limit must be positive"
+          fi
+
+          {
+            printf 'registry=%s\n' "${INPUT_REGISTRY}"
+            printf 'image=%s\n' "${INPUT_IMAGE}"
+            printf 'tag=%s\n' "${resolved_tag}"
+            printf 'resolved_pin_mode=%s\n' "${resolved_pin_mode}"
+            printf 'auth_mode=%s\n' "${INPUT_AUTH_MODE}"
+            printf 'push_mode=%s\n' "${INPUT_PUSH_MODE}"
+          } >> "${GITHUB_OUTPUT}"
+      # === VALIDATION BLOCK END ===
+
       - name: Build bundle into dist/
         if: inputs.build != ''
         shell: bash
         env:
           BUILD_CMD: ${{ inputs.build }}
         run: bash -euo pipefail -c "${BUILD_CMD}"
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+
+      - name: Validate bundle with kworkerd-stager check
+        if: inputs.validate_bundle
+        shell: bash
+        env:
+          STAGER_IMAGE: ${{ inputs.stager_image }}
+          BUNDLE_DIR: ${{ inputs.bundle_dir }}
+          WORKER_NAME: ${{ inputs.worker_name }}
+          APP_DIR_SIZE_LIMIT: ${{ inputs.app_dir_size_limit }}
+        run: |
+          set -euo pipefail
+          docker run --rm --network=none --user "$(id -u):$(id -g)" \
+            -v "${PWD}/${BUNDLE_DIR}:/bundle:ro" \
+            "${STAGER_IMAGE}" \
+            check --dir /bundle --worker-name "${WORKER_NAME}" \
+              --app-dir-size-limit "${APP_DIR_SIZE_LIMIT}"
+
+      - name: Stage artifact and generate SHA-256 manifest
+        id: stage
+        shell: bash
+        env:
+          BUNDLE_DIR: ${{ inputs.bundle_dir }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          CONTEXT: ${{ inputs.context }}
+        run: |
+          set -euo pipefail
+          stage_dir="${RUNNER_TEMP}/oci-bundle-stage"
+          rm -rf "${stage_dir}"
+          mkdir -p "${stage_dir}"
+
+          # Copy the bundle directory and Containerfile into the staging area.
+          cp -r "${BUNDLE_DIR}" "${stage_dir}/dist"
+          cp "${DOCKERFILE}" "${stage_dir}/Containerfile"
+
+          # Generate bundle-sha256.txt covering every file in the staged artifact.
+          cd "${stage_dir}"
+          find . -type f ! -name 'bundle-sha256.txt' -print0 | sort -z | xargs -0 sha256sum > bundle-sha256.txt
+
+          # Compute the artifact SHA-256 (the hash of bundle-sha256.txt itself).
+          artifact_sha256="$(sha256sum bundle-sha256.txt | awk '{print $1}')"
+          echo "artifact_sha256=${artifact_sha256}" >> "${GITHUB_OUTPUT}"
+
+          # Re-emit validated values for downstream jobs.
+          {
+            printf 'artifact_sha256=%s\n' "${artifact_sha256}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Record artifact_sha256 in validate outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Merge the artifact_sha256 from the stage step into the validate step
+          # outputs so downstream jobs can reference needs.build.outputs.artifact_sha256.
+          echo "artifact_sha256=${{ steps.stage.outputs.artifact_sha256 }}" >> "${GITHUB_OUTPUT}"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          registry: ${{ inputs.registry }}
+          name: oci-bundle
+          path: ${{ runner.temp }}/oci-bundle-stage
+          retention-days: 3
+          if-no-files-found: error
+
+  # =========================================================================
+  # Job 2a: push-ghcr — packages: write, NO id-token: write.
+  # =========================================================================
+  push-ghcr:
+    if: needs.build.outputs.auth_mode == 'ghcr'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      reference: ${{ steps.push.outputs.reference }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: oci-bundle
+          path: ${{ runner.temp }}/oci-bundle
+
+      # FIRST: verify artifact integrity BEFORE any registry login or secret.
+      - name: Verify artifact SHA-256 before any login
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.artifact_sha256 }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/oci-bundle"
+          [ -f bundle-sha256.txt ] || { echo "FATAL: bundle-sha256.txt missing" >&2; exit 1; }
+          sha256sum -c bundle-sha256.txt
+          actual="$(sha256sum bundle-sha256.txt | awk '{print $1}')"
+          [ "${actual}" = "${EXPECTED_SHA256}" ] || {
+            echo "FATAL: artifact_sha256 mismatch: got ${actual}, want ${EXPECTED_SHA256}" >&2
+            exit 1
+          }
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        if: needs.build.outputs.push_mode == 'docker'
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        if: needs.build.outputs.push_mode == 'docker'
+        with:
+          registry: ${{ needs.build.outputs.registry }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        id: build
+
+      - name: Install SHA-256 verified ORAS CLI
+        if: needs.build.outputs.push_mode == 'oras'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin_dir="${RUNNER_TEMP}/oras-bin"
+          mkdir -p "${bin_dir}"
+          curl -fsSL --retry 3 https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz -o "${RUNNER_TEMP}/oras.tar.gz"
+          echo "a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6  ${RUNNER_TEMP}/oras.tar.gz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/oras.tar.gz" -C "${bin_dir}" oras
+          rm -f "${RUNNER_TEMP}/oras.tar.gz"
+          chmod 0755 "${bin_dir}/oras"
+          echo "${bin_dir}" >> "${GITHUB_PATH}"
+
+      - name: Push via docker build-push-action
+        if: needs.build.outputs.push_mode == 'docker'
+        id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
-          context: ${{ inputs.context }}
-          file: ${{ inputs.dockerfile }}
+          context: ${{ runner.temp }}/oci-bundle
+          file: ${{ runner.temp }}/oci-bundle/Containerfile
           push: true
-          tags: ${{ steps.validate.outputs.image }}:${{ steps.validate.outputs.tag }}
-      - name: Validate and emit digest outputs
+          tags: ${{ needs.build.outputs.image }}:${{ needs.build.outputs.tag }}
+
+      - name: Push via ORAS
+        if: needs.build.outputs.push_mode == 'oras'
+        id: oras_push
+        shell: bash
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          TAG: ${{ needs.build.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/oci-bundle"
+          tar -czf bundle.tar.gz --exclude=bundle-sha256.txt .
+          echo "${GH_TOKEN}" | oras login "${IMAGE%%/*}" -u "${GITHUB_ACTOR}" --password-stdin
+          oras push "${IMAGE}:${TAG}" \
+            --artifact-type application/vnd.kworkerd.bundle.v1+tar+gzip \
+            bundle.tar.gz:application/vnd.kworkerd.bundle.v1+tar+gzip
+          digest="$(oras discover "${IMAGE}:${TAG}" -o json | python3 -c 'import sys,json; print(json.load(sys.stdin).get("digest",""))')"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+          echo "reference=${IMAGE}@${digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Validate and emit digest outputs (docker mode)
+        if: needs.build.outputs.push_mode == 'docker'
         id: digest
         shell: bash
         env:
-          IMAGE: ${{ steps.validate.outputs.image }}
-          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ${{ needs.build.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
         run: |
           set -euo pipefail
           case "${DIGEST}${IMAGE}" in
             *$'\n'*|*$'\r'*) echo "FATAL: unexpected newline in output value" >&2; exit 1 ;;
           esac
           if ! printf '%s' "${DIGEST}" | grep -Eq '^sha256:[a-f0-9]{64}$'; then
-            echo "FATAL: unexpected digest format" >&2
-            exit 1
-          fi
-          if ! printf '%s' "${IMAGE}" | grep -Eq '^[a-z0-9][a-z0-9._/-]*$'; then
-            echo "FATAL: unexpected image format" >&2
-            exit 1
+            echo "FATAL: unexpected digest format" >&2; exit 1
           fi
           printf 'digest=%s\n' "${DIGEST}" >> "${GITHUB_OUTPUT}"
           printf 'reference=%s@%s\n' "${IMAGE}" "${DIGEST}" >> "${GITHUB_OUTPUT}"
 
+      - name: Consolidate outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ needs.build.outputs.push_mode }}" = "oras" ]; then
+            echo "digest=${{ steps.oras_push.outputs.digest }}" >> "${GITHUB_OUTPUT}"
+            echo "reference=${{ steps.oras_push.outputs.reference }}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "digest=${{ steps.digest.outputs.digest }}" >> "${GITHUB_OUTPUT}"
+            echo "reference=${{ steps.digest.outputs.reference }}" >> "${GITHUB_OUTPUT}"
+          fi
+
+  # =========================================================================
+  # Job 2b: push-oidc-ecr — id-token: write, NO packages: write.
+  # =========================================================================
+  push-oidc-ecr:
+    if: needs.build.outputs.auth_mode == 'aws-ecr-oidc'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      reference: ${{ steps.push.outputs.reference }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: oci-bundle
+          path: ${{ runner.temp }}/oci-bundle
+
+      - name: Verify artifact SHA-256 before any login
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.artifact_sha256 }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/oci-bundle"
+          [ -f bundle-sha256.txt ] || { echo "FATAL: bundle-sha256.txt missing" >&2; exit 1; }
+          sha256sum -c bundle-sha256.txt
+          actual="$(sha256sum bundle-sha256.txt | awk '{print $1}')"
+          [ "${actual}" = "${EXPECTED_SHA256}" ] || {
+            echo "FATAL: artifact_sha256 mismatch" >&2; exit 1
+          }
+
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ inputs.aws_role_arn }}
+          aws-region: ${{ inputs.aws_region }}
+          mask-aws-account-id: true
+
+      - name: Login to ECR
+        shell: bash
+        env:
+          REGISTRY: ${{ needs.build.outputs.registry }}
+          AWS_REGION: ${{ inputs.aws_region }}
+        run: |
+          set -euo pipefail
+          aws ecr get-login-password --region "${AWS_REGION}" | \
+            docker login --username AWS --password-stdin "${REGISTRY}"
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        if: needs.build.outputs.push_mode == 'docker'
+
+      - name: Push via docker build-push-action
+        if: needs.build.outputs.push_mode == 'docker'
+        id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ${{ runner.temp }}/oci-bundle
+          file: ${{ runner.temp }}/oci-bundle/Containerfile
+          push: true
+          tags: ${{ needs.build.outputs.image }}:${{ needs.build.outputs.tag }}
+
+      - name: Install SHA-256 verified ORAS CLI
+        if: needs.build.outputs.push_mode == 'oras'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin_dir="${RUNNER_TEMP}/oras-bin"
+          mkdir -p "${bin_dir}"
+          curl -fsSL --retry 3 https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz -o "${RUNNER_TEMP}/oras.tar.gz"
+          echo "a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6  ${RUNNER_TEMP}/oras.tar.gz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/oras.tar.gz" -C "${bin_dir}" oras
+          rm -f "${RUNNER_TEMP}/oras.tar.gz"
+          chmod 0755 "${bin_dir}/oras"
+          echo "${bin_dir}" >> "${GITHUB_PATH}"
+
+      - name: Push via ORAS
+        if: needs.build.outputs.push_mode == 'oras'
+        id: oras_push
+        shell: bash
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          TAG: ${{ needs.build.outputs.tag }}
+          REGISTRY: ${{ needs.build.outputs.registry }}
+          AWS_REGION: ${{ inputs.aws_region }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/oci-bundle"
+          tar -czf bundle.tar.gz --exclude=bundle-sha256.txt .
+          aws ecr get-login-password --region "${AWS_REGION}" | \
+            oras login "${REGISTRY}" -u AWS --password-stdin
+          oras push "${IMAGE}:${TAG}" \
+            --artifact-type application/vnd.kworkerd.bundle.v1+tar+gzip \
+            bundle.tar.gz:application/vnd.kworkerd.bundle.v1+tar+gzip
+          digest="$(oras discover "${IMAGE}:${TAG}" -o json | python3 -c 'import sys,json; print(json.load(sys.stdin).get("digest",""))')"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+          echo "reference=${IMAGE}@${digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Validate and emit digest outputs (docker mode)
+        if: needs.build.outputs.push_mode == 'docker'
+        id: digest
+        shell: bash
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "${DIGEST}" | grep -Eq '^sha256:[a-f0-9]{64}$'; then
+            echo "FATAL: unexpected digest format" >&2; exit 1
+          fi
+          printf 'digest=%s\n' "${DIGEST}" >> "${GITHUB_OUTPUT}"
+          printf 'reference=%s@%s\n' "${IMAGE}" "${DIGEST}" >> "${GITHUB_OUTPUT}"
+
+      - name: Consolidate outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ needs.build.outputs.push_mode }}" = "oras" ]; then
+            echo "digest=${{ steps.oras_push.outputs.digest }}" >> "${GITHUB_OUTPUT}"
+            echo "reference=${{ steps.oras_push.outputs.reference }}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "digest=${{ steps.digest.outputs.digest }}" >> "${GITHUB_OUTPUT}"
+            echo "reference=${{ steps.digest.outputs.reference }}" >> "${GITHUB_OUTPUT}"
+          fi
+
+  # =========================================================================
+  # Job 2c: push-oidc-gar — id-token: write, NO packages: write.
+  # =========================================================================
+  push-oidc-gar:
+    if: needs.build.outputs.auth_mode == 'gcp-gar-wif'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      reference: ${{ steps.push.outputs.reference }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: oci-bundle
+          path: ${{ runner.temp }}/oci-bundle
+
+      - name: Verify artifact SHA-256 before any login
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.artifact_sha256 }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/oci-bundle"
+          [ -f bundle-sha256.txt ] || { echo "FATAL: bundle-sha256.txt missing" >&2; exit 1; }
+          sha256sum -c bundle-sha256.txt
+          actual="$(sha256sum bundle-sha256.txt | awk '{print $1}')"
+          [ "${actual}" = "${EXPECTED_SHA256}" ] || {
+            echo "FATAL: artifact_sha256 mismatch" >&2; exit 1
+          }
+
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
+        id: auth
+        with:
+          workload_identity_provider: ${{ inputs.gcp_workload_identity_provider }}
+          service_account: ${{ inputs.gcp_service_account }}
+
+      - name: Login to GAR
+        shell: bash
+        env:
+          REGISTRY: ${{ needs.build.outputs.registry }}
+        run: |
+          set -euo pipefail
+          gcloud auth configure-docker "${REGISTRY}" --quiet
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        if: needs.build.outputs.push_mode == 'docker'
+
+      - name: Push via docker build-push-action
+        if: needs.build.outputs.push_mode == 'docker'
+        id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ${{ runner.temp }}/oci-bundle
+          file: ${{ runner.temp }}/oci-bundle/Containerfile
+          push: true
+          tags: ${{ needs.build.outputs.image }}:${{ needs.build.outputs.tag }}
+
+      - name: Install SHA-256 verified ORAS CLI
+        if: needs.build.outputs.push_mode == 'oras'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin_dir="${RUNNER_TEMP}/oras-bin"
+          mkdir -p "${bin_dir}"
+          curl -fsSL --retry 3 https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz -o "${RUNNER_TEMP}/oras.tar.gz"
+          echo "a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6  ${RUNNER_TEMP}/oras.tar.gz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/oras.tar.gz" -C "${bin_dir}" oras
+          rm -f "${RUNNER_TEMP}/oras.tar.gz"
+          chmod 0755 "${bin_dir}/oras"
+          echo "${bin_dir}" >> "${GITHUB_PATH}"
+
+      - name: Push via ORAS
+        if: needs.build.outputs.push_mode == 'oras'
+        id: oras_push
+        shell: bash
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          TAG: ${{ needs.build.outputs.tag }}
+          REGISTRY: ${{ needs.build.outputs.registry }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/oci-bundle"
+          tar -czf bundle.tar.gz --exclude=bundle-sha256.txt .
+          gcloud auth print-access-token | \
+            oras login "${REGISTRY}" -u oauth2accesstoken --password-stdin
+          oras push "${IMAGE}:${TAG}" \
+            --artifact-type application/vnd.kworkerd.bundle.v1+tar+gzip \
+            bundle.tar.gz:application/vnd.kworkerd.bundle.v1+tar+gzip
+          digest="$(oras discover "${IMAGE}:${TAG}" -o json | python3 -c 'import sys,json; print(json.load(sys.stdin).get("digest",""))')"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+          echo "reference=${IMAGE}@${digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Validate and emit digest outputs (docker mode)
+        if: needs.build.outputs.push_mode == 'docker'
+        id: digest
+        shell: bash
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "${DIGEST}" | grep -Eq '^sha256:[a-f0-9]{64}$'; then
+            echo "FATAL: unexpected digest format" >&2; exit 1
+          fi
+          printf 'digest=%s\n' "${DIGEST}" >> "${GITHUB_OUTPUT}"
+          printf 'reference=%s@%s\n' "${IMAGE}" "${DIGEST}" >> "${GITHUB_OUTPUT}"
+
+      - name: Consolidate outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ needs.build.outputs.push_mode }}" = "oras" ]; then
+            echo "digest=${{ steps.oras_push.outputs.digest }}" >> "${GITHUB_OUTPUT}"
+            echo "reference=${{ steps.oras_push.outputs.reference }}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "digest=${{ steps.digest.outputs.digest }}" >> "${GITHUB_OUTPUT}"
+            echo "reference=${{ steps.digest.outputs.reference }}" >> "${GITHUB_OUTPUT}"
+          fi
+
+  # =========================================================================
+  # Job 2d: push-basic — contents: read only, uses caller-provided secrets.
+  # =========================================================================
+  push-basic:
+    if: needs.build.outputs.auth_mode == 'basic'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      reference: ${{ steps.push.outputs.reference }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: oci-bundle
+          path: ${{ runner.temp }}/oci-bundle
+
+      - name: Verify artifact SHA-256 before any login
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.artifact_sha256 }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/oci-bundle"
+          [ -f bundle-sha256.txt ] || { echo "FATAL: bundle-sha256.txt missing" >&2; exit 1; }
+          sha256sum -c bundle-sha256.txt
+          actual="$(sha256sum bundle-sha256.txt | awk '{print $1}')"
+          [ "${actual}" = "${EXPECTED_SHA256}" ] || {
+            echo "FATAL: artifact_sha256 mismatch" >&2; exit 1
+          }
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        if: needs.build.outputs.push_mode == 'docker'
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        if: needs.build.outputs.push_mode == 'docker'
+        with:
+          registry: ${{ needs.build.outputs.registry }}
+          username: ${{ secrets.registry_username }}
+          password: ${{ secrets.registry_password }}
+
+      - name: Install SHA-256 verified ORAS CLI
+        if: needs.build.outputs.push_mode == 'oras'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin_dir="${RUNNER_TEMP}/oras-bin"
+          mkdir -p "${bin_dir}"
+          curl -fsSL --retry 3 https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz -o "${RUNNER_TEMP}/oras.tar.gz"
+          echo "a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6  ${RUNNER_TEMP}/oras.tar.gz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/oras.tar.gz" -C "${bin_dir}" oras
+          rm -f "${RUNNER_TEMP}/oras.tar.gz"
+          chmod 0755 "${bin_dir}/oras"
+          echo "${bin_dir}" >> "${GITHUB_PATH}"
+
+      - name: Push via docker build-push-action
+        if: needs.build.outputs.push_mode == 'docker'
+        id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ${{ runner.temp }}/oci-bundle
+          file: ${{ runner.temp }}/oci-bundle/Containerfile
+          push: true
+          tags: ${{ needs.build.outputs.image }}:${{ needs.build.outputs.tag }}
+
+      - name: Push via ORAS
+        if: needs.build.outputs.push_mode == 'oras'
+        id: oras_push
+        shell: bash
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          TAG: ${{ needs.build.outputs.tag }}
+          REGISTRY: ${{ needs.build.outputs.registry }}
+          REGISTRY_USERNAME: ${{ secrets.registry_username }}
+          REGISTRY_PASSWORD: ${{ secrets.registry_password }}
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/oci-bundle"
+          tar -czf bundle.tar.gz --exclude=bundle-sha256.txt .
+          echo "${REGISTRY_PASSWORD}" | oras login "${REGISTRY}" -u "${REGISTRY_USERNAME}" --password-stdin
+          oras push "${IMAGE}:${TAG}" \
+            --artifact-type application/vnd.kworkerd.bundle.v1+tar+gzip \
+            bundle.tar.gz:application/vnd.kworkerd.bundle.v1+tar+gzip
+          digest="$(oras discover "${IMAGE}:${TAG}" -o json | python3 -c 'import sys,json; print(json.load(sys.stdin).get("digest",""))')"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+          echo "reference=${IMAGE}@${digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Validate and emit digest outputs (docker mode)
+        if: needs.build.outputs.push_mode == 'docker'
+        id: digest
+        shell: bash
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "${DIGEST}" | grep -Eq '^sha256:[a-f0-9]{64}$'; then
+            echo "FATAL: unexpected digest format" >&2; exit 1
+          fi
+          printf 'digest=%s\n' "${DIGEST}" >> "${GITHUB_OUTPUT}"
+          printf 'reference=%s@%s\n' "${IMAGE}" "${DIGEST}" >> "${GITHUB_OUTPUT}"
+
+      - name: Consolidate outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ needs.build.outputs.push_mode }}" = "oras" ]; then
+            echo "digest=${{ steps.oras_push.outputs.digest }}" >> "${GITHUB_OUTPUT}"
+            echo "reference=${{ steps.oras_push.outputs.reference }}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "digest=${{ steps.digest.outputs.digest }}" >> "${GITHUB_OUTPUT}"
+            echo "reference=${{ steps.digest.outputs.reference }}" >> "${GITHUB_OUTPUT}"
+          fi
+
+  # =========================================================================
+  # Job 3: pin — contents: write + pull-requests: write (pr mode only).
+  # pull-requests: write is ONLY used when pin_mode == 'pr' to open/update
+  # the pin PR via gh pr. pull_request_target is NEVER used.
+  # =========================================================================
   pin:
-    needs: release
-    if: inputs.manifest != ''
+    if: >
+      always() &&
+      needs.build.result == 'success' &&
+      needs.build.outputs.resolved_pin_mode != 'none' &&
+      (
+        needs.push-ghcr.result == 'success' ||
+        needs.push-oidc-ecr.result == 'success' ||
+        needs.push-oidc-gar.result == 'success' ||
+        needs.push-basic.result == 'success'
+      )
+    needs: [build, push-ghcr, push-oidc-ecr, push-oidc-gar, push-basic]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+
       - name: Install SHA-256 verified yq
         shell: bash
         run: |
@@ -197,41 +960,68 @@ jobs:
           echo "b96de04645707e14a12f52c37e6266832e03c29e95b9b139cddcae7314466e69  ${bin_dir}/yq" | sha256sum -c -
           chmod 0755 "${bin_dir}/yq"
           echo "${bin_dir}" >> "${GITHUB_PATH}"
-      - name: Pin digest in Worker manifest
+
+      - name: Resolve digest and reference from the active push job
+        id: resolve
         shell: bash
         env:
-          REF: ${{ needs.release.outputs.reference }}
+          DIGEST_GHCR: ${{ needs.push-ghcr.outputs.digest }}
+          DIGEST_ECR: ${{ needs.push-oidc-ecr.outputs.digest }}
+          DIGEST_GAR: ${{ needs.push-oidc-gar.outputs.digest }}
+          DIGEST_BASIC: ${{ needs.push-basic.outputs.digest }}
+          REF_GHCR: ${{ needs.push-ghcr.outputs.reference }}
+          REF_ECR: ${{ needs.push-oidc-ecr.outputs.reference }}
+          REF_GAR: ${{ needs.push-oidc-gar.outputs.reference }}
+          REF_BASIC: ${{ needs.push-basic.outputs.reference }}
+          REGISTRY: ${{ needs.build.outputs.registry }}
+        run: |
+          set -euo pipefail
+          digest="${DIGEST_GHCR}${DIGEST_ECR}${DIGEST_GAR}${DIGEST_BASIC}"
+          ref="${REF_GHCR}${REF_ECR}${REF_GAR}${REF_BASIC}"
+          case "${digest}${ref}" in
+            *$'\n'*|*$'\r'*) echo "FATAL: unexpected newline in digest/reference" >&2; exit 1 ;;
+          esac
+          if ! printf '%s' "${digest}" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "FATAL: digest does not match ^sha256:[0-9a-f]{64}$" >&2; exit 1
+          fi
+          # Verify the canonical host in the reference matches the validated registry.
+          ref_host="${ref%%/*}"
+          if [ "${ref_host}" != "${REGISTRY}" ]; then
+            echo "FATAL: reference host (${ref_host}) does not match registry (${REGISTRY})" >&2; exit 1
+          fi
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+          echo "reference=${ref}" >> "${GITHUB_OUTPUT}"
+
+      - name: Pin digest via commit
+        if: needs.build.outputs.resolved_pin_mode == 'commit'
+        shell: bash
+        env:
+          REF: ${{ steps.resolve.outputs.reference }}
           MANIFEST: ${{ inputs.manifest }}
           GH_TOKEN_FOR_PUSH: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           if [ "${GITHUB_REF_TYPE:-}" != "branch" ] || [ -z "${GITHUB_REF_NAME:-}" ]; then
-            echo "FATAL: manifest pinning requires a branch ref trigger" >&2
-            exit 1
+            echo "FATAL: manifest pinning requires a branch ref trigger" >&2; exit 1
           fi
           case "${REF}" in
             *$'\n'*|*$'\r'*) echo "FATAL: unexpected newline in reference" >&2; exit 1 ;;
           esac
-          if ! printf '%s' "${REF}" | grep -Eq '^ghcr\.io/[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}$'; then
-            echo "FATAL: invalid digest-pinned ghcr.io reference" >&2
-            exit 1
+          if ! printf '%s' "${REF}" | grep -Eq '^[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}$'; then
+            echo "FATAL: invalid digest-pinned reference" >&2; exit 1
           fi
           case "${MANIFEST}" in
             ""|/*|*/|*\\*|..|../*|*/..|*/../*|*$'\n'*|*$'\r'*)
-              echo "FATAL: manifest must be a clean relative path without .., backslashes, or trailing /" >&2
-              exit 1
-              ;;
+              echo "FATAL: manifest must be a clean relative path" >&2; exit 1 ;;
           esac
           if [ -L "${MANIFEST}" ] || [ ! -f "${MANIFEST}" ]; then
-            echo "FATAL: manifest must be a regular non-symlink file" >&2
-            exit 1
+            echo "FATAL: manifest must be a regular non-symlink file" >&2; exit 1
           fi
           git ls-files --error-unmatch -- "${MANIFEST}" >/dev/null
 
           matched="$(yq 'select(.kind == "Worker" and .apiVersion == "kworkerd.io/v1alpha1") | .metadata.name' "${MANIFEST}")"
           if [ -z "${matched}" ]; then
-            echo "FATAL: no kworkerd.io/v1alpha1 Worker document found in ${MANIFEST}" >&2
-            exit 1
+            echo "FATAL: no kworkerd.io/v1alpha1 Worker document found in ${MANIFEST}" >&2; exit 1
           fi
           export REF
           yq -i '(select(.kind == "Worker" and .apiVersion == "kworkerd.io/v1alpha1") | .spec.source.oci.reference) = strenv(REF)' -- "${MANIFEST}"
@@ -255,3 +1045,79 @@ jobs:
           SH
           chmod 0700 "${askpass}"
           GIT_ASKPASS="${askpass}" GIT_TERMINAL_PROMPT=0 git push origin "HEAD:refs/heads/${GITHUB_REF_NAME}"
+
+      - name: Pin digest via pull request
+        if: needs.build.outputs.resolved_pin_mode == 'pr'
+        shell: bash
+        env:
+          REF: ${{ steps.resolve.outputs.reference }}
+          MANIFEST: ${{ inputs.manifest }}
+          PIN_BRANCH: ${{ inputs.pin_branch }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          case "${REF}" in
+            *$'\n'*|*$'\r'*) echo "FATAL: unexpected newline in reference" >&2; exit 1 ;;
+          esac
+          if ! printf '%s' "${REF}" | grep -Eq '^[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}$'; then
+            echo "FATAL: invalid digest-pinned reference" >&2; exit 1
+          fi
+          case "${MANIFEST}" in
+            ""|/*|*/|*\\*|..|../*|*/..|*/../*|*$'\n'*|*$'\r'*)
+              echo "FATAL: manifest must be a clean relative path" >&2; exit 1 ;;
+          esac
+          if [ -L "${MANIFEST}" ] || [ ! -f "${MANIFEST}" ]; then
+            echo "FATAL: manifest must be a regular non-symlink file" >&2; exit 1
+          fi
+          git ls-files --error-unmatch -- "${MANIFEST}" >/dev/null
+
+          # Sanitize the slug for the branch name and verify with git check-ref-format.
+          slug="$(printf '%s' "${REF}" | tr '/:@' '---' | tr -cs 'a-z0-9.-' '-' | sed 's/^-*//;s/-*$//')"
+          branch="kworkerd-pin/${slug}"
+          git check-ref-format --branch "${branch}" >/dev/null 2>&1 || {
+            echo "FATAL: generated branch name fails git check-ref-format" >&2; exit 1
+          }
+
+          matched="$(yq 'select(.kind == "Worker" and .apiVersion == "kworkerd.io/v1alpha1") | .metadata.name' "${MANIFEST}")"
+          if [ -z "${matched}" ]; then
+            echo "FATAL: no kworkerd.io/v1alpha1 Worker document found in ${MANIFEST}" >&2; exit 1
+          fi
+          export REF
+          yq -i '(select(.kind == "Worker" and .apiVersion == "kworkerd.io/v1alpha1") | .spec.source.oci.reference) = strenv(REF)' -- "${MANIFEST}"
+          if git diff --quiet -- "${MANIFEST}"; then
+            echo "manifest already pinned to ${REF}"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Fetch the base branch, create/update the pin branch, and push.
+          git fetch origin "${PIN_BRANCH}" --depth=1
+          git checkout -B "${branch}" "origin/${PIN_BRANCH}"
+          git add "${MANIFEST}"
+          git commit -m "[pin] ${REF}" -- "${MANIFEST}" || true
+
+          askpass="$(mktemp "${RUNNER_TEMP}/git-askpass.XXXXXX")"
+          trap 'rm -f "${askpass}"' EXIT
+          cat > "${askpass}" <<'SH'
+          #!/usr/bin/env bash
+          case "${1:-}" in
+            Username*) printf '%s\n' "x-access-token" ;;
+            Password*) printf '%s\n' "${GH_TOKEN}" ;;
+          esac
+          SH
+          chmod 0700 "${askpass}"
+          GIT_ASKPASS="${askpass}" GIT_TERMINAL_PROMPT=0 git push --force-with-lease origin "HEAD:refs/heads/${branch}"
+
+          # Open or update the PR.
+          existing_pr="$(gh pr list --head "${branch}" --base "${PIN_BRANCH}" --json number --jq '.[0].number // empty' 2>/dev/null || true)"
+          if [ -n "${existing_pr}" ]; then
+            gh pr comment "${existing_pr}" --body "Updated pin to \`${REF}\`"
+            echo "Updated PR #${existing_pr}"
+          else
+            gh pr create --base "${PIN_BRANCH}" --head "${branch}" \
+              --title "[pin] ${REF}" \
+              --body "Automated digest pin to \`${REF}\`."
+            echo "Created PR for ${branch}"
+          fi

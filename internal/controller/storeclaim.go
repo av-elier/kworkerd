@@ -20,17 +20,25 @@ type jsonPatchOperation struct {
 }
 
 // claimPatch returns the JSON patch that claims a store as it was read:
-// it tests that the API server still holds the version that was read
-// and that the store is not being deleted, and, when the store does
-// not hold the finalizer yet, sets the finalizer list to the one that
-// was read plus kworkerd.io/in-use. A store that already holds the
-// finalizer is claimed by the two tests alone, which change nothing.
-func claimPatch(resourceVersion string, finalizers []string, add bool) ([]byte, error) {
+// it tests that the API server still holds the version, the UID, and the
+// deletion state that were read, and, when the store does not hold the
+// finalizer yet, sets the finalizer list to the one that was read plus
+// kworkerd.io/in-use. The UID test fails closed on a store that was
+// deleted and created again under the same name: a recreated store is a
+// different store, and claiming it would pin the Worker to a bucket the
+// pin never named (#15). A store that already holds the finalizer is
+// claimed by the tests alone, which change nothing.
+func claimPatch(resourceVersion, uid string, finalizers []string, add bool) ([]byte, error) {
 	rv, err := json.Marshal(resourceVersion)
 	if err != nil {
 		return nil, err
 	}
+	uidJSON, err := json.Marshal(uid)
+	if err != nil {
+		return nil, err
+	}
 	patch := []jsonPatchOperation{
+		{Op: "test", Path: "/metadata/uid", Value: uidJSON},
 		{Op: "test", Path: "/metadata/resourceVersion", Value: rv},
 		{Op: "test", Path: "/metadata/deletionTimestamp", Value: json.RawMessage(`null`)},
 	}
@@ -58,7 +66,7 @@ func claimPatch(resourceVersion string, finalizers []string, add bool) ([]byte, 
 // is a wait, and any other refusal as it came.
 func ClaimInUse(ctx context.Context, direct ctrlclient.Client, store *v1alpha1.ClusterStore) (*v1alpha1.ClusterStore, string, error) {
 	add := !HasFinalizer(store, InUseFinalizer)
-	body, err := claimPatch(store.GetResourceVersion(), store.GetFinalizers(), add)
+	body, err := claimPatch(store.GetResourceVersion(), string(store.GetUID()), store.GetFinalizers(), add)
 	if err != nil {
 		return nil, "", fmt.Errorf("building the claim of ClusterStore %s: %w", store.GetName(), err)
 	}
@@ -74,7 +82,8 @@ func ClaimInUse(ctx context.Context, direct ctrlclient.Client, store *v1alpha1.C
 		return nil, "", fmt.Errorf("%w: ClusterStore %s: %v", ErrConflict, store.GetName(), patchErr)
 	case apierrors.IsInvalid(patchErr):
 		// A test failed. The store is read once more to learn which:
-		// gone, being deleted, or moved on by another writer.
+		// gone, recreated under the same name, being deleted, or moved
+		// on by another writer.
 		current := &v1alpha1.ClusterStore{}
 		readErr := direct.Get(ctx, apitypes.NamespacedName{Name: store.GetName()}, current)
 		switch {
@@ -82,6 +91,11 @@ func ClaimInUse(ctx context.Context, direct ctrlclient.Client, store *v1alpha1.C
 			return nil, ReasonStoreNotFound, nil
 		case readErr != nil:
 			return nil, "", fmt.Errorf("reading ClusterStore %s after its claim was refused: %w", store.GetName(), readErr)
+		case string(current.GetUID()) != string(store.GetUID()):
+			// The store was deleted and created again under the same
+			// name: a different store, which the claim must never pin
+			// the Worker to.
+			return nil, "", fmt.Errorf("%w: ClusterStore %s UID changed: %v", ErrConflict, store.GetName(), patchErr)
 		case current.GetDeletionTimestamp() != nil:
 			return nil, ReasonStoreTerminating, nil
 		case current.GetResourceVersion() != store.GetResourceVersion():

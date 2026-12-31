@@ -1547,3 +1547,79 @@ func TestChunkS3DeleteBatchesEscapedLength(t *testing.T) {
 		t.Fatalf("error = %v, want the key-exceeded-limit status", err)
 	}
 }
+
+// TestTokenCachePanicRecovery proves that when a leader's token fetch panics
+// (e.g. via a misbehaving RoundTripper), the deferred cleanup in TokenCache.Token
+// still removes the inflight entry and closes the done channel, so a subsequent
+// caller starts a fresh fetch instead of deadlocking forever on a stale inflight
+// call that will never complete.
+func TestTokenCachePanicRecovery(t *testing.T) {
+	sa := newTestServiceAccount(t)
+
+	var serverCalls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := serverCalls.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": fmt.Sprintf("recovered-%d", n),
+			"expires_in":   3600,
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	var transportCalls atomic.Int64
+	panickingTransport := &panickyRoundTripper{
+		fallback: srv.Client().Transport,
+		calls:    &transportCalls,
+	}
+	tc := &TokenCache{
+		TokenURL: srv.URL,
+		HTTP:     &http.Client{Transport: panickingTransport},
+	}
+
+	// First call: the leader's fetch panics inside fetchToken. The deferred
+	// cleanup must still run during panic unwind, removing the inflight entry.
+	func() {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected the first Token call to panic")
+			}
+		}()
+		_, _ = tc.Token(context.Background(), sa)
+	}()
+
+	// Second call: must succeed with a fresh fetch, proving the inflight
+	// entry was cleaned up and no deadlock occurred.
+	tok, err := tc.Token(context.Background(), sa)
+	if err != nil {
+		t.Fatalf("second Token call failed after panic recovery: %v", err)
+	}
+	if tok != "recovered-1" {
+		t.Fatalf("second token = %q, want recovered-1 (fresh fetch after panic)", tok)
+	}
+
+	// Third call: the recovered token is now cached.
+	tok, err = tc.Token(context.Background(), sa)
+	if err != nil || tok != "recovered-1" {
+		t.Fatalf("third Token call = (%q, %v), want cached recovered-1", tok, err)
+	}
+	if serverCalls.Load() != 1 {
+		t.Fatalf("token endpoint hit %d times, want exactly 1 (only the post-panic fetch reached the server)", serverCalls.Load())
+	}
+	if transportCalls.Load() != 2 {
+		t.Fatalf("transport called %d times, want exactly 2 (panic + fresh fetch)", transportCalls.Load())
+	}
+}
+
+// panickyRoundTripper panics on the first RoundTrip call, then delegates to
+// the fallback transport. It simulates a leader fetch that crashes mid-flight.
+type panickyRoundTripper struct {
+	fallback http.RoundTripper
+	calls    *atomic.Int64
+}
+
+func (p *panickyRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	if p.calls.Add(1) == 1 {
+		panic("simulated leader fetch panic")
+	}
+	return p.fallback.RoundTrip(r)
+}

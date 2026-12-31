@@ -1,0 +1,62 @@
+# Opt-in admission guardrails for kworkerd (roadmap 13.1, #14).
+#
+# THIS FILE IS NOT PART OF THE DEFAULT INSTALL. config/kustomization.yaml
+# deliberately does not list config/security; apply this directory only where
+# the guardrails are wanted:
+#
+#     kubectl apply -k config/security
+#
+# What this policy is, and what it is not:
+#
+# 1. It is an accidental-patch and audit guardrail, NOT full compromise
+#    resistance. It denies the controller service account updates that change
+#    spec, metadata.labels, metadata.annotations, or metadata.ownerReferences
+#    of Workers and ClusterStores, so a bug or a confused deputy in the
+#    controller cannot silently rewrite the desired state or the ownership of
+#    a fleet. It does NOT (and cannot) protect against a separately
+#    authorized writer of workers/status, clusterstores/status, workers/scale,
+#    or workers/finalizers: those subresources stay writable by design, and a
+#    compromised controller that is allowed to write them can still do damage.
+#    Treat this as defense in depth, not as a security boundary.
+# 2. workers/finalizers: update in config/rbac/role.yaml is LOAD-BEARING for
+#    OwnerReferencesPermissionEnforcement: managed children carry
+#    blockOwnerDeletion: true, and the API server admits such an ownerReference
+#    only from a writer that can update the finalizers of the owner. Do not
+#    remove that rule; the finalizers subresource is intentionally NOT covered
+#    by this policy (metadata.finalizers is not among the validated fields), so
+#    PatchFinalizers and the ClusterStore claim keep working.
+# 3. admissionregistration.k8s.io/v1 requires Kubernetes 1.30+. On 1.28-1.29
+#    use the v1beta1 API version of the same objects; v1beta1 is removed in
+#    1.33+, so do not apply this file there.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kworkerd-controller-immutable-spec
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["kworkerd.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["UPDATE"]
+        resources: ["workers", "clusterstores"]
+  matchConditions:
+    - name: controller-serviceaccount
+      expression: "request.userInfo.username == 'system:serviceaccount:kworkerd-controller:kworkerd-controller'"
+  validations:
+    - expression: "object.spec == oldObject.spec"
+      message: "the kworkerd controller must not change the spec of a Worker or ClusterStore"
+    - expression: "(has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {})"
+      message: "the kworkerd controller must not change the labels of a Worker or ClusterStore"
+    - expression: "(has(object.metadata.annotations) ? object.metadata.annotations : {}) == (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {})"
+      message: "the kworkerd controller must not change the annotations of a Worker or ClusterStore"
+    - expression: "(has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) == (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : [])"
+      message: "the kworkerd controller must not change the ownerReferences of a Worker or ClusterStore"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kworkerd-controller-immutable-spec
+spec:
+  policyName: kworkerd-controller-immutable-spec
+  validationActions: [Deny]

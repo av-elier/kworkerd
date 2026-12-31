@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/av-elier/kworkerd/api/v1alpha1"
 	"github.com/av-elier/kworkerd/internal/hmackey"
@@ -80,6 +81,8 @@ func RegisterWorker(mgr ctrl.Manager, client, direct ctrlclient.Client, holder *
 	// The recorder emits events.k8s.io/v1 Events (never the deprecated core
 	// events API) about the Workers this controller reconciles.
 	reconciler.SetRecorder(mgr.GetEventRecorder("kworkerd-controller"))
+	gate := NewRolloutCoordinator(runtimeOpts.MaxConcurrentFleetRollouts, runtimeOpts.HaltRolloutOnDegraded)
+	reconciler.SetRolloutCoordinator(gate)
 	blder := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Worker{}).
 		Named("worker").
@@ -112,6 +115,9 @@ func RegisterWorker(mgr ctrl.Manager, client, direct ctrlclient.Client, holder *
 			}
 		}
 		blder = watchSourcesWithEvict(blder, sources, refOrSourceToWorkers(client, regCA), reconciler.evictChildMemo, refChangedPredicate())
+	}
+	if gate.Enabled() {
+		blder = blder.WatchesRawSource(source.Channel(gate.WakeupChannel(), &handler.EnqueueRequestForObject{}))
 	}
 	return blder.Complete(reconciler)
 }

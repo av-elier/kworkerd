@@ -58,6 +58,15 @@ type Options struct {
 	// (1..64, default 4) for the Worker and ClusterStore controllers.
 	WorkerConcurrency int
 	StoreConcurrency  int
+	// MaxConcurrentFleetRollouts bounds how many Worker fleets roll out to
+	// a new workerd image at the same time (0..1000, default 0 = unbounded,
+	// the v0.3.0 behavior). Further rollouts queue until a slot opens.
+	MaxConcurrentFleetRollouts int
+	// HaltRolloutOnDegraded stops remaining Worker rollouts that target the
+	// same (channel, workerdImage) when a Worker already running that image
+	// reports WorkerdCrashLoop, ContainerOOMKilled, or RolloutStalled
+	// (default false, the v0.3.0 behavior).
+	HaltRolloutOnDegraded bool
 	// LeaderElect elects a leader through a Lease in SystemNamespace.
 	LeaderElect            bool
 	LeaderLeaseDuration    time.Duration
@@ -123,7 +132,9 @@ var workerdChannelNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-
 // ParseWorkerdImageChannels parses the raw value of --workerd-image-channels
 // into the channel-to-image map the Worker controller resolves
 // spec.runtime.channel through: comma-separated <channel>=<digest-ref>
-// entries, at most 16, each name matching the CRD pattern and each reference
+// entries, at most 16 in the raw value (the returned map holds up to 17
+// when a "stable" entry is defaulted from defaultStable on top of 16 named
+// ones), each name matching the CRD pattern and each reference
 // pinned by digest like --workerd-image. An empty raw returns the single
 // "stable" channel when defaultStable (the --workerd-image value) is set.
 // A raw that names no "stable" entry gains one from defaultStable; a "stable"
@@ -220,6 +231,9 @@ func (o Options) Validate() error {
 	}
 	if o.StoreConcurrency < 1 || o.StoreConcurrency > 64 {
 		return fmt.Errorf("--store-concurrency %d: must be between 1 and 64", o.StoreConcurrency)
+	}
+	if o.MaxConcurrentFleetRollouts < 0 || o.MaxConcurrentFleetRollouts > 1000 {
+		return fmt.Errorf("--max-concurrent-fleet-rollouts %d: must be between 0 and 1000 (0 = unbounded)", o.MaxConcurrentFleetRollouts)
 	}
 	if o.PprofBindAddress != "" {
 		host, port, err := net.SplitHostPort(o.PprofBindAddress)

@@ -32,6 +32,7 @@ const (
 	EventReasonPurgeSkipped              = "PurgeSkipped"
 	EventReasonReservedAnnotationIgnored = "ReservedAnnotationIgnored"
 	EventReasonBucketReachable           = "BucketReachable"
+	EventReasonStoreUIDUnpinned          = "StoreUIDUnpinned"
 )
 
 // maxEventNoteBytes bounds the note of an Event; the events.k8s.io API
@@ -128,4 +129,45 @@ func forgetReservedAnnotations(namespace, name string) {
 	reservedAnnotations.mu.Lock()
 	delete(reservedAnnotations.last, types.NamespacedName{Namespace: namespace, Name: name})
 	reservedAnnotations.mu.Unlock()
+}
+
+// storeUIDUnpinned remembers, per Worker, the generation for which a
+// StoreUIDUnpinned Event was last emitted, so a legacy Worker that holds
+// no status.storeUID emits once per generation and never on every
+// reconcile.
+var storeUIDUnpinned = struct {
+	mu   sync.Mutex
+	last map[types.NamespacedName]int64
+}{last: map[types.NamespacedName]int64{}}
+
+// noteStoreUIDUnpinned emits the StoreUIDUnpinned Event at most once per
+// generation of worker and reports whether it emitted. A Worker that holds
+// a pinned status.storeUID, or whose kworkerd.io/pin-store-uid annotation
+// names the live UID of its store, emits nothing: only a legacy Worker
+// that serves on no verified UID pin warns.
+func noteStoreUIDUnpinned(recorder events.EventRecorder, worker *v1alpha1.Worker) bool {
+	if worker.Status.StoreUID != nil && *worker.Status.StoreUID != "" {
+		return false
+	}
+	key := types.NamespacedName{Namespace: worker.GetNamespace(), Name: worker.GetName()}
+	generation := worker.GetGeneration()
+	storeUIDUnpinned.mu.Lock()
+	last, seen := storeUIDUnpinned.last[key]
+	if seen && last == generation {
+		storeUIDUnpinned.mu.Unlock()
+		return false
+	}
+	storeUIDUnpinned.last[key] = generation
+	storeUIDUnpinned.mu.Unlock()
+	emitEvent(recorder, worker, EventTypeWarning, EventReasonStoreUIDUnpinned,
+		fmt.Sprintf("Worker %s/%s is bound to ClusterStore %s without a pinned status.storeUID (legacy pre-v0.4.0 bind); verify the store UID and set kworkerd.io/pin-store-uid=<uid>", worker.GetNamespace(), worker.GetName(), pinned(worker)))
+	return true
+}
+
+// forgetStoreUIDUnpinned drops the emission memory of a Worker that is
+// gone, so a Worker created again under the same name emits again.
+func forgetStoreUIDUnpinned(namespace, name string) {
+	storeUIDUnpinned.mu.Lock()
+	delete(storeUIDUnpinned.last, types.NamespacedName{Namespace: namespace, Name: name})
+	storeUIDUnpinned.mu.Unlock()
 }

@@ -426,8 +426,9 @@ func TestBindingMismatch(t *testing.T) {
 
 // TestBindingStoreCreatedAgain pins what happens to a Worker whose
 // store went away and was created again: another bucket is a mismatch
-// that is never re-pinned, and the pinned bucket restores the Worker
-// and is claimed again.
+// that is never re-pinned, and the same bucket under a new UID is a
+// mismatch too: a recreated store is a different store, and the Worker
+// fails closed instead of silently rebinding to its bucket (#15).
 func TestBindingStoreCreatedAgain(t *testing.T) {
 	b := newBinding(t)
 	name := envtest.UniqueName("store")
@@ -461,6 +462,12 @@ func TestBindingStoreCreatedAgain(t *testing.T) {
 	b.newWorker("again", &name)
 	b.reconcileWorker("again")
 	b.expectWorker("again", controller.PhasePending, true, controller.Unknown, controller.ReasonReconciling, pending)
+	// The first bind pins the UID of the store it claimed (#15).
+	pinnedWorker := b.readWorker("again")
+	if pinnedWorker.Status.StoreUID == nil || *pinnedWorker.Status.StoreUID == "" {
+		t.Fatalf("the first bind pinned no status.storeUID: %+v", pinnedWorker.Status)
+	}
+	pinnedUID := *pinnedWorker.Status.StoreUID
 	remove()
 	b.reconcileWorker("again")
 	b.expectWorker("again", controller.PhaseDegraded, true, controller.False, controller.ReasonStoreNotFound,
@@ -477,13 +484,20 @@ func TestBindingStoreCreatedAgain(t *testing.T) {
 	}
 	remove()
 
-	// Created again with the bucket that was pinned: the Worker is
-	// restored, and the store is claimed again.
+	// Created again with the bucket that was pinned: the recreated store
+	// holds a new UID, so the Worker fails closed with StoreMismatch
+	// instead of silently rebinding, and the recreated store is never
+	// claimed.
 	create("s3://binding-again/eu-1")
 	b.reconcileWorker("again")
-	b.expectWorker("again", controller.PhasePending, true, controller.Unknown, controller.ReasonReconciling, pending)
-	if !controller.HasFinalizer(b.readStore(name), controller.InUseFinalizer) {
-		t.Fatalf("the store created again holds %v, want the finalizer", b.readStore(name).Finalizers)
+	recreated := b.readStore(name)
+	b.expectWorker("again", controller.PhaseDegraded, true, controller.False, controller.ReasonStoreMismatch,
+		"ClusterStore "+name+" has the UID "+string(recreated.GetUID())+", which does not match the pinned status.storeUID "+pinnedUID+"; restore the original store")
+	if controller.HasFinalizer(recreated, controller.InUseFinalizer) {
+		t.Fatalf("a store created again under the same name was claimed: %v", recreated.Finalizers)
+	}
+	if got := *b.readWorker("again").Status.StoreUID; got != pinnedUID {
+		t.Fatalf("the failed rebind moved status.storeUID from %s to %s", pinnedUID, got)
 	}
 }
 

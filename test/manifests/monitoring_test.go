@@ -26,16 +26,18 @@ var allowedAlertMetrics = map[string]bool{
 	"kworkerd_purge_total":                      true,
 	"kworkerd_worker_phase":                     true,
 	"kworkerd_clusterstore_bucket_reachable":    true,
+	"kworkerd_fleet_rollout_blocked":            true,
 }
 
 var wantRunbookAnchors = map[string]string{
-	"KworkerdReconcileErrors":  "#alert-reconcile-errors",
-	"KworkerdReconcilePanics":  "#alert-reconcile-panics",
-	"KworkerdLeaderLost":       "#alert-leader-lost",
-	"KworkerdManagerDown":      "#alert-manager-down",
-	"KworkerdPurgeFailed":      "#alert-purge-failed",
-	"KworkerdWorkerDegraded":   "#alert-worker-degraded",
-	"KworkerdStoreUnreachable": "#alert-store-unreachable",
+	"KworkerdReconcileErrors":    "#alert-reconcile-errors",
+	"KworkerdReconcilePanics":    "#alert-reconcile-panics",
+	"KworkerdLeaderLost":         "#alert-leader-lost",
+	"KworkerdManagerDown":        "#alert-manager-down",
+	"KworkerdPurgeFailed":        "#alert-purge-failed",
+	"KworkerdWorkerDegraded":     "#alert-worker-degraded",
+	"KworkerdStoreUnreachable":   "#alert-store-unreachable",
+	"KworkerdFleetRolloutHalted": "#alert-fleet-rollout-halted",
 }
 
 var promMetricPattern = regexp.MustCompile(`\b(controller_runtime_[a-z0-9_]+|leader_election_[a-z0-9_]+|kube_[a-z0-9_]+|kworkerd_[a-z0-9_]+)\b`)

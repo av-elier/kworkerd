@@ -15,6 +15,11 @@ import (
 type ConfigOptions struct {
 	WorkerName string
 	Inline     bool
+	// ReportAllUnsupportedKeys, when true (CheckBundle), names every sorted
+	// known-unsupported top-level key in the rejection message instead of only
+	// the lexicographically smallest one. Unknown keys and raw values stay
+	// strictly hidden either way (canary-leak invariant).
+	ReportAllUnsupportedKeys bool
 }
 
 var (
@@ -163,6 +168,16 @@ func ValidateAndNormalizeConfig(raw []byte, opts ConfigOptions) ([]byte, map[str
 	}
 	if len(knownBad) > 0 {
 		sort.Strings(knownBad)
+		if opts.ReportAllUnsupportedKeys {
+			if len(knownBad) == 1 {
+				return nil, nil, invalidWranglerErr(fmt.Sprintf("wrangler.json contains unsupported top-level key %q", knownBad[0]))
+			}
+			quoted := make([]string, len(knownBad))
+			for i, k := range knownBad {
+				quoted[i] = fmt.Sprintf("%q", k)
+			}
+			return nil, nil, invalidWranglerErr(fmt.Sprintf("wrangler.json contains unsupported top-level keys: %s", strings.Join(quoted, ", ")))
+		}
 		return nil, nil, invalidWranglerErr(fmt.Sprintf("wrangler.json contains unsupported top-level key %q", knownBad[0]))
 	}
 	if hasUnknownBad {
