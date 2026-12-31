@@ -151,6 +151,13 @@ func clusterKeyMissing(worker *v1alpha1.Worker, detail string) v1alpha1.Conditio
 // active higher-priority or fleetFail condition is never masked by a preserved
 // stale InputsReady condition.
 func deriveReady(storeReady, clusterKey v1alpha1.Condition, inputs, fleet *v1alpha1.Condition) v1alpha1.Condition {
+	return deriveReadyWithRoute(storeReady, clusterKey, inputs, fleet, nil)
+}
+
+// deriveReadyWithRoute extends deriveReady with optional RouteReady evaluation
+// after FleetAvailable (fleet health dominates route state; RouteReady is nil
+// when spec.route is unset, preserving v0.4.0 behavior identically).
+func deriveReadyWithRoute(storeReady, clusterKey v1alpha1.Condition, inputs, fleet, route *v1alpha1.Condition) v1alpha1.Condition {
 	if storeReady.Status != True {
 		return NewCondition(CondReady, storeReady.Status, storeReady.Reason, storeReady.Message)
 	}
@@ -159,6 +166,12 @@ func deriveReady(storeReady, clusterKey v1alpha1.Condition, inputs, fleet *v1alp
 	}
 	if inputs != nil && inputs.Status != True {
 		return NewCondition(CondReady, inputs.Status, inputs.Reason, inputs.Message)
+	}
+	if fleet != nil && fleet.Status != True {
+		return NewCondition(CondReady, fleet.Status, fleet.Reason, fleet.Message)
+	}
+	if route != nil && route.Status != True {
+		return NewCondition(CondReady, route.Status, route.Reason, route.Message)
 	}
 	if fleet != nil {
 		return NewCondition(CondReady, fleet.Status, fleet.Reason, fleet.Message)

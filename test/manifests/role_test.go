@@ -33,6 +33,7 @@ import (
 	"github.com/av-elier/kworkerd/internal/controller"
 	"github.com/av-elier/kworkerd/internal/hmackey"
 	"github.com/av-elier/kworkerd/internal/manager"
+	"github.com/av-elier/kworkerd/internal/test/envtest"
 )
 
 // TestManagerRunsUnderItsRole runs the real manager with the identity of
@@ -634,6 +635,155 @@ func TestManagerRunsUnderItsRole(t *testing.T) {
 	if strings.Contains(logs.String(), ssCanary) {
 		t.Error("the secretsStoreRefs canary value appeared in the manager log")
 	}
+}
+
+// TestManagerHTTPRouteAndLifecycleDeleteUnderRole starts a dedicated control
+// plane with Gateway API v1.7.1 core CRDs installed (matching scale_test.go
+// isolation) and verifies HTTPRoute CRUD, HTTPRoute update refusal, and
+// workers: delete on an expired lifecycle Worker under the generated role.
+func TestManagerHTTPRouteAndLifecycleDeleteUnderRole(t *testing.T) {
+	h := envtest.Start(t)
+	if _, err := h.ApplyFile(t.Context(), "test/fixtures/gateway-api/gw-core-v1.7.1.yaml"); err != nil {
+		t.Fatalf("installing Gateway API CRDs: %v", err)
+	}
+	installRBAC(t, h)
+
+	config := rest.CopyConfig(h.Config)
+	config.Impersonate = rest.ImpersonationConfig{UserName: controllerAccount}
+	logs := &syncBuffer{}
+	options := manager.DefaultOptions()
+	options.WorkerdImage = "ghcr.io/av-elier/workerd@sha256:" + strings.Repeat("a", 64)
+	options.StagerImage = "ghcr.io/av-elier/kworkerd-stager@sha256:" + strings.Repeat("b", 64)
+	options.SystemNamespace = controllerNamespace
+	options.LeaderLeaseDuration = 2 * time.Second
+	options.LeaderRenewDeadline = 1 * time.Second
+	options.LeaderRetryPeriod = 250 * time.Millisecond
+	options.MetricsBindAddress = fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	options.HealthProbeBindAddress = fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	options.StoreProbeInterval = 0
+	options.DefaultGateway = "gateway-system/shared"
+	options.DefaultRouteDomain = "workers.example.com"
+	m, err := manager.New(options, logs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Register(func(ctx context.Context, mgr ctrl.Manager, m *manager.Manager) error {
+		direct, err := m.Direct()
+		if err != nil {
+			return err
+		}
+		return controller.Register(ctx, mgr, direct, m.Holder(), controller.StoreProbeOptions{
+			Interval:             options.StoreProbeInterval,
+			CredentialsNamespace: options.CredentialsSecretNamespace,
+		}, controller.RuntimeOptions{
+			WorkerdImage:       options.WorkerdImage,
+			StagerImage:        options.StagerImage,
+			SystemNamespace:    options.SystemNamespace,
+			DefaultGateway:     options.DefaultGateway,
+			DefaultRouteDomain: options.DefaultRouteDomain,
+			DefaultRouteScheme: options.DefaultRouteScheme,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- m.Run(ctx, config) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+		}
+	})
+	waitFor(t, 20*time.Second, "manager elected", func() bool {
+		select {
+		case <-m.Elected():
+			return true
+		case err := <-done:
+			t.Fatalf("manager exited before election: %v\nlogs:\n%s", err, lastLines(logs.String()))
+			return false
+		default:
+			return false
+		}
+	})
+	c, err := h.ManagerClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := h.NewNamespace(t)
+	store := &v1alpha1.ClusterStore{
+		ObjectMeta: metav1.ObjectMeta{Name: "gw-role-store"},
+		Spec:       v1alpha1.ClusterStoreSpec{Bucket: "s3://gw-role-store"},
+	}
+	if err := c.Create(t.Context(), store); err != nil {
+		t.Fatal(err)
+	}
+	w := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "routed-role-w"},
+		Spec: v1alpha1.WorkerSpec{
+			Source:  v1alpha1.WorkerSource{Inline: &v1alpha1.WorkerSourceInline{Code: "export default {}"}},
+			Storage: &v1alpha1.WorkerStorage{StoreRef: ptr.To(store.Name)},
+			Runtime: &v1alpha1.WorkerRuntime{Replicas: ptr.To[int32](0)},
+			Route:   &v1alpha1.WorkerRoute{},
+		},
+	}
+	if err := c.Create(t.Context(), w); err != nil {
+		t.Fatal(err)
+	}
+	rtGVK := schema.GroupVersionKind{Group: controller.RouteGroup, Version: controller.RouteVersion, Kind: controller.RouteKind}
+	waitFor(t, 30*time.Second, "HTTPRoute created and status.url populated under role", func() bool {
+		rt := &unstructured.Unstructured{}
+		rt.SetGroupVersionKind(rtGVK)
+		if err := c.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: w.Name}, rt); err != nil {
+			return false
+		}
+		if err := c.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: w.Name}, w); err != nil {
+			return false
+		}
+		return w.Status.URL != nil && strings.HasPrefix(*w.Status.URL, "https://routed-role-w-")
+	})
+	// HTTPRoute update verb must be refused under the generated role.
+	asManager, err := dynamic.NewForConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtRes := asManager.Resource(schema.GroupVersionResource{Group: controller.RouteGroup, Version: controller.RouteVersion, Resource: controller.RouteResource}).Namespace(ns)
+	liveRT, err := rtRes.Get(t.Context(), w.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rtRes.Update(t.Context(), liveRT, metav1.UpdateOptions{}); !apierrors.IsForbidden(err) {
+		t.Errorf("HTTPRoute update as manager returned %v, want Forbidden", err)
+	}
+	// Expired lifecycle Worker is deleted under the generated role.
+	expW := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "expired-role-w"},
+		Spec: v1alpha1.WorkerSpec{
+			Source:    v1alpha1.WorkerSource{Inline: &v1alpha1.WorkerSourceInline{Code: "export default {}"}},
+			Lifecycle: &v1alpha1.WorkerLifecycle{ExpiresAt: ptr.To(time.Now().UTC().Add(-time.Minute).Format(time.RFC3339))},
+		},
+	}
+	if err := c.Create(t.Context(), expW); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 20*time.Second, "expired Worker deleted under role", func() bool {
+		return apierrors.IsNotFound(c.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: expW.Name}, &v1alpha1.Worker{}))
+	})
+	// Removing spec.route deletes managed HTTPRoute under role.
+	if err := c.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: w.Name}, w); err != nil {
+		t.Fatal(err)
+	}
+	patch := ctrlclient.MergeFrom(w.DeepCopy())
+	w.Spec.Route = nil
+	if err := c.Patch(t.Context(), w, patch); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 20*time.Second, "HTTPRoute deleted under role after spec.route removed", func() bool {
+		rt := &unstructured.Unstructured{}
+		rt.SetGroupVersionKind(rtGVK)
+		return apierrors.IsNotFound(c.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: w.Name}, rt))
+	})
 }
 
 // s3Fake answers the requests of the probe as an S3 endpoint that

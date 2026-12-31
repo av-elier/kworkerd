@@ -47,23 +47,24 @@ type grant struct {
 // PurgeFinalizer (also authorizing spec patches because the CRD exposes
 // only status and scale; accepted v1alpha1 risk) and create on batch/jobs.
 var clusterRules = map[string]grant{
-	"kworkerd.io/workers":               {verbs: []string{"get", "list", "watch", "patch"}},
-	"kworkerd.io/workers/finalizers":    {verbs: []string{"update"}},
-	"kworkerd.io/clusterstores":         {verbs: []string{"get", "list", "watch", "patch"}},
-	"kworkerd.io/workers/status":        {verbs: []string{"patch"}},
-	"kworkerd.io/clusterstores/status":  {verbs: []string{"patch"}},
-	"/namespaces":                       {verbs: []string{"get", "list", "watch"}},
-	"/configmaps":                       {verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
-	"/secrets":                          {verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
-	"/serviceaccounts":                  {verbs: []string{"get"}},
-	"apps/deployments":                  {verbs: []string{"get", "list", "watch", "create", "patch"}},
-	"apps/replicasets":                  {verbs: []string{"get", "list", "watch"}},
-	"/pods":                             {verbs: []string{"get", "list", "watch"}},
-	"node.k8s.io/runtimeclasses":        {verbs: []string{"get"}},
-	"/services":                         {verbs: []string{"get", "list", "watch", "create", "patch"}},
-	"networking.k8s.io/networkpolicies": {verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
-	"policy/poddisruptionbudgets":       {verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
-	"batch/jobs":                        {verbs: []string{"get", "list", "watch", "create"}},
+	"kworkerd.io/workers":                  {verbs: []string{"get", "list", "watch", "patch", "delete"}},
+	"kworkerd.io/workers/finalizers":       {verbs: []string{"update"}},
+	"kworkerd.io/clusterstores":            {verbs: []string{"get", "list", "watch", "patch"}},
+	"kworkerd.io/workers/status":           {verbs: []string{"patch"}},
+	"kworkerd.io/clusterstores/status":     {verbs: []string{"patch"}},
+	"/namespaces":                          {verbs: []string{"get", "list", "watch"}},
+	"/configmaps":                          {verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
+	"/secrets":                             {verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
+	"/serviceaccounts":                     {verbs: []string{"get"}},
+	"apps/deployments":                     {verbs: []string{"get", "list", "watch", "create", "patch"}},
+	"apps/replicasets":                     {verbs: []string{"get", "list", "watch"}},
+	"/pods":                                {verbs: []string{"get", "list", "watch"}},
+	"node.k8s.io/runtimeclasses":           {verbs: []string{"get"}},
+	"/services":                            {verbs: []string{"get", "list", "watch", "create", "patch"}},
+	"networking.k8s.io/networkpolicies":    {verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
+	"policy/poddisruptionbudgets":          {verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
+	"batch/jobs":                           {verbs: []string{"get", "list", "watch", "create"}},
+	"gateway.networking.k8s.io/httproutes": {verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
 	// Block 12.1: the recorder of the manager emits events.k8s.io/v1 Events
 	// about Workers and ClusterStores in their own namespaces.
 	"events.k8s.io/events": {verbs: []string{"create", "patch"}},
@@ -169,6 +170,7 @@ var refused = []struct {
 	{"batch", "jobs", "update", "default"},
 	{"batch", "jobs", "patch", "default"},
 	{"batch", "jobs", "delete", "default"},
+	{"gateway.networking.k8s.io", "httproutes", "update", "default"},
 	{"*", "*", "*", ""},
 }
 
@@ -179,7 +181,6 @@ var refusedInBlock2 = []struct {
 }{
 	{"", "secrets", "update", controllerNamespace},
 	{"kworkerd.io", "workers", "create", "default"},
-	{"kworkerd.io", "workers", "delete", "default"},
 	{"kworkerd.io", "clusterstores", "create", ""},
 	{"kworkerd.io", "clusterstores", "delete", ""},
 	{"apps", "deployments", "delete", "default"},

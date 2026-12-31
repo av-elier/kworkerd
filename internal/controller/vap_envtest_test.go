@@ -119,7 +119,7 @@ func dropSecurityPolicies(t *testing.T) {
 	ctx := context.Background()
 	bindings := harness.Client.Resource(schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingadmissionpolicybindings"})
 	policies := harness.Client.Resource(schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingadmissionpolicies"})
-	for _, name := range []string{"kworkerd-controller-immutable-spec", "kworkerd-tenant-annotations"} {
+	for _, name := range []string{"kworkerd-controller-immutable-spec", "kworkerd-controller-lifecycle-delete", "kworkerd-tenant-annotations"} {
 		_ = bindings.Delete(ctx, name, metav1.DeleteOptions{})
 		_ = policies.Delete(ctx, name, metav1.DeleteOptions{})
 	}
@@ -330,10 +330,24 @@ func TestValidatingAdmissionPolicy(t *testing.T) {
 		if err := sa.SubResource("scale").Update(t.Context(), worker, ctrlclient.WithSubResourceBody(scale)); err != nil {
 			t.Fatalf("the SA update of the Worker /scale was refused: %v", err)
 		}
-		// CREATE and DELETE are not matched by the policies at all.
+		// CREATE passes; DELETE requires spec.lifecycle (v0.5.0 guardrail).
 		created := newVAPTestWorker(t, sa, ns, "vap-w-sa-create")
-		if err := sa.Delete(t.Context(), created); err != nil {
-			t.Fatalf("the SA delete of a Worker was refused: %v", err)
+		expectDenied(t, "the SA delete of a Worker without spec.lifecycle",
+			"the kworkerd controller may delete a Worker only when spec.lifecycle is set",
+			sa.Delete(t.Context(), created))
+		// DELETE succeeds when spec.lifecycle is set.
+		expWorker := &v1alpha1.Worker{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "vap-w-sa-expiring"},
+			Spec: v1alpha1.WorkerSpec{
+				Source:    v1alpha1.WorkerSource{Inline: &v1alpha1.WorkerSourceInline{Code: "export default {}"}},
+				Lifecycle: &v1alpha1.WorkerLifecycle{TTLAfterCreated: ptr.To("1h")},
+			},
+		}
+		if err := direct.Create(t.Context(), expWorker); err != nil {
+			t.Fatal(err)
+		}
+		if err := sa.Delete(t.Context(), expWorker); err != nil {
+			t.Fatalf("the SA delete of a Worker with spec.lifecycle was refused: %v", err)
 		}
 	})
 
@@ -436,10 +450,22 @@ func waitForEnforcement(t *testing.T, sa ctrlclient.Client, probe *v1alpha1.Work
 		changed.Labels = map[string]string{"vap": fmt.Sprintf("probe-%d", i%2)}
 		err := sa.Update(t.Context(), changed)
 		if err != nil && strings.Contains(err.Error(), "must not change the labels") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the immutable-spec policy was not enforced within 15s; the last probe returned %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	// Independently poll the lifecycle-delete VAP with a DryRun: All DELETE on
+	// the non-lifecycle probe Worker so the two VAP informers cannot race.
+	for {
+		err := sa.Delete(t.Context(), probe, ctrlclient.DryRunAll)
+		if err != nil && strings.Contains(err.Error(), "only when spec.lifecycle is set") {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the policies were not enforced within 15s; the last probe returned %v", err)
+			t.Fatalf("the lifecycle-delete policy was not enforced within 15s; the last probe returned %v", err)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

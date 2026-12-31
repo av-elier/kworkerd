@@ -17,7 +17,7 @@ package controller
 // scale subresources, patch also authorizes spec patches (accepted v1alpha1
 // single-operator risk; admission-policy restriction to /metadata/finalizers
 // is carried as a hardening follow-up).
-// +kubebuilder:rbac:groups=kworkerd.io,resources=workers,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=kworkerd.io,resources=workers,verbs=get;list;watch;patch;delete
 
 // The projections of the credentials of a Worker (Block 3.3), the
 // children of Block 4, and the purge Job of Block 7.2 carry a controller
@@ -50,6 +50,7 @@ package controller
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;patch;delete
 
 // The leader election lives in the namespace of the controller only. The
 // Lease is read and updated by name; its create cannot be confined by name.

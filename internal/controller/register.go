@@ -11,6 +11,7 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -39,7 +40,7 @@ const DefaultProjectionInterval = 60 * time.Second
 // where its sources live: the two controllers watch Secrets and ConfigMaps
 // through the single cluster-wide value-stripping RefCache (D3).
 func Register(ctx context.Context, mgr ctrl.Manager, direct ctrlclient.Client, holder *hmackey.Holder, probe StoreProbeOptions, runtimeOpts RuntimeOptions) error {
-	if err := RegisterIndexes(ctx, mgr); err != nil {
+	if err := RegisterIndexes(ctx, mgr, runtimeOpts.DefaultRouteDomain); err != nil {
 		return err
 	}
 	refs, err := NewRefCache(mgr.GetConfig(), mgr.GetScheme())
@@ -48,6 +49,21 @@ func Register(ctx context.Context, mgr ctrl.Manager, direct ctrlclient.Client, h
 	}
 	if err := mgr.Add(refs); err != nil {
 		return err
+	}
+	dc, err := discovery.NewDiscoveryClientForConfig(mgr.GetConfig())
+	if err != nil {
+		return err
+	}
+	var routeCache SourceCache
+	if avail, derr := hasHTTPRouteResource(dc); derr == nil && avail {
+		rc, err := NewHTTPRouteCache(mgr.GetConfig(), mgr.GetScheme())
+		if err != nil {
+			return err
+		}
+		if err := mgr.Add(rc); err != nil {
+			return err
+		}
+		routeCache = rc
 	}
 	interval := probe.Interval
 	if interval <= 0 {
@@ -58,31 +74,29 @@ func Register(ctx context.Context, mgr ctrl.Manager, direct ctrlclient.Client, h
 		interval = DefaultProjectionInterval
 	}
 	projection := ProjectionOptions{CredentialsNamespace: probe.CredentialsNamespace, Interval: interval}
-	if err := RegisterWorker(mgr, mgr.GetClient(), direct, holder, projection, runtimeOpts, refs); err != nil {
+	if err := RegisterWorkerWithRoutes(mgr, mgr.GetClient(), direct, holder, projection, runtimeOpts, refs, dc, routeCache); err != nil {
 		return err
 	}
 	return RegisterClusterStoreWithConcurrency(mgr, mgr.GetClient(), direct, probe, refs, runtimeOpts.StoreConcurrency)
 }
 
-// RegisterWorker registers the controller of Worker, which reads
-// through client and direct and digests with holder. Event watches
-// bring a Worker back without a requeue: a ClusterStore reaches the
-// Workers bound to it, those that name it in storeRef, and every
-// unbound Worker without a storeRef, since such a Worker resolves the
-// default; a Worker reaches the store it references; a Namespace
-// reaches the Workers in it, since its labels decide whether a store
-// admits it. Through sources, when it is not nil, the Secrets and the
-// ConfigMaps of the credentials reach the Workers of the stores that
-// name them, so that a rotation is projected at once. The controller
-// projects the credentials of the store into the namespace of the
-// Worker with projection.
+// RegisterWorker registers the controller of Worker without Gateway API
+// discovery or HTTPRouteCache (kept for signature compatibility with tests).
 func RegisterWorker(mgr ctrl.Manager, client, direct ctrlclient.Client, holder *hmackey.Holder, projection ProjectionOptions, runtimeOpts RuntimeOptions, sources SourceCache) error {
+	return RegisterWorkerWithRoutes(mgr, client, direct, holder, projection, runtimeOpts, sources, nil, nil)
+}
+
+// RegisterWorkerWithRoutes registers the controller of Worker, attaching the
+// optional Gateway API discovery client and leader-only HTTPRouteCache.
+func RegisterWorkerWithRoutes(mgr ctrl.Manager, client, direct ctrlclient.Client, holder *hmackey.Holder, projection ProjectionOptions, runtimeOpts RuntimeOptions, sources SourceCache, dc discovery.DiscoveryInterface, routeCache SourceCache) error {
 	reconciler := NewWorkerReconciler(client, direct, holder, projection, runtimeOpts)
 	// The recorder emits events.k8s.io/v1 Events (never the deprecated core
 	// events API) about the Workers this controller reconciles.
 	reconciler.SetRecorder(mgr.GetEventRecorder("kworkerd-controller"))
 	gate := NewRolloutCoordinator(runtimeOpts.MaxConcurrentFleetRollouts, runtimeOpts.HaltRolloutOnDegraded)
 	reconciler.SetRolloutCoordinator(gate)
+	reconciler.SetDiscoveryClient(dc)
+	reconciler.SetRouteCache(routeCache)
 	blder := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Worker{}).
 		Named("worker").
@@ -106,6 +120,11 @@ func RegisterWorker(mgr ctrl.Manager, client, direct ctrlclient.Client, holder *
 			&corev1.Namespace{},
 			handler.TypedEnqueueRequestsFromMapFunc(namespaceToWorkers(client)),
 			builder.WithPredicates(namespaceReachesWorkers()),
+		).
+		Watches(
+			&v1alpha1.Worker{},
+			handler.TypedEnqueueRequestsFromMapFunc(routeWorkerToSiblings(client, runtimeOpts.DefaultRouteDomain)),
+			builder.WithPredicates(workerRouteChangedPredicate()),
 		)
 	if sources != nil {
 		var regCA types.NamespacedName
@@ -115,6 +134,14 @@ func RegisterWorker(mgr ctrl.Manager, client, direct ctrlclient.Client, holder *
 			}
 		}
 		blder = watchSourcesWithEvict(blder, sources, refOrSourceToWorkers(client, regCA), reconciler.evictChildMemo, refChangedPredicate())
+	}
+	if routeCache != nil {
+		blder = blder.WatchesRawSource(source.Kind(
+			routeCache,
+			newHTTPRouteUnstructured(),
+			handler.TypedEnqueueRequestsFromMapFunc(httpRouteToWorkers(client)),
+			httpRouteChangedPredicate(reconciler.evictChildMemo),
+		))
 	}
 	if gate.Enabled() {
 		blder = blder.WatchesRawSource(source.Channel(gate.WakeupChannel(), &handler.EnqueueRequestForObject{}))

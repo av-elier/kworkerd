@@ -60,3 +60,36 @@ metadata:
 spec:
   policyName: kworkerd-controller-immutable-spec
   validationActions: [Deny]
+---
+# Opt-in guardrail for v0.5.0 workers: delete RBAC (spec.lifecycle expiry).
+# CEL has no wall-clock now(), so this policy cannot prove a Worker has
+# actually expired; it blocks controller deletes of Workers without an explicit
+# spec.lifecycle declaration. Pair it with kworkerd-controller-immutable-spec
+# above so the controller SA cannot patch spec.lifecycle onto a Worker and then
+# delete it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kworkerd-controller-lifecycle-delete
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["kworkerd.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["DELETE"]
+        resources: ["workers"]
+  matchConditions:
+    - name: controller-serviceaccount
+      expression: "request.userInfo.username == 'system:serviceaccount:kworkerd-controller:kworkerd-controller'"
+  validations:
+    - expression: "has(oldObject.spec.lifecycle) && (has(oldObject.spec.lifecycle.ttlAfterCreated) || has(oldObject.spec.lifecycle.expiresAt))"
+      message: "the kworkerd controller may delete a Worker only when spec.lifecycle is set"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kworkerd-controller-lifecycle-delete
+spec:
+  policyName: kworkerd-controller-lifecycle-delete
+  validationActions: [Deny]

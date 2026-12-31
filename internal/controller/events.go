@@ -33,6 +33,10 @@ const (
 	EventReasonReservedAnnotationIgnored = "ReservedAnnotationIgnored"
 	EventReasonBucketReachable           = "BucketReachable"
 	EventReasonStoreUIDUnpinned          = "StoreUIDUnpinned"
+	EventReasonRouteConfigured           = "RouteConfigured"
+	EventReasonRouteIngressBlocked       = "RouteIngressBlocked"
+	EventReasonGatewayAPINotInstalled    = "GatewayAPINotInstalled"
+	EventReasonWorkerExpired             = "WorkerExpired"
 )
 
 // maxEventNoteBytes bounds the note of an Event; the events.k8s.io API
@@ -171,4 +175,45 @@ func forgetStoreUIDUnpinned(namespace, name string) {
 	storeUIDUnpinned.mu.Lock()
 	delete(storeUIDUnpinned.last, types.NamespacedName{Namespace: namespace, Name: name})
 	storeUIDUnpinned.mu.Unlock()
+}
+
+// routeIngressBlocked remembers, per Worker, the generation for which a
+// RouteIngressBlocked Warning Event was last emitted.
+var routeIngressBlocked = struct {
+	mu   sync.Mutex
+	last map[types.NamespacedName]int64
+}{last: map[types.NamespacedName]int64{}}
+
+// noteRouteIngressBlocked emits a once-per-generation warning when spec.route
+// is set alongside an explicit empty httpIngressFrom: [] (which denies all
+// HTTP :8787 ingress). Scoped non-empty lists cannot be inspected against
+// arbitrary Gateway data-plane pod labels and are documented instead.
+func noteRouteIngressBlocked(recorder events.EventRecorder, worker *v1alpha1.Worker) bool {
+	if worker.Spec.Route == nil || worker.Spec.Runtime == nil || worker.Spec.Runtime.NetworkPolicy == nil {
+		return false
+	}
+	peers := worker.Spec.Runtime.NetworkPolicy.HTTPIngressFrom
+	if peers == nil || len(peers) != 0 {
+		return false
+	}
+	key := types.NamespacedName{Namespace: worker.GetNamespace(), Name: worker.GetName()}
+	generation := worker.GetGeneration()
+	routeIngressBlocked.mu.Lock()
+	last, seen := routeIngressBlocked.last[key]
+	if seen && last == generation {
+		routeIngressBlocked.mu.Unlock()
+		return false
+	}
+	routeIngressBlocked.last[key] = generation
+	routeIngressBlocked.mu.Unlock()
+	emitEvent(recorder, worker, EventTypeWarning, EventReasonRouteIngressBlocked,
+		fmt.Sprintf("Worker %s/%s sets spec.route while spec.runtime.networkPolicy.httpIngressFrom is [] (all HTTP :8787 ingress is blocked); add the Gateway data-plane peer to allow traffic", worker.GetNamespace(), worker.GetName()))
+	return true
+}
+
+// forgetRouteIngressBlocked drops the emission memory of a deleted Worker.
+func forgetRouteIngressBlocked(namespace, name string) {
+	routeIngressBlocked.mu.Lock()
+	delete(routeIngressBlocked.last, types.NamespacedName{Namespace: namespace, Name: name})
+	routeIngressBlocked.mu.Unlock()
 }

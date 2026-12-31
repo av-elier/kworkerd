@@ -1,0 +1,6 @@
+# Core CRDs (gatewayclasses, gateways, httproutes, referencegrants) extracted
+# from upstream Gateway API v1.7.1 standard-install.yaml
+# (upstream SHA-256: cf9ea2a1d53aec68bacc6cc47985cdd8143b6fb217ef6e6944693555acb67f54).
+# Excludes safe-upgrades ValidatingAdmissionPolicy (requires Kubernetes 1.30+)
+# so envtest 1.28.3 and 1.35.0 load the exact same fixture.
+420e8ee36d8db713847a885e9fe61f5df6aa125064c05e8ac3476d3220ed9e70  gw-core-v1.7.1.yaml

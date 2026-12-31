@@ -147,6 +147,8 @@ func WriteStatus(ctx context.Context, c ctrlclient.Client, object ctrlclient.Obj
 		w.Status.StoreUID = uw.Status.StoreUID
 		w.Status.BucketPrefix = uw.Status.BucketPrefix
 		w.Status.ReconciledRevision = uw.Status.ReconciledRevision
+		w.Status.URL = uw.Status.URL
+		w.Status.ExpiresAt = uw.Status.ExpiresAt
 	}
 	object.SetResourceVersion(updated.GetResourceVersion())
 	return true, nil

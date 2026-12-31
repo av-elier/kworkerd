@@ -23,6 +23,9 @@ const (
 	SecretRefIndex = "spec.secretRefs"
 	// ConfigMapRefIndex lists the Workers referencing a ConfigMap ("<ns>/<name>").
 	ConfigMapRefIndex = "spec.configMapRefs"
+	// RouteHostIndex lists Workers claiming a lowercase hostname via
+	// spec.route.hostnames or generated from --default-route-domain.
+	RouteHostIndex = "spec.route.hostnames"
 )
 
 // UnboundValue is the value an unbound Worker has in UnboundIndex.
@@ -99,9 +102,42 @@ func ConfigMapRefIndexKeys(obj ctrlclient.Object) []string {
 	return out
 }
 
-// RegisterIndexes registers all five Worker indexes. It must run before
-// the cache starts. The extractors read nothing that may be nil.
-func RegisterIndexes(ctx context.Context, mgr ctrl.Manager) error {
+// workerRouteIndexKeys returns deduplicated lowercase hostnames claimed by
+// worker's spec.route (using defaultRouteDomain when explicit hostnames are
+// omitted).
+func workerRouteIndexKeys(worker *v1alpha1.Worker, defaultRouteDomain string) []string {
+	if worker.Spec.Route == nil {
+		return nil
+	}
+	if len(worker.Spec.Route.Hostnames) == 0 {
+		if defaultRouteDomain == "" {
+			return nil
+		}
+		return []string{generatedRouteHostname(worker.GetNamespace(), worker.GetName(), defaultRouteDomain)}
+	}
+	seen := make(map[string]struct{}, len(worker.Spec.Route.Hostnames))
+	out := make([]string, 0, len(worker.Spec.Route.Hostnames))
+	for _, h := range worker.Spec.Route.Hostnames {
+		if h == "" {
+			continue
+		}
+		if _, dup := seen[h]; dup {
+			continue
+		}
+		seen[h] = struct{}{}
+		out = append(out, h)
+	}
+	return out
+}
+
+// RegisterIndexes registers all Worker field indexes. It must run before the
+// cache starts. The optional defaultRouteDomain argument preserves signature
+// compatibility with existing test callers.
+func RegisterIndexes(ctx context.Context, mgr ctrl.Manager, defaultRouteDomain ...string) error {
+	var domain string
+	if len(defaultRouteDomain) > 0 {
+		domain = defaultRouteDomain[0]
+	}
 	indexer := mgr.GetFieldIndexer()
 	if err := indexer.IndexField(ctx, &v1alpha1.Worker{}, StoreIndex, func(obj ctrlclient.Object) []string {
 		worker := obj.(*v1alpha1.Worker)
@@ -133,5 +169,10 @@ func RegisterIndexes(ctx context.Context, mgr ctrl.Manager) error {
 	if err := indexer.IndexField(ctx, &v1alpha1.Worker{}, SecretRefIndex, SecretRefIndexKeys); err != nil {
 		return err
 	}
-	return indexer.IndexField(ctx, &v1alpha1.Worker{}, ConfigMapRefIndex, ConfigMapRefIndexKeys)
+	if err := indexer.IndexField(ctx, &v1alpha1.Worker{}, ConfigMapRefIndex, ConfigMapRefIndexKeys); err != nil {
+		return err
+	}
+	return indexer.IndexField(ctx, &v1alpha1.Worker{}, RouteHostIndex, func(obj ctrlclient.Object) []string {
+		return workerRouteIndexKeys(obj.(*v1alpha1.Worker), domain)
+	})
 }

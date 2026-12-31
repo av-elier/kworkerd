@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	apitypes "k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -94,6 +95,15 @@ func IsManaged(object, owner ctrlclient.Object) bool {
 // none: a Get of an unlabelled Secret into a labelled copy leaves the
 // labels, and the object would pass for managed.
 func freshObject(probe ctrlclient.Object, scheme *runtime.Scheme) (ctrlclient.Object, error) {
+	if _, ok := probe.(*unstructured.Unstructured); ok {
+		gvk := probe.GetObjectKind().GroupVersionKind()
+		if gvk.Kind == "" {
+			return nil, errors.New("unstructured probe has empty GroupVersionKind")
+		}
+		out := &unstructured.Unstructured{}
+		out.SetGroupVersionKind(gvk)
+		return out, nil
+	}
 	gvk, err := apiutil.GVKForObject(probe, scheme)
 	if err != nil {
 		return nil, err
@@ -211,6 +221,8 @@ func foreignError(existing, owner ctrlclient.Object, scheme *runtime.Scheme) *Er
 	kind := ""
 	if gvk, err := apiutil.GVKForObject(existing, scheme); err == nil {
 		kind = gvk.Kind
+	} else {
+		kind = existing.GetObjectKind().GroupVersionKind().Kind
 	}
 	return &ErrForeignObject{Kind: kind, Namespace: existing.GetNamespace(), Name: existing.GetName(), Why: whyForeign(existing, owner)}
 }

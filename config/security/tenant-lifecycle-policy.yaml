@@ -1,0 +1,42 @@
+# Optional template ValidatingAdmissionPolicy for ephemeral preview namespaces
+# (Kubernetes 1.30+ admissionregistration.k8s.io/v1).
+#
+# NOT APPLIED BY DEFAULT. Copy, adjust the namespaceSelector label and maximum
+# TTL, and apply only in clusters/namespaces reserved for ephemeral Workers
+# (PR previews, CI sandboxes, temporary demos).
+#
+# Limitations:
+# - Admission CEL has no wall-clock now(), so this policy can bound
+#   spec.lifecycle.ttlAfterCreated durations (in hours/minutes/seconds) or
+#   require spec.lifecycle to be present, but cannot verify that an absolute
+#   spec.lifecycle.expiresAt is within a relative window from now.
+# - Use spec.lifecycle.ttlAfterCreated for GitOps-managed ephemeral Workers;
+#   CI workflows that extend expiry on push use spec.lifecycle.expiresAt and
+#   must be constrained via CI workflow guards and namespaced RBAC.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kworkerd-ephemeral-lifecycle-required
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["kworkerd.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["workers"]
+  validations:
+    - expression: "has(object.spec.lifecycle) && (has(object.spec.lifecycle.ttlAfterCreated) || has(object.spec.lifecycle.expiresAt))"
+      message: "Workers in ephemeral namespaces must declare spec.lifecycle (ttlAfterCreated or expiresAt)"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kworkerd-ephemeral-lifecycle-required
+spec:
+  policyName: kworkerd-ephemeral-lifecycle-required
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kworkerd.io/ephemeral: "true"

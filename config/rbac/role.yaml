@@ -76,10 +76,20 @@ rules:
   - create
   - patch
 - apiGroups:
+  - gateway.networking.k8s.io
+  resources:
+  - httproutes
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
   - kworkerd.io
   resources:
   - clusterstores
-  - workers
   verbs:
   - get
   - list
@@ -92,6 +102,16 @@ rules:
   - workers/status
   verbs:
   - patch
+- apiGroups:
+  - kworkerd.io
+  resources:
+  - workers
+  verbs:
+  - delete
+  - get
+  - list
+  - patch
+  - watch
 - apiGroups:
   - kworkerd.io
   resources:

@@ -18,6 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apitypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -68,7 +69,13 @@ type WorkerReconciler struct {
 	// rolloutGate bounds concurrent fleet rollouts and circuit-breaks
 	// (channel, workerdImage) promotions (roadmap 13.2).
 	rolloutGate *RolloutCoordinator
-	now         func() time.Time
+	// discovery probes Gateway API availability directly (15s TTL cache,
+	// bypassing RESTMapper negative caching).
+	discovery routeDiscoveryState
+	// routeCache is the leader-only sanitizing HTTPRoute cache, populated
+	// only when gateway.networking.k8s.io/v1 httproutes existed at startup.
+	routeCache SourceCache
+	now        func() time.Time
 	// memory guards known and memo.
 	memory sync.Mutex
 	// known tells, per name of a projection, the UID of the Worker for
@@ -115,6 +122,18 @@ func (r *WorkerReconciler) SetRolloutCoordinator(gate *RolloutCoordinator) {
 	r.rolloutGate = gate
 }
 
+// SetDiscoveryClient attaches the shared discovery client used to probe
+// Gateway API availability directly (bypassing RESTMapper negative caching).
+func (r *WorkerReconciler) SetDiscoveryClient(dc discovery.DiscoveryInterface) {
+	r.discovery.setClient(dc)
+}
+
+// SetRouteCache attaches the leader-only sanitizing HTTPRoute cache created
+// when Gateway API CRDs are present at startup.
+func (r *WorkerReconciler) SetRouteCache(c SourceCache) {
+	r.routeCache = c
+}
+
 // Reconcile binds a Worker to its store, projects the credentials of
 // the store into the namespace of the Worker, reconciles the fleet, and
 // manages the purge finalizer on deletion. The Worker is read
@@ -136,7 +155,15 @@ func (r *WorkerReconciler) Reconcile(ctx context.Context, request reconcile.Requ
 	if worker.GetDeletionTimestamp() != nil {
 		result, err = r.reconcileDeletion(ctx, worker)
 	} else {
-		result, err = r.bind(ctx, worker)
+		lc := evaluateLifecycle(worker, r.currentTime())
+		switch {
+		case lc.invalidMsg != "":
+			result, err = r.invalidLifecycle(ctx, worker, lc)
+		case lc.expired:
+			result, err = r.expireWorker(ctx, worker, lc)
+		default:
+			result, err = r.bindWithLifecycle(ctx, worker, lc)
+		}
 	}
 	if err == nil || errors.Is(err, ErrConflict) || apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 		// A NotFound is a Worker that went away while it was reconciled:
@@ -182,6 +209,18 @@ func storeRef(worker *v1alpha1.Worker) string {
 		return ""
 	}
 	return *worker.Spec.Storage.StoreRef
+}
+
+// bindWithLifecycle wraps bind so every non-error exit (including claim()
+// direct returns, degraded, unbound, refused projection, and rollout holds)
+// merges lifecycleRequeue unless deletion started mid-reconcile.
+func (r *WorkerReconciler) bindWithLifecycle(ctx context.Context, worker *v1alpha1.Worker, lc lifecycleEval) (reconcile.Result, error) {
+	res, err := r.bind(ctx, worker)
+	if err != nil || !lc.active || lc.requeue <= 0 || worker.GetDeletionTimestamp() != nil {
+		return res, err
+	}
+	res.RequeueAfter = minNonZeroDuration(res.RequeueAfter, lc.requeue)
+	return res, nil
 }
 
 // bind resolves the store of the Worker, claims it, projects the
@@ -452,7 +491,8 @@ func (r *WorkerReconciler) bind(ctx context.Context, worker *v1alpha1.Worker) (r
 		} else if deleting {
 			return r.reconcileDeletion(ctx, worker)
 		}
-		conditions, applyStatus, err = r.reconcileFleet(ctx, worker, store, prefix, *storeReady, sources, conditions)
+		var routeRequeue time.Duration
+		conditions, applyStatus, routeRequeue, err = r.reconcileFleet(ctx, worker, store, prefix, *storeReady, sources, conditions)
 		if err != nil {
 			return reconcile.Result{}, err
 		}
@@ -464,6 +504,8 @@ func (r *WorkerReconciler) bind(ctx context.Context, worker *v1alpha1.Worker) (r
 			if err := r.scaleDownIfSuspended(ctx, worker); err != nil {
 				return reconcile.Result{}, err
 			}
+		} else {
+			requeue = minNonZeroDuration(requeue, routeRequeue)
 		}
 	} else {
 		if err := r.scaleDownIfSuspended(ctx, worker); err != nil {
@@ -501,7 +543,7 @@ type projectedSources struct {
 // Deployment once StoreReady==True and projections succeeded. The rollout
 // gate is evaluated after every read-only input check and before the first
 // mutating child write, so a held rollout touches no child object at all.
-func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, prefix string, storeReady v1alpha1.Condition, sources projectedSources, conditions []v1alpha1.Condition) (outConditions []v1alpha1.Condition, outApplyStatus func(StatusNext), outErr error) {
+func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, prefix string, storeReady v1alpha1.Condition, sources projectedSources, conditions []v1alpha1.Condition) (outConditions []v1alpha1.Condition, outApplyStatus func(StatusNext), outRequeue time.Duration, outErr error) {
 	desired := effectiveReplicas(worker)
 	workerKey := apitypes.NamespacedName{Namespace: worker.GetNamespace(), Name: worker.GetName()}
 	// gateAdmitted records that Evaluate newly reserved the in-flight slot
@@ -520,23 +562,23 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	depProbe := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: worker.GetNamespace(), Name: worker.GetName()}}
 	depState, depForeignErr, err := Classify(ctx, r.direct, scheme, worker, depProbe)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	deploymentExists := depState == Managed
 
 	clusterKey, err := r.ensureClusterKey(ctx, worker, deploymentExists)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	conditions = replaceCondition(conditions, clusterKey)
 	if clusterKey.Status != True {
 		conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, nil, nil))
-		return conditions, nil, nil
+		return conditions, nil, 0, nil
 	}
 	if !sources.valid {
 		wait := NewCondition(CondReady, Unknown, ReasonReconciling, "waiting for ClusterStore credential sources to become valid")
 		conditions = replaceCondition(conditions, wait)
-		return conditions, nil, nil
+		return conditions, nil, 0, nil
 	}
 	fleetFail := func(reason, msg string) []v1alpha1.Condition {
 		fa := NewCondition(CondFleetAvailable, False, reason, msg)
@@ -545,15 +587,15 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		return conditions
 	}
 	if depState == Foreign {
-		return fleetFail(ReasonForeignObject, depForeignErr.Error()), nil, nil
+		return fleetFail(ReasonForeignObject, depForeignErr.Error()), nil, 0, nil
 	}
 	if worker.Spec.Runtime != nil && worker.Spec.Runtime.RuntimeClassName != nil {
 		rcName := *worker.Spec.Runtime.RuntimeClassName
 		if err := r.direct.Get(ctx, apitypes.NamespacedName{Name: rcName}, &nodev1.RuntimeClass{}); err != nil {
 			if apierrors.IsNotFound(err) {
-				return fleetFail(ReasonRuntimeClassNotFound, fmt.Sprintf("RuntimeClass %s does not exist", rcName)), nil, nil
+				return fleetFail(ReasonRuntimeClassNotFound, fmt.Sprintf("RuntimeClass %s does not exist", rcName)), nil, 0, nil
 			}
-			return nil, nil, fmt.Errorf("reading RuntimeClass %s: %w", rcName, err)
+			return nil, nil, 0, fmt.Errorf("reading RuntimeClass %s: %w", rcName, err)
 		}
 	}
 	// The workerd image channel is resolved before any child write and
@@ -564,7 +606,7 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	resolvedImage, channel, channelOK := resolveWorkerdImage(worker, r.runtime)
 	if !channelOK {
 		if err := r.scaleDownIfSuspended(ctx, worker); err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		msg := fmt.Sprintf("spec.runtime.channel %q is not defined in --workerd-image-channels", channel)
 		inputs := NewCondition(CondInputsReady, False, ReasonRuntimeChannelNotFound, msg)
@@ -573,20 +615,20 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		// A non-nil applyStatus keeps RequeueAfter at 0: the Worker comes
 		// back on a watch (a spec fix, or a manager restart whose flags
 		// define the channel), never on a timer.
-		return conditions, func(StatusNext) {}, nil
+		return conditions, func(StatusNext) {}, 0, nil
 	}
 	workerOpts := r.runtime
 	workerOpts.WorkerdImage = resolvedImage
 	res, err := resolveResources(worker, r.runtime.SystemNamespace)
 	if err != nil {
-		return fleetFail(ReasonInvalidResources, err.Error()), nil, nil
+		return fleetFail(ReasonInvalidResources, err.Error()), nil, 0, nil
 	}
 	secretsStoreEnv, refVersions, absentCMs, absentSecs, refInputsCond, invalidErr, err := resolveWorkerRefs(ctx, r.direct, worker, r.runtime.SystemNamespace)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if invalidErr != nil {
-		return fleetFail(ReasonInvalidResources, invalidErr.Error()), nil, nil
+		return fleetFail(ReasonInvalidResources, invalidErr.Error()), nil, 0, nil
 	}
 	if refInputsCond != nil {
 		// Leave Deployment, Service, NetworkPolicy, PDB, and FleetAvailable
@@ -594,7 +636,7 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		// status.phase from Suspended to Degraded so the failure stays visible).
 		conditions = replaceCondition(conditions, *refInputsCond)
 		conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, refInputsCond, nil))
-		return conditions, nil, nil
+		return conditions, nil, 0, nil
 	}
 	res.secretsStoreEnv = secretsStoreEnv
 	// Omit absent optional: true configMapRefs/secretRefs from overlay.json and
@@ -606,7 +648,7 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		res.absentOptionalSecs = absentSecs
 		res.envOverlayJSON, err = encodeEnvOverlay(worker, absentCMs, absentSecs)
 		if err != nil {
-			return fleetFail(ReasonInvalidResources, err.Error()), nil, nil
+			return fleetFail(ReasonInvalidResources, err.Error()), nil, 0, nil
 		}
 	}
 	// Split holder==nil (direct tests without HMAC key) from holder!=nil && !Ready
@@ -618,15 +660,15 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	if needRegistryCA {
 		caNS, caName, perr := ParseRegistryCAConfigMap(r.runtime.RegistryCAConfigMap)
 		if perr != nil {
-			return fleetFail(ReasonInvalidResources, fmt.Sprintf("invalid --registry-ca-configmap: %s", perr.Error())), nil, nil
+			return fleetFail(ReasonInvalidResources, fmt.Sprintf("invalid --registry-ca-configmap: %s", perr.Error())), nil, 0, nil
 		}
 		var invalidMsg string
 		regCAPEM, regCAVer, invalidMsg, err = readRegistryCA(ctx, r.direct, caNS, caName, r.runtime.RegistryCAKey)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		if invalidMsg != "" {
-			return fleetFail(ReasonInvalidResources, invalidMsg), nil, nil
+			return fleetFail(ReasonInvalidResources, invalidMsg), nil, 0, nil
 		}
 		refVersions = append(refVersions, refDigestEntry{
 			kind:            "registry-ca",
@@ -638,14 +680,14 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	var digest string
 	if r.holder != nil {
 		if !r.holder.Ready() {
-			return nil, nil, ErrConflict
+			return nil, nil, 0, ErrConflict
 		}
 		digest, err = computeReconciledDigest(r.holder, worker, workerOpts, res.envOverlayJSON, refVersions)
 		if err != nil {
 			if errors.Is(err, hmackey.ErrNoKey) {
-				return nil, nil, ErrConflict
+				return nil, nil, 0, ErrConflict
 			}
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 	}
 	// The rollout gate is evaluated here, after every read-only input check
@@ -657,19 +699,19 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	if r.rolloutGate != nil && (r.rolloutGate.Enabled() || IsRolloutPaused(worker)) {
 		if r.rolloutGate.NeedsRehydrate() {
 			if err := r.rolloutGate.Rehydrate(ctx, r.client); err != nil {
-				return nil, nil, err
+				return nil, nil, 0, err
 			}
 		}
 		liveState, liveObj, foreignErr, err := classifyLive(ctx, r.direct, scheme, worker, depProbe)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		if liveState == Foreign {
 			r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: "Deployment", objName: depProbe.Name})
 			failed := conditionPointer(NewCondition(CondFleetAvailable, False, ReasonForeignObject, foreignErr.Error()))
 			conditions = replaceCondition(conditions, *failed)
 			conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, nil, failed))
-			return conditions, nil, nil
+			return conditions, nil, 0, nil
 		}
 		var liveDep *appsv1.Deployment
 		if liveState == Managed && liveObj != nil {
@@ -684,7 +726,7 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 			if desired > 0 && liveDep != nil && liveDep.Status.ObservedGeneration >= liveDep.Generation {
 				pf, stageSucceeded, err = inspectPods(ctx, r.client, worker, liveDep)
 				if err != nil {
-					return nil, nil, err
+					return nil, nil, 0, err
 				}
 			}
 			var inputsCond *v1alpha1.Condition
@@ -748,21 +790,21 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 					*status.Phase = explicitPhase
 				}
 			}
-			return conditions, applyStatus, nil
+			return conditions, applyStatus, 0, nil
 		}
 	}
 	deleteSource := false
 	if worker.Spec.Source.Inline != nil {
 		cm, err := BuildSourceConfigMap(worker, scheme)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		if failed, err := r.applyConfigMap(ctx, worker, cm); err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		} else if failed != nil {
 			conditions = replaceCondition(conditions, *failed)
 			conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, nil, failed))
-			return conditions, nil, nil
+			return conditions, nil, 0, nil
 		}
 	} else {
 		// Defer Managed <name>-source deletion until after Deployment SSA succeeds
@@ -773,14 +815,14 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	if res.envOverlayJSON != "" {
 		envCM, err := BuildEnvOverlayConfigMap(worker, res.envOverlayJSON, scheme)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		if failed, err := r.applyConfigMap(ctx, worker, envCM); err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		} else if failed != nil {
 			conditions = replaceCondition(conditions, *failed)
 			conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, nil, failed))
-			return conditions, nil, nil
+			return conditions, nil, 0, nil
 		}
 	} else {
 		// Defer Managed <name>-env deletion until after Deployment SSA succeeds
@@ -794,22 +836,22 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	if needRegistryCA {
 		regSnap, err := classifyMeta(ctx, r.direct, worker, "ConfigMap", worker.GetNamespace(), RegistryCAName(worker))
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		if regSnap.state != Missing && (regSnap.state != Managed || !regSnap.controlled) {
 			r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: regSnap.kind, objName: regSnap.name})
 			conditions = replaceCondition(conditions, *foreignProjectionCondition(regSnap))
-			return conditions, nil, nil
+			return conditions, nil, 0, nil
 		}
 		regCM, err := ProjectedRegistryCAConfigMap(worker, regCAPEM, regCAVer, scheme)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		if cond, err := r.applyProjection(ctx, worker, regSnap, regCM, regCM.Data); err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		} else if cond != nil {
 			conditions = replaceCondition(conditions, *cond)
-			return conditions, nil, nil
+			return conditions, nil, 0, nil
 		}
 	}
 	// Fail-closed ordering: reconcile NetworkPolicy, Service, and PDB before
@@ -818,66 +860,66 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	if !r.runtime.DisableManagedNetworkPolicy {
 		np, err := BuildNetworkPolicy(worker, scheme)
 		if err != nil {
-			return fleetFail(ReasonInvalidResources, err.Error()), nil, nil
+			return fleetFail(ReasonInvalidResources, err.Error()), nil, 0, nil
 		}
 		_, failed, err := r.applyFreshMemo(ctx, worker, np)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		if failed != nil {
 			conditions = replaceCondition(conditions, *failed)
 			conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, nil, failed))
-			return conditions, nil, nil
+			return conditions, nil, 0, nil
 		}
 	} else {
 		npProbe := &netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: worker.GetNamespace(), Name: NetworkPolicyName(worker)}}
 		r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: "NetworkPolicy", objName: npProbe.Name})
 		if err := deleteManaged(ctx, r.direct, scheme, worker, npProbe); err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 	}
 	svc, err := BuildService(worker, scheme)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if _, failed, err := r.applyFreshMemo(ctx, worker, svc); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	} else if failed != nil {
 		conditions = replaceCondition(conditions, *failed)
 		conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, nil, failed))
-		return conditions, nil, nil
+		return conditions, nil, 0, nil
 	}
 	if effectiveReplicas(worker) >= 2 {
 		pdb, err := BuildPodDisruptionBudget(worker, scheme)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		if _, failed, err := r.applyFreshMemo(ctx, worker, pdb); err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		} else if failed != nil {
 			conditions = replaceCondition(conditions, *failed)
 			conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, nil, failed))
-			return conditions, nil, nil
+			return conditions, nil, 0, nil
 		}
 	} else {
 		pdbProbe := &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: worker.GetNamespace(), Name: worker.GetName()}}
 		r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: "PodDisruptionBudget", objName: pdbProbe.Name})
 		if err := deleteManaged(ctx, r.direct, scheme, worker, pdbProbe); err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 	}
 	dep, err := BuildDeployment(worker, store, prefix, sources, workerOpts, res, digest, scheme)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	appliedDepObj, failed, err := r.applyFreshMemo(ctx, worker, dep)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if failed != nil {
 		conditions = replaceCondition(conditions, *failed)
 		conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, nil, failed))
-		return conditions, nil, nil
+		return conditions, nil, 0, nil
 	}
 	// The Deployment SSA succeeded: the applied object is the newest live
 	// state, and a genuine mid-rollout on it keeps its admitted slot.
@@ -889,19 +931,19 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		srcProbe := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: worker.GetNamespace(), Name: SourceConfigMapName(worker)}}
 		r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: "ConfigMap", objName: srcProbe.Name})
 		if err := deleteManaged(ctx, r.direct, scheme, worker, srcProbe); err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 	}
 	if deleteEnv {
 		envProbe := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: worker.GetNamespace(), Name: EnvOverlayConfigMapName(worker)}}
 		r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: "ConfigMap", objName: envProbe.Name})
 		if err := deleteManaged(ctx, r.direct, scheme, worker, envProbe); err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 	}
 	if deleteRegistryCA {
 		if err := r.removeByName(ctx, worker, &corev1.ConfigMap{}, RegistryCAName(worker)); err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 	}
 	liveDep := appliedDepObj.(*appsv1.Deployment)
@@ -913,7 +955,7 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	if desired > 0 && liveDep.Status.ObservedGeneration >= liveDep.Generation {
 		pf, stageSucceeded, err = inspectPods(ctx, r.client, worker, liveDep)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 	}
 	var inputsCond *v1alpha1.Condition
@@ -959,7 +1001,18 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		r.rolloutGate.ReportLiveHealth(workerKey, workerdChannelOf(worker), workerdImageOfDeployment(liveDep), desired, fleetCond, desired > 0 && isMidRollout(liveDep, desired), false)
 	}
 	conditions = replaceCondition(conditions, fleetCond)
-	conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, inputsCond, &fleetCond))
+	// Reconcile optional Gateway API HTTPRoute after Service+Deployment SSA
+	// succeed and before deriveReadyWithRoute so route health never blocks
+	// pod startup and unwatched route states can return an explicit requeue
+	// even with non-nil applyStatus.
+	routeRes, err := r.reconcileRoute(ctx, worker)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if routeRes.cond != nil {
+		conditions = replaceCondition(conditions, *routeRes.cond)
+	}
+	conditions = replaceCondition(conditions, deriveReadyWithRoute(storeReady, clusterKey, inputsCond, &fleetCond, routeRes.cond))
 
 	selector := metav1.FormatLabelSelector(&metav1.LabelSelector{MatchLabels: podLabels(worker)})
 	serviceName := worker.GetName()
@@ -979,6 +1032,14 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		bound.Status.UpdatedReplicas = ptr.To(updatedReplicas)
 		bound.Status.Selector = ptr.To(selector)
 		bound.Status.ServiceName = ptr.To(serviceName)
+		if routeRes.clearCond {
+			RemoveCondition(status.Conditions, CondRouteReady)
+		}
+		if routeRes.clearURL {
+			bound.Status.URL = nil
+		} else if routeRes.url != nil {
+			bound.Status.URL = routeRes.url
+		}
 		if digest != "" {
 			prev := bound.Status.ReconciledRevision
 			updatedAt := FormatTime(now)
@@ -998,7 +1059,7 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 			*status.Phase = explicitPhase
 		}
 	}
-	return conditions, applyStatus, nil
+	return conditions, applyStatus, routeRes.requeue, nil
 }
 
 // applyConfigMap applies a managed ConfigMap (<name>-source or <name>-env)
@@ -1031,11 +1092,18 @@ func (r *WorkerReconciler) applyConfigMap(ctx context.Context, worker *v1alpha1.
 // Managed object whose (ownerUID, objUID, resourceVersion, sha256(body))
 // matches r.memo. Out-of-band edits advance resourceVersion and trigger a fresh apply.
 func (r *WorkerReconciler) applyFreshMemo(ctx context.Context, owner ctrlclient.Object, desired ctrlclient.Object) (ctrlclient.Object, *v1alpha1.Condition, error) {
+	return r.applyFreshMemoFor(ctx, owner, desired, CondFleetAvailable)
+}
+
+// applyFreshMemoFor is like applyFreshMemo and reports ForeignObject and
+// ImmutableFieldMismatch failures on condType (e.g. CondRouteReady for HTTPRoute).
+func (r *WorkerReconciler) applyFreshMemoFor(ctx context.Context, owner ctrlclient.Object, desired ctrlclient.Object, condType string) (ctrlclient.Object, *v1alpha1.Condition, error) {
 	scheme := r.client.Scheme()
 	gvk, _ := apiutil.GVKForObject(desired, scheme)
 	kind := gvk.Kind
 	if kind == "" {
-		kind = desired.GetObjectKind().GroupVersionKind().Kind
+		gvk = desired.GetObjectKind().GroupVersionKind()
+		kind = gvk.Kind
 	}
 	mk := memoKey{
 		workerNS:   owner.GetNamespace(),
@@ -1049,7 +1117,7 @@ func (r *WorkerReconciler) applyFreshMemo(ctx context.Context, owner ctrlclient.
 	}
 	if state == Foreign {
 		r.memoDelete(mk)
-		return nil, conditionPointer(NewCondition(CondFleetAvailable, False, ReasonForeignObject, foreignErr.Error())), nil
+		return nil, conditionPointer(NewCondition(condType, False, ReasonForeignObject, foreignErr.Error())), nil
 	}
 	if state == Missing {
 		r.memoDelete(mk)
@@ -1076,11 +1144,11 @@ func (r *WorkerReconciler) applyFreshMemo(ctx context.Context, owner ctrlclient.
 	if err := r.direct.Patch(ctx, applied, ctrlclient.RawPatch(apitypes.ApplyPatchType, body), ctrlclient.FieldOwner(FieldManager), ctrlclient.ForceOwnership); err != nil {
 		r.memoDelete(mk)
 		if apierrors.IsInvalid(err) && strings.Contains(err.Error(), "ownerReferences") {
-			return nil, conditionPointer(NewCondition(CondFleetAvailable, False, ReasonForeignObject,
+			return nil, conditionPointer(NewCondition(condType, False, ReasonForeignObject,
 				fmt.Sprintf("%s %s in %s is owned by another controller", kind, desired.GetName(), desired.GetNamespace()))), nil
 		}
 		if IsImmutableFieldError(err) {
-			return nil, conditionPointer(NewCondition(CondFleetAvailable, False, ReasonImmutableField,
+			return nil, conditionPointer(NewCondition(condType, False, ReasonImmutableField,
 				fmt.Sprintf("%s %s in %s differs in an immutable field: remove or recreate it", kind, desired.GetName(), desired.GetNamespace()))), nil
 		}
 		return nil, nil, fmt.Errorf("applying %s %s/%s: %w", kind, desired.GetNamespace(), desired.GetName(), err)
@@ -1517,6 +1585,7 @@ func (r *WorkerReconciler) forget(worker *v1alpha1.Worker) {
 	forgetWorkerMetrics(ns, wname)
 	forgetReservedAnnotations(ns, wname)
 	forgetStoreUIDUnpinned(ns, wname)
+	forgetRouteIngressBlocked(ns, wname)
 	if r.rolloutGate != nil {
 		r.rolloutGate.Forget(apitypes.NamespacedName{Namespace: ns, Name: wname})
 	}
@@ -1529,6 +1598,10 @@ func (r *WorkerReconciler) forget(worker *v1alpha1.Worker) {
 				delete(r.known, key)
 			}
 		}
+	}
+	routeKey := RouteKind + "/" + ns + "/" + wname
+	if held, found := r.known[routeKey]; found && (uid == "" || held == uid) {
+		delete(r.known, routeKey)
 	}
 	for k, entry := range r.memo {
 		if k.workerNS == ns && k.workerName == wname && (uid == "" || entry.ownerUID == uid) {
@@ -1543,8 +1616,11 @@ func projectionKey(object ctrlclient.Object) string {
 	return kindOf(object) + "/" + object.GetNamespace() + "/" + object.GetName()
 }
 
-// kindOf names the kind of a projection in a message.
+// kindOf names the kind of a projection or managed unstructured child in a message.
 func kindOf(object ctrlclient.Object) string {
+	if kind := object.GetObjectKind().GroupVersionKind().Kind; kind != "" {
+		return kind
+	}
 	if _, ok := object.(*corev1.Secret); ok {
 		return "Secret"
 	}
@@ -1638,7 +1714,15 @@ func (r *WorkerReconciler) writeStatusWithCompleted(ctx context.Context, worker 
 // nothing and a steady-state no-op write emits nothing either.
 func (r *WorkerReconciler) writeStatusAndEmit(ctx context.Context, worker *v1alpha1.Worker, completed bool, next func(StatusNext)) error {
 	before := worker.DeepCopy()
-	if _, err := WriteStatus(ctx, r.client, worker, completed, next); err != nil {
+	wrapped := func(status StatusNext) {
+		if next != nil {
+			next(status)
+		}
+		if bound, ok := status.Object.(*v1alpha1.Worker); ok {
+			stampLifecycleStatus(bound, r.currentTime())
+		}
+	}
+	if _, err := WriteStatus(ctx, r.client, worker, completed, wrapped); err != nil {
 		return err
 	}
 	r.afterStatusWrite(before, worker)
@@ -1692,6 +1776,11 @@ func (r *WorkerReconciler) afterStatusWrite(before, after *v1alpha1.Worker) {
 			}
 			emitEvent(r.recorder, after, evType, fleet.Reason, fleet.Message)
 		}
+	}
+	// RouteConfigured: emitted when status.url is newly assigned or changes.
+	if after.Status.URL != nil && *after.Status.URL != "" && !equalOptionalString(before.Status.URL, after.Status.URL) {
+		emitEvent(r.recorder, after, EventTypeNormal, EventReasonRouteConfigured,
+			fmt.Sprintf("Worker %s/%s route configured at %s", after.GetNamespace(), after.GetName(), *after.Status.URL))
 	}
 	// ReservedAnnotationIgnored: once per generation of a stored Worker
 	// that carries reserved kworkerd.io/* pod annotations.

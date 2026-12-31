@@ -38,6 +38,7 @@ const (
 	ComponentStoreCA       = "store-ca"
 	ComponentRegistryCA    = "registry-ca"
 	ComponentPurge         = "purge"
+	ComponentHTTPRoute     = "httproute"
 )
 
 // Finalizers and annotations of the roadmap.
@@ -56,6 +57,7 @@ const (
 	CondInputsReady     = "InputsReady"
 	CondClusterKeyReady = "ClusterKeyReady"
 	CondFleetAvailable  = "FleetAvailable"
+	CondRouteReady      = "RouteReady"
 	CondBucketReachable = "BucketReachable"
 	CondReady           = "Ready"
 )
@@ -115,6 +117,11 @@ const (
 	ReasonClusterKeyMissing      = "ClusterKeyMissing"
 	ReasonInvalidResources       = "InvalidResources"
 	ReasonPurgeFailed            = "PurgeFailed"
+	ReasonGatewayAPINotInstalled = "GatewayAPINotInstalled"
+	ReasonRouteDomainNotAllowed  = "RouteDomainNotAllowed"
+	ReasonRouteParentNotAllowed  = "RouteParentNotAllowed"
+	ReasonRouteHostConflict      = "RouteHostConflict"
+	ReasonRouteRejected          = "RouteRejected"
 )
 
 // reasons lists every reason constant; the vocabulary test checks the
@@ -128,6 +135,7 @@ var reasons = []string{
 	ReasonStagingFailed, ReasonStagerContractMismatch, ReasonDigestMismatch, ReasonContainerOOMKilled, ReasonWorkerdCrashLoop, ReasonImagePullBackOff, ReasonForeignObject, ReasonReconciling,
 	ReasonGenerationStale, ReasonReconcileError, ReasonImmutableField, ReasonClusterKeyMissing,
 	ReasonInvalidResources, ReasonPurgeFailed,
+	ReasonGatewayAPINotInstalled, ReasonRouteDomainNotAllowed, ReasonRouteParentNotAllowed, ReasonRouteHostConflict, ReasonRouteRejected,
 }
 
 // MaxMessageLength is the longest message of a condition; a longer one is

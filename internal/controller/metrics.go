@@ -59,19 +59,34 @@ var (
 		Name:      "purge_total",
 		Help:      "Purge outcomes, by result: succeeded, failed, or skipped.",
 	}, []string{"result"})
+	// workerRouteReady is 1 when spec.route is set and RouteReady is True, 0
+	// when spec.route is set and RouteReady is False/Unknown, and deleted when
+	// spec.route is unset (no hostnames or URLs in labels).
+	workerRouteReady = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: "kworkerd",
+		Name:      "worker_route_ready",
+		Help:      "Whether the RouteReady condition of a Worker with spec.route is True (1) or not (0).",
+	}, []string{"namespace", "worker"})
+	// workerExpiredTotal counts Workers deleted due to spec.lifecycle
+	// expiration. Carries no Worker label so deleted Workers never leak series.
+	workerExpiredTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: "kworkerd",
+		Name:      "worker_expired_total",
+		Help:      "Total number of Workers deleted upon spec.lifecycle expiration.",
+	})
 )
 
 func init() {
 	metrics.Registry.MustRegister(
-		workerInfo, workerReady, workerPhase,
+		workerInfo, workerReady, workerPhase, workerRouteReady, workerExpiredTotal,
 		storeBucketReachable, storeProbeDuration, purgeTotal,
 	)
-	// Pre-initialize the three bounded purge outcomes so Prometheus
-	// increase(kworkerd_purge_total{result="failed"}[15m]) sees the very
-	// first failure (0 -> 1) after a manager start or restart.
+	// Pre-initialize bounded counters so Prometheus increase(...[15m]) sees
+	// the very first 0 -> 1 transition after a manager start or restart.
 	for _, result := range []string{"succeeded", "failed", "skipped"} {
 		purgeTotal.WithLabelValues(result).Add(0)
 	}
+	workerExpiredTotal.Add(0)
 }
 
 // workerPhases is every phase a Worker metric series can carry.
@@ -158,6 +173,15 @@ func observeWorkerMetrics(worker *v1alpha1.Worker) {
 		workerPhase.WithLabelValues(namespace, name, phase).Set(1)
 	}
 	workerMetricState.phase[key] = phase
+	if worker.Spec.Route == nil {
+		workerRouteReady.DeleteLabelValues(namespace, name)
+	} else {
+		routeReady := 0.0
+		if rc := FindCondition(worker.Status.Conditions, CondRouteReady); rc != nil && rc.Status == True {
+			routeReady = 1.0
+		}
+		workerRouteReady.WithLabelValues(namespace, name).Set(routeReady)
+	}
 }
 
 // forgetWorkerMetrics deletes every kworkerd_worker_* series of a Worker
@@ -171,10 +195,16 @@ func forgetWorkerMetrics(namespace, name string) {
 		delete(workerMetricState.info, key)
 	}
 	workerReady.DeleteLabelValues(namespace, name)
+	workerRouteReady.DeleteLabelValues(namespace, name)
 	for _, p := range workerPhases {
 		workerPhase.DeleteLabelValues(namespace, name, p)
 	}
 	delete(workerMetricState.phase, key)
+}
+
+// recordWorkerExpired increments kworkerd_worker_expired_total.
+func recordWorkerExpired() {
+	workerExpiredTotal.Inc()
 }
 
 // observeStoreMetrics refreshes the kworkerd_clusterstore_bucket_reachable
