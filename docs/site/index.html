@@ -45,7 +45,7 @@
           <div class="spec-item"><span class="spec-key">PIN:</span><span class="spec-val">workerd 2026-12-23</span></div>
           <div class="spec-item"><span class="spec-key">GO:</span><span class="spec-val">1.26.12</span></div>
           <div class="spec-item"><span class="spec-key">BENCH:</span><span class="spec-val">05f7b89</span></div>
-          <div class="spec-item"><span class="spec-key">STATUS:</span><span class="spec-val">V0.2.0</span></div>
+          <div class="spec-item"><span class="spec-key">STATUS:</span><span class="spec-val">V0.3.0</span></div>
         </div>
 
         <aside class="agent-disclaimer" aria-label="Project goal and authorship disclaimer">
@@ -66,7 +66,7 @@
               <a class="btn btn-secondary" href="https://github.com/av-elier/kworkerd/blob/main/docs/business-value.md">Business Value</a>
             </div>
             <p class="hero-status">
-              <span class="status-tag">[PASS]</span> Remote GitHub Actions CI <code>10/10</code> on <code>v0.3.0</code> (<code>b022f81</code>: <code>envtest 1.28.3 &amp; 1.35.0</code>, <code>83.0%</code> coverage, <code>race</code>, <code>gitleaks</code>, <code>govulncheck</code>, <code>actionlint</code>, <code>trivy</code>, <code>kind-e2e</code> <code>17 PASS / 1 SKIP / 0 FAIL</code> incl. live <code>v0.2.0 &rarr; v0.3.0</code> upgrade, HA <code>replicas: 2</code> &amp; 2-release <code>workerd</code> DO SQLite rolling upgrade) + signed public multi-arch GHCR images &amp; <code>install.yaml</code>. Events + <code>kworkerd_*</code> metrics &amp; 7 alerts, <code>StartupProbe</code>, <code>--workerd-image-channels</code>, <code>spec.s3.addressingStyle</code>, and opt-in <code>config/networkpolicy/</code> are live.
+              <span class="status-tag">[PASS]</span> Remote GitHub Actions CI <code>10/10</code> on published <code>v0.3.0</code> (<code>b022f81</code>: <code>envtest 1.28.3 &amp; 1.35.0</code>, <code>83.0%</code> coverage, <code>race</code>, <code>gitleaks</code>, <code>govulncheck</code>, <code>actionlint</code>, <code>trivy</code>, <code>kind-e2e</code> <code>17 PASS / 1 SKIP / 0 FAIL</code> incl. live <code>v0.2.0 &rarr; v0.3.0</code> upgrade, HA <code>replicas: 2</code> &amp; 2-release <code>workerd</code> DO SQLite rolling upgrade) + signed public multi-arch GHCR images &amp; <code>install.yaml</code>. Unreleased <code>v0.4.0</code> (Block 13 on <code>main</code>) adds the Cosign-signed OCI Helm chart, dual-resource VAP + fail-closed <code>status.storeUID</code>, Fleet Rollout Gate (25 flags, 8 metrics, 8 alerts), offline <code>kworkerd-stager check</code>, and 3-job isolated multi-registry <code>release-oci-bundle.yml</code>.
               <span class="status-tag status-tag--pending">[PENDING]</span> Live caller run of <code>release-oci-bundle.yml</code>, real <code>gs://</code> GCS, and EKS/GKE Workload Identity (<code>R7</code>).
             </p>
           </div>
@@ -1057,7 +1057,7 @@ sha256sum -c SHA256SUMS.txt</code></pre>
               <span class="doc-file">operations.md</span>
             </div>
             <h3>Operations &amp; Runbooks</h3>
-            <p>Credential rotation, HMAC key loss, <code>Purge</code> retries, <code>workerd</code> upgrades, and 5 alert runbooks.</p>
+            <p>Credential rotation, HMAC key loss, <code>Purge</code> retries, <code>workerd</code> upgrades, fleet rollout gate, and 8 alert runbooks.</p>
           </a>
 
           <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/security.md">
@@ -1066,7 +1066,7 @@ sha256sum -c SHA256SUMS.txt</code></pre>
               <span class="doc-file">security.md</span>
             </div>
             <h3>Security &amp; Trust Model</h3>
-            <p><code>ClusterStore</code> boundaries, RBAC posture, <code>ValidatingAdmissionPolicy</code>, PSS, and supply chain.</p>
+            <p><code>ClusterStore</code> boundaries, RBAC posture, dual-resource <code>ValidatingAdmissionPolicy</code> + <code>storeUID</code>, PSS, and supply chain.</p>
           </a>
 
           <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/production-readiness.md">

@@ -23,6 +23,17 @@
 | Live `kind` + `Calico v3.33.1` e2e suite | **PASS** | Local (`WSL FedoraLinux-43`, rootful `podman`): **`17 PASS / 1 SKIP (gs://) / 0 FAIL`** (incl. HA `replicas: 2` + PDB + both pod IPs, `TestE2EV030FeaturesAndObservability` `79.73s`, `TestE2EV030WorkerdChannels` `145.69s`, real `workerd 2026-12-17 -> 2026-12-23` DO SQLite rolling upgrade `132.77s`, `TestE2EStagerMismatchAndImagePullBackOff` CV 5 vs 6 `94.89s`, and live `v0.2.0 (35b8903) -> HEAD` `TestE2EManagerUpgradeFromPrev` `114.99s`); standalone RustFS `<prefix>/v1/` backup/restore probe `rustfs_backup_restore_ok=yes`. Remote CI `52709285197` `kind-e2e`: **PASS** (`10/10` jobs green) |
 | `v0.3.0` tag, GHCR images & release assets | **PASS** | Signed multi-arch public GHCR images & 9 release assets published via `release.yml` `52715144452` (`pages.yml` `52709285112` `2/2` green); workflow pins synced to `@b022f81` |
 
+## 1c. Block 13 / `v0.4.0` Readiness (implemented on branch / unreleased)
+
+| Gate | Status | Evidence |
+| :--- | :---: | :--- |
+| Unit, API contract, manifest & envtest suites (`1.28.3` & `1.35.0`) | **PASS** | `coverage_total=82.7% >= 75.0%` (`cmd/manager` `92.3%`, `internal/manager` `92.9%`, `internal/controller` `86.6%`, `internal/stager` `82.7%`); `ContractVersion = 6`; `verify-crds` OK; `TestHelmParity` **`19/19`** on WSL `helm v3.19.0` (`HELM_PARITY_REQUIRED=1`); `TestFleetRolloutGateScaleAndFailover` (`0` idle PATCHes); `TestVocabularyMatchesTheAPIReference` green (25 flags in `§8`) |
+| Go & module vulnerability scan (`govulncheck@v1.1.4 ./...`) | **PASS** | `No vulnerabilities found.` |
+| Static analysis, lint & workflow guard tests | **PASS** | `hack/lint.sh` `0 issues` × 2; `actionlint@v1.7.9` exit `0`; `gofmt -l .` & `bash -n hack/*.sh` exit `0`; `PASS1_RE`/`PASS2_TESTS` byte-identical `ci.yml` vs `hack/e2e.sh`; `hack/test-release-oci-workflow.sh` **`57/57`** on WSL (strict symlinks); `kworkerd-stager check` ok on both `examples/migrations/` fixtures |
+| Live `kind` + `Calico v3.33.1` **`kind-e2e-core`** (`659c43e`) | **PASS** | WSL `FedoraLinux-43` (rootful `podman`): **`20 PASS / 1 SKIP (gs://) / 0 FAIL`** — incl. `TestE2EValidatingAdmissionPolicy` (`55.52s`), `TestE2EStoreUIDPinningAndUpgrade` (`122.97s`), `TestE2EFleetRolloutGate` (`161.17s`), `TestE2EStagerMismatchAndImagePullBackOff` CV 5 vs 6 (`78.83s`), `TestE2EManagerUpgradeFromPrev` `v0.3.0 (b022f81) -> 659c43e` (`117.98s`), `TestE2EWorkerdUpgradeAndDOContinuity` (`132.79s`), `TestE2EV030FeaturesAndObservability` (`80.56s`), `TestE2EV030WorkerdChannels` (`147.62s`), `TestE2EWorkerdCrashLoop` (`12.10s`) |
+| Live `kind` + `Calico v3.33.1` **`kind-e2e-helm`** (`659c43e`) | **PASS** | WSL `FedoraLinux-43` (`--skip-manager`, `helm v3.19.0`): `TestE2EHelmInstallAndUpgrade` **`98.89s` PASS** (`small-cluster` install -> Worker HTTP -> `ha` + `networkPolicy` + `monitoring` + VAP upgrade -> `helm uninstall` preserves CRDs & Worker CR) |
+| `v0.4.0` tag, GHCR images & OCI Helm chart release | Pending | Not yet tagged (`v0.3.0` `b022f81` remains latest published release); `release.yml` updated with SHA-256-verified Helm `v3.19.0` (`a7f81ce08007091b86d8bd696eb4d86b8d0f2e1b9f6c714be62f82f96a594496`), OCI chart push, Cosign sign, and `.tgz` in `SHA256SUMS.txt` |
+
 ## 2. `workerd` Compatibility Matrix
 
 | `workerd` Release | Multi-Arch Index Pin (`config/release/workerd-image.txt`) | V8 Version | Stager `compatibility_date` Bounds | Tested Scope |
@@ -50,12 +61,12 @@
 
 ## 5. Deferred (`roadmap 9.5`)
 
-Explicitly deferred beyond `v0.1.0`:
-- **Helm chart** (D9: kustomize `install.yaml` handles CRDs-first cleanly).
-- **Kubelet OCI Image Volumes** (D5: stager handles both OCI images and ORAS artifacts uniformly).
-- **Validating admission webhook** (D10: CEL + status conditions avoid webhook cert management).
+Explicitly deferred beyond `v0.4.0`:
+- **Kubelet OCI Image Volumes** (D17 / `13.5` spike at [spikes/imagevolume-1.33.md](spikes/imagevolume-1.33.md): conditional GO for `v0.5.0` Option A only; zero `ImageVolume` code in `v0.4.0`).
+- **In-stager cloud-native ECR/GAR/ACR Workload Identity auth** (`13.2b`: deferred to `v0.5.0`, gated on live `R7` + SA-isolation design).
+- **Validating admission webhook** (D10: CEL + opt-in `ValidatingAdmissionPolicy` avoid webhook cert management).
 
-*(Release channels for staged `workerd` rollouts — formerly deferred per D8 — shipped in `v0.3.0` Block 12.5 as `--workerd-image-channels` + `spec.runtime.channel`.)*
+*(Release channels for staged `workerd` rollouts — formerly deferred per D8 — shipped in `v0.3.0` Block 12.5; the official Cosign-signed OCI Helm chart — formerly deferred per D9 — shipped in `v0.4.0` Block 13.3.)*
 
 ## 6. Pending External / Cloud Gates & Post-`v1alpha1` Backlog
 
@@ -66,13 +77,13 @@ These items **cannot** be closed locally without a Git remote, cloud account, or
 | **#3** | Real caller-repo GHCR push via `release-oci-bundle.yml` and real `gs://` GCS probe/e2e test (`TestE2EGCSRequiresCloudAccount` skipped per R2) | User (app repo + GCP account) |
 | **#5** | **Closed in `v0.1.0` (`73f193f`):** GitHub Actions CI `52094482553` passed `10/10` (`lint`, `security` incl. `gitleaks`/`govulncheck`/`actionlint`/`trivy`, `coverage`, `race`, `verify`, `build`, `image`, `test 1.28.3 & 1.35.0`, `kind-e2e`), `release.yml` `52094885635` published signed public multi-arch GHCR images + 9 release assets, `pages.yml` `52029688258` deployed `https://av-elier.github.io/kworkerd/`, and `@main` pinned to `73f193ffd9fe779693cdd3bf73b76f3ce9e0b52c` | Closed |
 | **R7** | Manual **EKS Pod Identity** and **GKE Workload Identity** verification (live bucket read/write + `Purge` `Job` under Worker `serviceAccountName`) | User (AWS/GCP cluster) |
-| **#21** | Published release-to-release manager upgrade matrix (`PREV_COMMIT` defaults to `35b8903` / `v0.2.0` in `hack/e2e-kind.sh`; `v0.1.0 → v0.2.0` **PASS** in CI `52475691935` `92.77s`; `v0.2.0 → v0.3.0` **PASS** locally `114.99s` and in CI `52709285197`) | `v0.1.0 → v0.2.0` & `v0.2.0 → v0.3.0` proven; multi-release matrix tracked in `14.2` |
+| **#21** | Published release-to-release manager upgrade matrix (`PREV_COMMIT` defaults to `b022f81` / `v0.3.0` [`CV 6`] and `STAGER_MISMATCH_COMMIT` stays pinned to `35b8903` / `v0.2.0` [`CV 5`] in `hack/e2e-kind.sh`; `v0.1.0 → v0.2.0` **PASS** in CI `52475691935` `92.77s`; `v0.2.0 → v0.3.0` **PASS** locally `114.99s` and in CI `52709285197`; `v0.3.0 → HEAD` **PASS** locally `117.98s` on `659c43e`) | `v0.1.0 → v0.2.0`, `v0.2.0 → v0.3.0`, & `v0.3.0 → HEAD` proven; multi-release matrix tracked in `14.2` |
 | **#23** | **Closed in `v0.1.0` (`8c482ee` / `73f193f`):** Docker Engine `ubuntu-24.04` execution of `hack/e2e-kind.sh` passed in CI run `52094482553` (host-platform `ctr import` fix; `13 PASS / 2 SKIP / 0 FAIL` verified on `00c033d` run `52034668833` / `8c482ee` run `52031161234`) | Closed |
 | **#16** | Multi-release upstream `workerd` DO/SQLite/WebSocket matrix & metric-driven HPA with `metrics-server` | Post-`v0.1.0` |
 | **#4** | `spec.source.oci.reference` CRD regex allows uppercase (`^[a-zA-Z0-9]`); `oras-go/v2` `registry.ParseReference` rejects uppercase repo path segments at staging time (`ExitUsage = 2` → `StagingFailed`). Tightening the regex breaks `v1alpha1` schema compatibility | Post-`v1alpha1` |
 | **#8** | Historical Windows `podman-machine-default` 2 GiB note (WSL `FedoraLinux-43` has `14852 MiB`) | Archived / user host note |
 | **#12** | **Closed in `11.6`:** `RefCache` wrapped in `leaderOnlyCache` (`NeedLeaderElection() == true`), `ReaderFailOnMissingInformer: true`, migrated to `PartialObjectMetadata` (`as=PartialObjectMetadata` verified on wire), owned-`Secret` watch, `RequeueAfter == 0` on healthy Workers, SHA-256 `appliedMemo`, and `--worker-concurrency`/`--store-concurrency` (default `4`) | Closed |
-| **#14** | `workers: patch` also authorizes `spec` patches (`ValidatingAdmissionPolicy` documented in [security.md §3](security.md#3-rbac-posture--accepted-v1alpha1-risks)) | Post-`v0.1.0` / operator policy |
-| **#15** | Same-bucket `ClusterStore` recreation `storeUID` boundary during `Purge` | Post-`v1alpha1` |
+| **#14** | **Closed (opt-in) in `v0.4.0` (`13.1`):** dual-resource `ValidatingAdmissionPolicy` + `Binding` (`workers` + `clusterstores`) and separate tenant-annotation template shipped in `config/security/` (see [security.md §3](security.md#3-rbac-posture--accepted-v1alpha1-risks)); narrowed claim: accidental-patch + audit guardrail, not compromise resistance against separately authorized subresources | Closed (opt-in operator policy) |
+| **#15** | **Closed in `v0.4.0` (`13.1`):** fail-closed `Worker.status.storeUID` pinning + `ClaimInUse` `test /metadata/uid` + legacy `nil`-UID `Warning/StoreUIDUnpinned` / explicit `kworkerd.io/pin-store-uid` (contract reversal from `v0.3.0`; verified live on `v0.3.0 -> 659c43e` `122.97s`) | Closed |
 | **#17** | **Closed in `11.2`:** `scaleDownIfSuspended` scales managed, Worker-controlled `Deployment`s to `replicas: 0` (`paused: false`) across `Degraded` store/key/input/apply exits when `spec.runtime.replicas: 0`, preserving the `Degraded` condition and leaving foreign/unowned `Deployment`s untouched | Closed |
 | **#20** | **Closed in `11.2`:** First-bind `status.storeName` and `status.bucketPrefix` persist with `observedGeneration` unadvanced before creating projections or children, followed by a direct store re-read (note: pre-existing default-store deletion interleaving in `binding_envtest_test.go:600-655` remains outside `#20` until a `ClusterStore`/claim protocol change) | Closed (`default-store` interleaving remains open) |

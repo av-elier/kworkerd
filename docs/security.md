@@ -12,7 +12,7 @@
 **Cluster-admin-only resource:** Anyone permitted to create or modify `ClusterStore` objects controls which bucket/endpoint Workers connect to and which namespaces may bind (`spec.allowedNamespaces`). Treat `ClusterStore` RBAC strictly as platform-admin privilege.
 
 - **Shared `credentialsSecretRef` = one trust domain:** Namespace-jailed prefixes (`<bucket>/<namespace>/<name>/`) prevent accidental collisions and nested `Purge` overlap, **not** a malicious tenant with `Pod`/`Secret` read RBAC sharing a bucket-wide static credential Secret. Use separate `ClusterStore`s per trust domain, or omit `credentialsSecretRef` and use per-namespace **EKS Pod Identity** / **GKE Workload Identity** roles scoped to `<bucket>/<namespace>/*`.
-- **Same-bucket `ClusterStore` recreation boundary (`#15`):** During `Purge`, the controller verifies `ClusterStore.spec.bucket` matches `status.bucketPrefix`, preventing deletion against a different bucket name. However, if a cluster admin deletes and recreates a `ClusterStore` with the **same** bucket string pointing at a different endpoint or credentials, `v1alpha1` accepts it as an admin-only trust boundary (`storeUID` pinning is deferred post-`v1alpha1`).
+- **Same-bucket `ClusterStore` recreation boundary (`#15`, closed in `v0.4.0` Block 13.1):** `Worker.status.storeUID` pins the bound `ClusterStore.metadata.uid` atomically on first bind (and `ClaimInUse` preconditions `test /metadata/uid`). **Contract change from `v0.3.0`:** a `ClusterStore` deleted and recreated under the same name with the same `spec.bucket` now fails closed with `StoreMismatch` (and `Purge` fails closed with `PurgeFailed`). Pre-`v0.4.0` Workers with unset `status.storeUID` never auto-backfill or auto-claim (`bind()` keeps serving with a one-time `Warning/StoreUIDUnpinned` Event; `Purge` fails closed until an operator verifies the UID and sets `kworkerd.io/pin-store-uid: "<uid>"` or `kworkerd.io/skip-purge-on-delete: "true"`).
 - **Privileged non-tenant namespaces:** `kworkerd-controller` (holds `kworkerd-hmac-key` and leader-election `Lease`) and `kworkerd-system` (default `--credentials-secret-namespace`) must never host untrusted `Worker`s or tenant workloads. `--credentials-secret-namespace` must differ from `--system-namespace`.
 
 ## 3. RBAC Posture & Accepted `v1alpha1` Risks
@@ -33,38 +33,10 @@ Generated rules live in [`config/rbac/role.yaml`](../config/rbac/role.yaml) (ver
 
 1. **Cluster-wide `secrets` `get;list;watch;create;patch;delete`:** Inherent to a single cluster-scoped controller projecting credentials into arbitrary namespaces and watching `secretsStoreRefs` rotations. Controller code explicitly refuses `kworkerd-hmac-key` in `--system-namespace`, each Worker's `<name>-cluster-key`/`<name>-store-creds`, and across all five Secret-ref fields (plus `configMapRefs`) any `kubernetes.io/service-account-token` or `kworkerd`-managed object (`app.kubernetes.io/managed-by: kworkerd` OR `Worker` `ownerReference`, including sibling Workers' objects).
    - *Wire-decode caveat (Block 11.6 / `#12`):* `RefCache` uses leader-only `PartialObjectMetadata` (`NeedLeaderElection() == true`, `ReaderFailOnMissingInformer: true`), so `Secret` `.data` is not transferred over `RefCache` watch streams, and `Client.Cache.DisableFor` keeps `r.client` uncached. `direct.Get` still reads referenced Secrets transiently in controller memory, and `PATCH` responses on `Secret`s carry `.data` on the wire/audit stream. Never place high-privilege `service-account-token` Secrets in `--credentials-secret-namespace`.
-2. **`workers: patch` also authorizes `spec` patches (`#14`):** Because the `Worker` CRD exposes only `status` and `scale` subresources, granting `patch` on `workers` for `metadata.finalizers` technically authorizes patching `spec`. Enforce immutability of `spec` for the controller service account with a `ValidatingAdmissionPolicy`:
-
-   - **Kubernetes `1.30+` (`admissionregistration.k8s.io/v1`):**
-   ```yaml
-   apiVersion: admissionregistration.k8s.io/v1
-   kind: ValidatingAdmissionPolicy
-   metadata:
-     name: kworkerd-controller-no-worker-spec-patch
-   spec:
-     failurePolicy: Fail
-     matchConstraints:
-       resourceRules:
-         - apiGroups: ["kworkerd.io"]
-           apiVersions: ["v1alpha1"]
-           operations: ["UPDATE"]
-           resources: ["workers"]
-     matchConditions:
-       - name: is-kworkerd-controller
-         expression: "request.userInfo.username == 'system:serviceaccount:kworkerd-controller:kworkerd-controller'"
-     validations:
-       - expression: "object.spec == oldObject.spec"
-         message: "kworkerd-controller may only update Worker metadata (finalizers), never spec"
-   ---
-   apiVersion: admissionregistration.k8s.io/v1
-   kind: ValidatingAdmissionPolicyBinding
-   metadata:
-     name: kworkerd-controller-no-worker-spec-patch
-   spec:
-     policyName: kworkerd-controller-no-worker-spec-patch
-     validationActions: [Deny]
-   ```
-   - **Kubernetes `1.28–1.29`:** Use the same manifests with `apiVersion: admissionregistration.k8s.io/v1beta1` (note: `ValidatingAdmissionPolicy` is beta/off-by-default on `1.28–1.29` unless enabled via API server feature gate).
+2. **`workers: patch` (and `clusterstores: patch`) also authorizes `spec` patches (`#14`, opt-in guard shipped in `v0.4.0` Block 13.1):** Because the `Worker` and `ClusterStore` CRDs expose only `status` (and `scale` for `Worker`) subresources, granting `patch` for `metadata.finalizers` technically authorizes patching `spec`. Apply the opt-in dual-resource manifests in [`config/security/validatingadmissionpolicy.yaml`](../config/security/validatingadmissionpolicy.yaml) (ships both `ValidatingAdmissionPolicy` and `ValidatingAdmissionPolicyBinding`, `validationActions: [Deny]`, `failurePolicy: Fail`, matching `UPDATE` on **both** `workers` and `clusterstores` main resources with `object.spec == oldObject.spec` and null-safe immutable `metadata.labels`, `metadata.annotations`, and `metadata.ownerReferences`, preserving `metadata.finalizers`).
+   - **Narrowed claim (honesty boundary):** Because the controller SA separately holds `update`/`patch` on `workers/status`, `clusterstores/status`, `workers/scale`, and `workers/finalizers`, these policies are an **accidental-patch + audit guardrail**, **not** full compromise resistance against a compromised controller SA forging status fields (such as `storeUID`, `storeName`, or `bucketPrefix`).
+   - **Kubernetes `1.28–1.29`:** Use the same manifests with `apiVersion: admissionregistration.k8s.io/v1beta1` (`v1beta1` is removed in `1.33+`; `ValidatingAdmissionPolicy` is beta/off-by-default on `1.28–1.29` unless enabled via API-server feature gate).
+   - **Tenant annotations guard:** Apply the separate opt-in template [`config/security/tenant-annotations-policy.yaml`](../config/security/tenant-annotations-policy.yaml) to restrict non-admin writers from modifying `kworkerd.io/skip-purge-on-delete`, `kworkerd.io/rollout-paused`, or `kworkerd.io/pin-store-uid` (preventing tenants from bypassing `Purge`, pausing rollouts, or re-pinning legacy `nil`-UID Workers to a recreated store).
 3. **Frozen-`Deployment` boundary (`#9`):** See [operations.md §5](operations.md#5-frozen-deployment-boundary-9--v030-runtime-flags).
 
 ## 4. Network Isolation & `runtimeClassName`
@@ -83,6 +55,7 @@ Generated rules live in [`config/rbac/role.yaml`](../config/rbac/role.yaml) (ver
 - **Sanitized errors:** Every `StagerError` carries a fixed constant message; `cmd/stager` never prints Secret values, Secret key names, or raw server bodies.
 - **Supply chain:**
   - `Containerfile`: multi-stage native cross-compile (`linux/amd64` + `linux/arm64`) from `golang:1.26.12@sha256:32e41162...` into `gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872...` (`USER 65532:65532`).
-  - Workflows (`.github/workflows/{ci,release-oci-bundle,release,pages}.yml`): **42/42** `uses:` pinned to 40-hex commit SHAs, top-level `permissions: {}` on `release.yml`/`pages.yml`, least-privilege `build -> publish` / `build -> deploy` splits, SHA-256 verified tool downloads (`cosign v3.1.7`, `syft v1.58.0`, `kustomize v5.8.3`, `gitleaks v8.24.3`, `trivy v0.69.3`, `kind v0.27.0`, `kubectl v1.32.2`, `yq v4.45.4`).
-  - Release provenance: keyless `cosign sign --yes` on image digests, `actions/attest-build-provenance@v3`, per-arch SPDX JSON SBOMs, `cosign sign-blob`/`verify-blob` authenticating `SHA256SUMS.txt` between `build` and `publish`.
+  - Workflows (`.github/workflows/{ci,release-oci-bundle,release,pages}.yml`): all `uses:` pinned to 40-hex commit SHAs, top-level `permissions: {}` on `release.yml`/`pages.yml`, least-privilege `build -> publish` / `build -> deploy` splits, SHA-256 verified tool downloads (`cosign v3.1.7`, `syft v1.58.0`, `kustomize v5.8.3`, `helm v3.19.0`, `gitleaks v8.24.3`, `trivy v0.69.3`, `kind v0.27.0`, `kubectl v1.32.2`, `yq v4.45.4`).
+  - Reusable app CI isolation (`v0.4.0`, Block 13.4): `release-oci-bundle.yml` isolates `build` (zero registry creds, zero `id-token: write`, zero `secrets:`), per-auth `push-*` jobs (no caller `inputs.build`, SHA-256 manifest verified **before** registry login, no `secrets: inherit`), and least-privilege `pin-commit`/`pin-pr` jobs (strict branch allowlist, no `pull_request_target`).
+  - Release provenance: keyless `cosign sign --yes` on image digests and (starting `v0.4.0`) the OCI Helm chart digest `oci://ghcr.io/<owner>/charts/kworkerd@sha256:...`, `actions/attest-build-provenance@v3`, per-arch SPDX JSON SBOMs, `cosign sign-blob`/`verify-blob` authenticating `SHA256SUMS.txt` (incl. `kworkerd-<ver>.tgz` starting `v0.4.0`) between `build` and `publish`.
   - GitHub Pages landing (`docs/site/`): zero CDN, local assets only, strict meta CSP (`default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`), symlink/hardlink/dotfile rejection.

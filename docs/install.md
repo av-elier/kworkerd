@@ -40,7 +40,29 @@ cosign verify \
   "ghcr.io/${REPO}-stager@sha256:<STAGER_DIGEST>"
 ```
 
-Each release also publishes per-arch SPDX JSON SBOMs (`kworkerd-{manager,stager}-linux-{amd64,arm64}.spdx.json`), `crds.yaml`, `install.yaml`, and opt-in `prometheusrule.yaml`.
+Each release also publishes per-arch SPDX JSON SBOMs (`kworkerd-{manager,stager}-linux-{amd64,arm64}.spdx.json`), `crds.yaml`, `install.yaml`, opt-in `prometheusrule.yaml`, and (starting with `v0.4.0`) the packaged Helm chart tarball `kworkerd-<version>.tgz` plus Cosign-signed `oci://ghcr.io/${REPO}/charts/kworkerd`.
+
+## 1b. Install via OCI Helm Chart (`v0.4.0+`, `charts/kworkerd/`)
+
+Starting with `v0.4.0`, `kworkerd` ships an official Helm chart covering all **25** manager CLI flags with a closed `values.schema.json`, two profiles (`values-ha.yaml`, `values-small-cluster.yaml`), templated CRDs (`crds.install: true`, `crds.keep: true` -> `helm.sh/resource-policy: keep`), and opt-in `networkPolicy`, `monitoring`, and `security.validatingAdmissionPolicy` resources:
+
+```bash
+# Verify the signed OCI chart digest (starting with v0.4.0 release):
+cosign verify \
+  --certificate-identity "https://github.com/av-elier/kworkerd/.github/workflows/release.yml@refs/tags/${VERSION}" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  "ghcr.io/av-elier/charts/kworkerd@sha256:<CHART_DIGEST>"
+
+# Install from the local chart (or oci://ghcr.io/av-elier/charts/kworkerd --version <ver>):
+helm upgrade --install kworkerd ./charts/kworkerd \
+  -n kworkerd-controller --create-namespace \
+  -f ./charts/kworkerd/values-ha.yaml \
+  --set networkPolicy.enabled=true \
+  --set 'networkPolicy.apiCidrs={10.96.0.1/32}' \
+  --set security.validatingAdmissionPolicy.enabled=true
+```
+
+**Migrating from `install.yaml` to Helm:** pass `--set crds.install=false` on the first Helm install (or keep applying `crds.yaml` via Server-Side Apply ahead of `helm upgrade`). For GitOps SSA tools that manage CRD lifecycle themselves, set `--set crds.keep=false`. Enabling `monitoring.service.enabled=true` **requires** `networkPolicy.enabled=true` + `monitoring.networkPolicy.prometheusNamespace` (restricting TCP `8080` ingress strictly to Prometheus) or explicit `monitoring.allowUnrestrictedPlaintextMetrics=true`. Full values documentation lives in [charts/kworkerd/README.md](../charts/kworkerd/README.md).
 
 ## 2. Render `install.yaml` from Source (or Use Release Assets)
 
@@ -149,12 +171,12 @@ If a `ClusterStore` points at a private HTTPS S3 endpoint (non-public RFC 1918 I
 
 ### Opt-In Prometheus Metrics Exposure & Alerts
 
-By default, manager metrics bind to `127.0.0.1:8080` behind `NetworkPolicy` `ingress: []`. Since `v0.3.0` the controllers emit 6 custom `kworkerd_*` metrics (see [operations.md §7](operations.md#7-custom-kworkerd_-metrics-shipped-in-v030--block-121)). To scrape metrics with Prometheus Operator, apply the three shipped opt-in files together (after the manager itself):
+By default, manager metrics bind to `127.0.0.1:8080` behind `NetworkPolicy` `ingress: []`. Since `v0.3.0` the controllers emit custom `kworkerd_*` metrics (8 total in `v0.4.0`, adding the two fleet rollout gauges; see [operations.md §7](operations.md#7-custom-kworkerd_-metrics-shipped-in-v030--block-121-fleet-rollout-gauges-added-in-block-132)). To scrape metrics with Prometheus Operator, apply the three shipped opt-in files together (after the manager itself):
 
 1. [`config/monitoring/metrics-overlay.yaml`](../config/monitoring/metrics-overlay.yaml) — strategic-merge patch that binds `--metrics-bind-address=:8080`, declares the `metrics` container port, and opens exactly one ingress hole (TCP `8080` from your Prometheus namespace/pod selector).
 2. [`config/monitoring/service.yaml`](../config/monitoring/service.yaml) — the metrics `Service` exposing port `8080` in `kworkerd-controller`.
 3. [`config/monitoring/servicemonitor.yaml`](../config/monitoring/servicemonitor.yaml) — the `ServiceMonitor` (requires the `monitoring.coreos.com/v1` CRD of the Prometheus Operator).
-4. Apply the opt-in [`config/monitoring/prometheusrule.yaml`](../config/monitoring/prometheusrule.yaml) (kept outside `install.yaml` so clusters without the `PrometheusRule` CRD can apply `install.yaml` directly) — 7 alerts; `KworkerdPurgeFailed`, `KworkerdWorkerDegraded`, and `KworkerdStoreUnreachable` read the custom `kworkerd_*` series directly, so **no `kube-state-metrics` label allowlist is needed** anymore (only `KworkerdManagerDown` still requires `kube-state-metrics` itself).
+4. Apply the opt-in [`config/monitoring/prometheusrule.yaml`](../config/monitoring/prometheusrule.yaml) (kept outside `install.yaml` so clusters without the `PrometheusRule` CRD can apply `install.yaml` directly) — 8 alerts (adding `KworkerdFleetRolloutHalted` in `v0.4.0`); `KworkerdPurgeFailed`, `KworkerdWorkerDegraded`, `KworkerdStoreUnreachable`, and `KworkerdFleetRolloutHalted` read the custom `kworkerd_*` series directly, so **no `kube-state-metrics` label allowlist is needed** anymore (only `KworkerdManagerDown` still requires `kube-state-metrics` itself).
 
 ## 5. GitOps Field Ownership (`spec.runtime.replicas`, D7)
 
