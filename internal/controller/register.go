@@ -55,7 +55,9 @@ func Register(ctx context.Context, mgr ctrl.Manager, direct ctrlclient.Client, h
 		return err
 	}
 	var routeCache SourceCache
-	if avail, derr := hasHTTPRouteResource(dc); derr == nil && avail {
+	if avail, derr := hasHTTPRouteResource(dc); derr != nil {
+		mgr.GetLogger().Error(derr, "Gateway API discovery failed at startup; HTTPRouteCache disabled until restart (conflict checks fall back to uncached List)")
+	} else if avail {
 		rc, err := NewHTTPRouteCache(mgr.GetConfig(), mgr.GetScheme())
 		if err != nil {
 			return err
@@ -123,7 +125,7 @@ func RegisterWorkerWithRoutes(mgr ctrl.Manager, client, direct ctrlclient.Client
 		).
 		Watches(
 			&v1alpha1.Worker{},
-			handler.TypedEnqueueRequestsFromMapFunc(routeWorkerToSiblings(client, runtimeOpts.DefaultRouteDomain)),
+			routeWorkerToSiblings(client, runtimeOpts.DefaultRouteDomain),
 			builder.WithPredicates(workerRouteChangedPredicate()),
 		)
 	if sources != nil {
@@ -139,7 +141,7 @@ func RegisterWorkerWithRoutes(mgr ctrl.Manager, client, direct ctrlclient.Client
 		blder = blder.WatchesRawSource(source.Kind(
 			routeCache,
 			newHTTPRouteUnstructured(),
-			handler.TypedEnqueueRequestsFromMapFunc(httpRouteToWorkers(client)),
+			httpRouteToWorkers(client),
 			httpRouteChangedPredicate(reconciler.evictChildMemo),
 		))
 	}

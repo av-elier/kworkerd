@@ -17,6 +17,17 @@ fi
 if [ "$(grep -c 'cancel-in-progress: false' "${WF}")" -lt 2 ]; then
   die "deploy-preview and cleanup-preview must both set cancel-in-progress: false"
 fi
+if [ "$(grep -c "is_fork == 'false'" "${WF}")" -lt 6 ]; then
+  die "expected is_fork == 'false' guard on checkout, build, stage, upload, push-ghcr, deploy-preview, and cleanup-preview"
+fi
+verify_line="$(grep -n 'sha256sum -c SHA256SUMS' "${WF}" | tail -n 1 | cut -d: -f1)"
+login_line="$(grep -n 'docker/login-action@' "${WF}" | head -n 1 | cut -d: -f1)"
+if [ -z "${verify_line}" ] || [ -z "${login_line}" ] || [ "${verify_line}" -ge "${login_line}" ]; then
+  die "SHA256SUMS verification (line ${verify_line}) must precede docker/login-action (line ${login_line})"
+fi
+if ! grep -q 'if \[ "${ready}" != "True" \] || \[ -z "${preview_url}" \]; then' "${WF}"; then
+  die "deploy-preview must fail closed unless ready == True AND preview_url is non-empty"
+fi
 while IFS= read -r line; do
   if ! printf '%s' "${line}" | grep -Eq 'uses: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[a-f0-9]{40}( #|$)'; then
     die "unpinned GitHub Action reference: ${line}"
@@ -77,6 +88,29 @@ grep -q 'IS_FORK=false WORKER_NAME=app-pr-42' "${WORK_DIR}/out.txt" || die "unex
 
 run_case ok "fork detected" HEAD_REPO="stranger/my-worker"
 grep -q 'IS_FORK=true' "${WORK_DIR}/out.txt" || die "fork was not flagged IS_FORK=true"
+
+run_case ok "deleted or null head repo fails closed as fork" HEAD_REPO=""
+grep -q 'IS_FORK=true' "${WORK_DIR}/out.txt" || die "empty HEAD_REPO was not flagged IS_FORK=true"
+
+# 3. Verify sticky-comment URL guard rejects multiline and non-http(s) URLs.
+COMMENT_URL_RE="$(grep -oE 'r"https\?://[^"]+"' "${WF}" | head -n 1 | sed 's/^r"\(.*\)"$/\1/')"
+[ -n "${COMMENT_URL_RE}" ] || die "missing sticky-comment URL regex in preview-worker.yml"
+python3 - "${COMMENT_URL_RE}" <<'PY'
+import re, sys
+pat = re.compile(sys.argv[1])
+assert pat.fullmatch("https://app-pr-42.workers.example.com"), "valid https rejected"
+assert pat.fullmatch("http://app-pr-42.workers.example.com/api"), "valid http rejected"
+for bad in [
+    "javascript:alert(1)",
+    "https://a.example.com\nInjected line",
+    "https://a.example.com\r\nInjected",
+    "https://a.example.com`backtick`",
+    "https://a.example.com\\escape",
+    "https://a.example.com<script>",
+    "ftp://a.example.com",
+]:
+    assert not pat.fullmatch(bad), f"bad URL accepted: {bad!r}"
+PY
 
 run_case ok "explicit route and gateway" \
   INPUT_ROUTE_DOMAIN="preview.example.com" \

@@ -26,6 +26,7 @@
       <nav class="topbar-nav" aria-label="Primary">
         <a href="#benchmarks">Benchmarks</a>
         <a href="#diagrams">Diagrams (6)</a>
+        <a href="#previews">Previews</a>
         <a href="#quickstart">Quickstart</a>
         <a href="#comparison">Comparison</a>
         <a href="#docs">Docs</a>
@@ -45,7 +46,7 @@
           <div class="spec-item"><span class="spec-key">PIN:</span><span class="spec-val">workerd 2026-12-23</span></div>
           <div class="spec-item"><span class="spec-key">GO:</span><span class="spec-val">1.26.12</span></div>
           <div class="spec-item"><span class="spec-key">BENCH:</span><span class="spec-val">05f7b89</span></div>
-          <div class="spec-item"><span class="spec-key">STATUS:</span><span class="spec-val">V0.4.0</span></div>
+          <div class="spec-item"><span class="spec-key">STATUS:</span><span class="spec-val">V0.4.0 / V0.5.0-PREP</span></div>
         </div>
 
         <aside class="agent-disclaimer" aria-label="Project goal and authorship disclaimer">
@@ -66,8 +67,8 @@
               <a class="btn btn-secondary" href="https://github.com/av-elier/kworkerd/blob/main/docs/business-value.md">Business Value</a>
             </div>
             <p class="hero-status">
-              <span class="status-tag">[PASS]</span> Remote GitHub Actions CI <code>11/11</code> on published <code>v0.4.0</code> (<code>8efcbce</code>: <code>envtest 1.28.3 &amp; 1.35.0</code> w/ <code>HELM_PARITY_REQUIRED=1</code>, <code>coverage</code>, <code>race</code>, <code>gitleaks</code>, <code>govulncheck</code>, <code>actionlint</code>, <code>trivy</code>, <code>kind-e2e-core</code> <code>42m15s</code> &amp; <code>kind-e2e-helm</code> <code>5m24s</code>) + signed public multi-arch GHCR images, OCI Helm chart (<code>oci://ghcr.io/av-elier/charts/kworkerd:0.4.0</code>), &amp; <code>install.yaml</code> (<code>release.yml</code> <code>52958826697</code>). Dual-resource VAP + fail-closed <code>status.storeUID</code>, Fleet Rollout Gate (25 flags, 8 metrics, 8 alerts), offline <code>kworkerd-stager check</code>, and 3-job isolated multi-registry <code>release-oci-bundle.yml</code> are live.
-              <span class="status-tag status-tag--pending">[PENDING]</span> Live caller run of <code>release-oci-bundle.yml</code>, real <code>gs://</code> GCS, and EKS/GKE Workload Identity (<code>R7</code>).
+              <span class="status-tag">[PASS]</span> Remote GitHub Actions CI <code>11/11</code> on published <code>v0.4.0</code> (<code>8efcbce</code>: <code>envtest 1.28.3 &amp; 1.35.0</code> w/ <code>HELM_PARITY_REQUIRED=1</code>, <code>coverage</code>, <code>race</code>, <code>gitleaks</code>, <code>govulncheck</code>, <code>actionlint</code>, <code>trivy</code>, <code>kind-e2e-core</code> <code>42m15s</code> &amp; <code>kind-e2e-helm</code> <code>5m24s</code>) + signed public multi-arch GHCR images, OCI Helm chart (<code>oci://ghcr.io/av-elier/charts/kworkerd:0.4.0</code>), &amp; <code>install.yaml</code> (<code>release.yml</code> <code>52958826697</code>). <strong>On branch (<code>v0.5.0-prep</code>):</strong> optional Gateway API <code>spec.route &rarr; status.url</code>, PR-agnostic <code>spec.lifecycle</code> TTL/expiry + <code>Purge</code> (31 flags, 10 metrics), and fork-safe reusable <code>preview-worker.yml</code>.
+              <span class="status-tag status-tag--pending">[PENDING]</span> Joint <code>v0.5.0</code> tag/release, live caller runs of <code>release-oci-bundle.yml</code> &amp; <code>preview-worker.yml</code>, real <code>gs://</code> GCS, and EKS/GKE Workload Identity (<code>R7</code>).
             </p>
           </div>
 
@@ -784,14 +785,82 @@
 
     <div class="expansion-joint" aria-hidden="true"></div>
 
-    <!-- §03 QUICKSTART -->
-    <section id="quickstart" class="section section-alt" aria-labelledby="quickstart-heading">
+    <!-- §03 EPHEMERAL STATEFUL PREVIEWS & HTTP ROUTING -->
+    <section id="previews" class="section section-alt" aria-labelledby="previews-heading">
       <div class="container">
         <header class="section-head">
-          <p class="section-index">&sect;03 // QUICKSTART &amp; SUPPLY CHAIN</p>
+          <p class="section-index">&sect;03 // EPHEMERAL STATEFUL PREVIEWS &amp; HTTP ROUTING (V0.5.0-PREP)</p>
+          <h2 id="previews-heading"><code>spec.route &rarr; status.url</code> &amp; TTL-Purged Previews</h2>
+          <p class="section-lead">
+            Spin up isolated per-PR Workers with their own D1, KV, R2, and Durable Object prefix, expose them through standard Gateway API <code>HTTPRoute</code>, and guarantee automatic bucket cleanup when a PR closes or its TTL expires &mdash; with a strict boundary between PR-agnostic operator primitives and CI glue.
+          </p>
+        </header>
+
+        <div class="preview-split">
+          <article class="preview-layer preview-layer--platform">
+            <div class="preview-layer-head">
+              <span class="preview-layer-tag">[LAYER 1 &middot; PLATFORM / CRD]</span>
+              <span class="dom-chip dom-chip--k8s">PR-AGNOSTIC</span>
+            </div>
+            <h3>Operator Primitives (<code>kworkerd.io/v1alpha1</code>)</h3>
+            <ul class="preview-layer-list">
+              <li><strong><code>spec.route &rarr; status.url</code>:</strong> strictly additive opt-in Gateway API <code>HTTPRoute</code> targeting managed <code>Service/&lt;name&gt;:80</code> with cluster defaults (<code>--default-gateway</code>, <code>--default-route-domain</code>), deterministic single-label RFC 1123 hostnames, domain/Gateway allowlists, exact conflict detection, and a <code>URL</code> column in <code>kubectl get wk</code>.</li>
+              <li><strong><code>spec.lifecycle</code> (<code>ttlAfterCreated</code> | <code>expiresAt</code>):</strong> mutually exclusive declarative expiry mirrored to <code>status.expiresAt</code> (<code>Expires</code> column). Leader-only, UID+RV-preconditioned background <code>Delete</code> respects <code>spec.storage.deletionPolicy: Purge</code> without watch storms.</li>
+              <li><strong>Fail-closed safety:</strong> if Gateway API CRDs are absent, <code>RouteReady=False/GatewayAPINotInstalled</code> without touching pods. Foreign routes fail closed as <code>RouteHostConflict</code>. <code>httpIngressFrom: []</code> raises <code>Warning/RouteIngressBlocked</code>.</li>
+            </ul>
+            <p class="preview-layer-foot">Reusable for PR previews, CI integration tests, demos, QA, and agent sandboxes.</p>
+          </article>
+
+          <article class="preview-layer preview-layer--ci">
+            <div class="preview-layer-head">
+              <span class="preview-layer-tag">[LAYER 2 &middot; CI / APP GLUE]</span>
+              <span class="dom-chip dom-chip--app">OUTSIDE OPERATOR</span>
+            </div>
+            <h3>Reusable PR-Preview Workflow (<code>preview-worker.yml</code>)</h3>
+            <ul class="preview-layer-list">
+              <li><strong>Zero bucket creds &amp; zero <code>pull_request_target</code>:</strong> pushes a <code>FROM scratch</code> bundle to GHCR and applies a namespaced <code>Worker</code> (<code>Role</code> scoped strictly to <code>kworkerd.io/workers</code> &mdash; zero Secrets, Pods, or exec).</li>
+              <li><strong>Fork-safe &amp; SHA-pinned:</strong> skips deploy/cleanup on fork PRs with a safe notice, verifies bundle SHA-256 manifest before login, and pins every action to a 40-hex commit SHA.</li>
+              <li><strong>Sticky comment &amp; safe teardown:</strong> waits for <code>Ready=True</code> (not <code>status.url</code> alone), posts the live URL, refreshes <code>expiresAt</code> as a safety net on push, and deletes with <code>cancel-in-progress: false</code> on PR close.</li>
+            </ul>
+            <p class="preview-layer-foot">Ships in <code>.github/workflows/preview-worker.yml</code> &amp; <code>examples/pr-previews/</code>.</p>
+          </article>
+        </div>
+
+        <div class="preview-flow" aria-label="Ephemeral preview lifecycle">
+          <div class="preview-step preview-step--app">
+            <span class="preview-step-num">01 // OPEN / PUSH</span>
+            <h3>Isolated Prefix</h3>
+            <p>CI builds <code>dist/</code>, pins <code>@sha256:</code>, sets <code>deletionPolicy: Purge</code>, <code>spec.route: {}</code>, and refreshes <code>expiresAt</code>.</p>
+          </div>
+          <div class="preview-step preview-step--k8s">
+            <span class="preview-step-num">02 // ROUTE &amp; URL</span>
+            <h3><code>HTTPRoute</code> Applied</h3>
+            <p>Operator validates domain/Gateway allowlists and conflicts, applies <code>HTTPRoute</code>, and writes canonical <code>status.url</code>.</p>
+          </div>
+          <div class="preview-step preview-step--ok">
+            <span class="preview-step-num">03 // READY=TRUE</span>
+            <h3>Live HTTPS Preview</h3>
+            <p><code>status.url</code> appears at apply; CI waits for <code>Ready=True</code> (fleet + Gateway accepted) before posting the PR link.</p>
+          </div>
+          <div class="preview-step preview-step--store">
+            <span class="preview-step-num">04 // CLOSE / TTL</span>
+            <h3>Guaranteed <code>Purge</code></h3>
+            <p>PR close or <code>spec.lifecycle</code> expiry triggers UID/RV-guarded delete &rarr; scales to <code>0</code> &rarr; empties D1/KV/R2/DO prefix.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="expansion-joint" aria-hidden="true"></div>
+
+    <!-- §04 QUICKSTART -->
+    <section id="quickstart" class="section" aria-labelledby="quickstart-heading">
+      <div class="container">
+        <header class="section-head">
+          <p class="section-index">&sect;04 // QUICKSTART &amp; SUPPLY CHAIN</p>
           <h2 id="quickstart-heading">Install, Deploy &amp; Verify</h2>
           <p class="section-lead">
-            Render digest-pinned manifests with server-side apply, start from a 12-line inline Worker, or promote <code>FROM scratch</code> OCI bundles from CI with zero bucket credentials.
+            Render digest-pinned manifests with server-side apply, start from a 12-line inline Worker, promote <code>FROM scratch</code> OCI bundles from CI with zero bucket credentials, or spin up TTL-purged previews.
           </p>
         </header>
 
@@ -800,6 +869,7 @@
           <button id="tab-inline" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-inline" tabindex="-1" data-tab="inline">02 Inline Worker</button>
           <button id="tab-oci" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-oci" tabindex="-1" data-tab="oci">03 OCI CI Workflow</button>
           <button id="tab-verify" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-verify" tabindex="-1" data-tab="verify">04 Verify Release</button>
+          <button id="tab-preview" class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-preview" tabindex="-1" data-tab="preview">05 PR Preview</button>
         </div>
 
         <div id="panel-install" class="code-layout" role="tabpanel" aria-labelledby="tab-install" data-panel="install">
@@ -926,16 +996,56 @@ sha256sum -c SHA256SUMS.txt</code></pre>
             <a class="marginalia-link" href="https://github.com/av-elier/kworkerd/blob/main/docs/security.md">Security model &rarr;</a>
           </aside>
         </div>
+        <div id="panel-preview" class="code-layout is-hidden" role="tabpanel" aria-labelledby="tab-preview" data-panel="preview" hidden>
+          <div class="code-listing code-listing--k8s">
+            <div class="code-header">
+              <div class="code-meta">
+                <span class="code-filename">LISTING 04.5 &middot; examples/pr-previews/worker-preview.yaml</span>
+                <span class="code-mode">YAML</span>
+              </div>
+              <button class="copy-btn" type="button" data-copy-target="code-preview">[copy]</button>
+            </div>
+            <div class="code-body">
+              <pre id="code-preview"><code>apiVersion: kworkerd.io/v1alpha1
+kind: Worker
+metadata:
+  name: demo-sandbox
+  namespace: pr-previews
+spec:
+  source:
+    inline:
+      code: |
+        export default {
+          fetch(req) {
+            return new Response(`hello from ${new URL(req.url).pathname}`);
+          }
+        };
+  storage:
+    deletionPolicy: Purge
+  runtime:
+    replicas: 1
+  route: {}                  # uses --default-gateway + --default-route-domain
+  lifecycle:
+    ttlAfterCreated: 48h     # or expiresAt (RFC 3339) refreshed by CI on push</code></pre>
+            </div>
+          </div>
+          <aside class="marginalia">
+            <p class="marginalia-label">NOTES &middot; EPHEMERAL PREVIEWS</p>
+            <p>Use <code>ttlAfterCreated</code> for GitOps-managed sandboxes and <code>expiresAt</code> for CI PR workflows that extend expiry on <code>synchronize</code>.</p>
+            <p>Pair with <code>kubectl get wk</code> (<code>URL</code> and <code>Expires</code> columns). Wait for <code>Ready=True</code> &mdash; not mere <code>status.url</code> presence &mdash; before sharing links.</p>
+            <a class="marginalia-link" href="https://github.com/av-elier/kworkerd/blob/main/examples/pr-previews/README.md">PR-preview kit &rarr;</a>
+          </aside>
+        </div>
       </div>
     </section>
 
     <div class="expansion-joint" aria-hidden="true"></div>
 
-    <!-- §04 COMPARISON & HONESTY PLAQUE -->
-    <section id="comparison" class="section" aria-labelledby="comparison-heading">
+    <!-- §05 COMPARISON & HONESTY PLAQUE -->
+    <section id="comparison" class="section section-alt" aria-labelledby="comparison-heading">
       <div class="container">
         <header class="section-head">
-          <p class="section-index">&sect;04 // COMPARISON &amp; SCOPE BOUNDARIES</p>
+          <p class="section-index">&sect;05 // COMPARISON &amp; SCOPE BOUNDARIES</p>
           <h2 id="comparison-heading">Raw <code>workerd</code> Manifests vs. <code>kworkerd</code></h2>
           <p class="section-lead">
             When plain manifests are enough, and when an operator earns its keep &mdash; plus explicit <code>v1alpha1</code> boundaries upfront.
@@ -983,6 +1093,11 @@ sha256sum -c SHA256SUMS.txt</code></pre>
                 <td><span class="glyph glyph--plus">[+]</span> Namespace-jailed prefix + opt-in <code>Purge</code> <code>Job</code></td>
               </tr>
               <tr>
+                <th scope="row">Ephemeral previews &amp; routing</th>
+                <td><span class="glyph glyph--minus">[&mdash;]</span> Hand-rolled <code>HTTPRoute</code> + CronJob cleanup scripts</td>
+                <td><span class="glyph glyph--plus">[+]</span> Opt-in <code>spec.route &rarr; status.url</code> + <code>spec.lifecycle</code> TTL/expiry + <code>preview-worker.yml</code> (<code>v0.5.0-prep</code>)</td>
+              </tr>
+              <tr>
                 <th scope="row">Best fit</th>
                 <td><span class="glyph glyph--warn">[!]</span> 1&ndash;10 Workers in a single team (zero operator overhead)</td>
                 <td><span class="glyph glyph--plus">[+]</span> Multi-team GitOps platforms needing central governance</td>
@@ -994,7 +1109,7 @@ sha256sum -c SHA256SUMS.txt</code></pre>
         <aside class="honesty-plaque" aria-labelledby="honesty-plaque-title">
           <div class="plaque-head">
             <h3 class="plaque-title" id="honesty-plaque-title">HONEST SCOPE PLAQUE &middot; V1ALPHA1</h3>
-            <span class="plaque-stamp">V0.4.0 DISCLOSURE</span>
+            <span class="plaque-stamp">V0.4.0 PUBLISHED &middot; V0.5.0-PREP</span>
           </div>
           <ul class="plaque-list">
             <li class="plaque-item">
@@ -1010,8 +1125,12 @@ sha256sum -c SHA256SUMS.txt</code></pre>
               <p>In <code>wrangler.json</code> mode, upstream <code>workerd</code> blocks outbound <code>fetch()</code> / <code>connect()</code> to loopback and RFC 1918 addresses (e.g., in-cluster <code>ClusterIP</code> services or private databases). Tracked as <code>D18</code> / <code>R9</code> in <code>docs/roadmap.md</code>.</p>
             </li>
             <li class="plaque-item">
+              <span class="plaque-marker plaque-marker--sec">[ROUTE &amp; LIFECYCLE BOUNDARIES]</span>
+              <p>Gateway API CRDs and TLS termination stay external; <code>workerd</code> serves plain HTTP <code>:8787</code> and ignores <code>X-Forwarded-Proto</code>. Default RBAC grants <code>workers: delete</code> for TTL expiry while <code>kworkerd-controller-lifecycle-delete</code> VAP is opt-in (CEL has no <code>now()</code>; pair with <code>immutable-spec</code> VAP).</p>
+            </li>
+            <li class="plaque-item">
               <span class="plaque-marker">[PENDING EXTERNAL GATES]</span>
-              <p><code>v0.4.0</code> (<code>8efcbce</code>) CI (<code>11/11</code>, <code>52952777739</code>) and signed public GHCR release artifacts + OCI Helm chart (<code>52958826697</code>) are live &mdash; see the <a href="https://github.com/av-elier/kworkerd/blob/main/docs/migration.md">migration</a>, <a href="https://github.com/av-elier/kworkerd/blob/main/docs/homelab.md">homelab</a>, and <a href="https://github.com/av-elier/kworkerd/blob/main/docs/r9-private-egress-spike.md">R9 private-egress spike</a> guides. A live app-repo caller run of <code>release-oci-bundle.yml</code>, real <code>gs://</code> GCS e2e, and EKS Pod Identity / GKE Workload Identity verification (<code>R7</code>) remain pending cloud/app setup.</p>
+              <p><code>v0.4.0</code> (<code>8efcbce</code>) CI (<code>11/11</code>, <code>52952777739</code>) and signed public GHCR release artifacts + OCI Helm chart (<code>52958826697</code>) are live &mdash; see the <a href="https://github.com/av-elier/kworkerd/blob/main/docs/migration.md">migration</a>, <a href="https://github.com/av-elier/kworkerd/blob/main/docs/homelab.md">homelab</a>, and <a href="https://github.com/av-elier/kworkerd/blob/main/docs/r9-private-egress-spike.md">R9 private-egress spike</a> guides. Live caller runs of <code>release-oci-bundle.yml</code> &amp; <code>preview-worker.yml</code>, real <code>gs://</code> GCS e2e, and EKS Pod Identity / GKE Workload Identity verification (<code>R7</code>) remain pending cloud/app setup.</p>
             </li>
           </ul>
         </aside>
@@ -1020,11 +1139,11 @@ sha256sum -c SHA256SUMS.txt</code></pre>
 
     <div class="expansion-joint" aria-hidden="true"></div>
 
-    <!-- §05 DOCUMENTATION INDEX -->
-    <section id="docs" class="section section-alt" aria-labelledby="docs-heading">
+    <!-- §06 DOCUMENTATION INDEX -->
+    <section id="docs" class="section" aria-labelledby="docs-heading">
       <div class="container">
         <header class="section-head">
-          <p class="section-index">&sect;05 // DOCUMENTATION INDEX</p>
+          <p class="section-index">&sect;06 // DOCUMENTATION INDEX</p>
           <h2 id="docs-heading">Repository Specifications &amp; Runbooks</h2>
           <p class="section-lead">
             Every claim, field rule, alert runbook, and open post-<code>v0.1.0</code> engineering gap lives alongside the code in versioned Markdown.
@@ -1065,7 +1184,7 @@ sha256sum -c SHA256SUMS.txt</code></pre>
               <span class="doc-file">security.md</span>
             </div>
             <h3>Security &amp; Trust Model</h3>
-            <p><code>ClusterStore</code> boundaries, RBAC posture, dual-resource <code>ValidatingAdmissionPolicy</code> + <code>storeUID</code>, PSS, and supply chain.</p>
+            <p><code>ClusterStore</code> boundaries, RBAC posture (incl. <code>workers: delete</code>), opt-in VAP guardrails + <code>storeUID</code>, PSS, and supply chain.</p>
           </a>
 
           <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/production-readiness.md">
@@ -1083,7 +1202,7 @@ sha256sum -c SHA256SUMS.txt</code></pre>
               <span class="doc-file">api-reference.md</span>
             </div>
             <h3>API Reference (<code>v1alpha1</code>)</h3>
-            <p>Complete CRD field contract, CEL validation rules, status conditions, and reason vocabulary.</p>
+            <p>Complete CRD field contract (incl. <code>spec.route</code> &amp; <code>spec.lifecycle</code>), CEL rules, 31 manager flags, conditions, and reasons.</p>
           </a>
 
           <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/architecture.md">
@@ -1092,7 +1211,7 @@ sha256sum -c SHA256SUMS.txt</code></pre>
               <span class="doc-file">architecture.md</span>
             </div>
             <h3>System Architecture</h3>
-            <p>Top-down design over <code>workerd</code> clusters, OCI staging, graceful DO handoff, and trust boundaries.</p>
+            <p>Top-down design over <code>workerd</code> clusters, OCI staging, platform-vs-CI preview split, DO handoff, and trust boundaries.</p>
           </a>
 
           <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/roadmap.md">
@@ -1101,7 +1220,7 @@ sha256sum -c SHA256SUMS.txt</code></pre>
               <span class="doc-file">roadmap.md</span>
             </div>
             <h3>Roadmap (<code>v0.2.0 &rarr; v1.0.0</code>)</h3>
-            <p>Post-<code>v0.1.0</code> Blocks 10&ndash;14 covering day-2 reliability, scale, channels, ImageVolume, and <code>v1beta1</code>.</p>
+            <p>Post-<code>v0.1.0</code> Blocks 10&ndash;15 covering day-2 reliability, fleet safety, routes &amp; previews (<code>14A</code>), Dev-Loop CLI (<code>14B</code>), and <code>v1beta1</code> (<code>15</code>).</p>
           </a>
 
           <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/design-system.md">

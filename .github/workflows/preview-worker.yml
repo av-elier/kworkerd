@@ -239,7 +239,7 @@ jobs:
             fi
           fi
           IS_FORK="false"
-          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${HEAD_REPO}" ] && [ "${HEAD_REPO}" != "${BASE_REPO}" ]; then
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ "${HEAD_REPO}" != "${BASE_REPO}" ]; then
             IS_FORK="true"
           fi
           if ! printf '%s' "${COMMIT_SHA}" | LC_ALL=C grep -Eq '^[a-f0-9]{40}$'; then
@@ -255,7 +255,7 @@ jobs:
             echo "image_repo=${INPUT_IMAGE}"
           } >> "${GITHUB_OUTPUT}"
           if [ "${IS_FORK}" = "true" ]; then
-            echo "Pull request originates from fork (${HEAD_REPO}); skipping credented push/deploy/cleanup jobs."
+            echo "Pull request originates from fork (${HEAD_REPO:-<deleted/unknown>}); skipping credented push/deploy/cleanup jobs."
           fi
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -296,7 +296,7 @@ jobs:
           fi
           cp -r "${SRC_BUNDLE}/." "${STAGE_DIR}/dist/"
           cp "${SRC_DF}" "${STAGE_DIR}/Containerfile"
-          (cd "${STAGE_DIR}" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
+          (cd "${STAGE_DIR}" && find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
           (cd "${STAGE_DIR}" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort > FILES.list)
           (cd "${STAGE_DIR}" && sha256sum -c SHA256SUMS)
 
@@ -439,6 +439,7 @@ jobs:
           PY
           kubectl --kubeconfig "${kc}" apply -f "${manifest}"
           deadline=$(( $(date +%s) + WAIT_TIMEOUT ))
+          ready=""
           preview_url=""
           while [ "$(date +%s)" -lt "${deadline}" ]; do
             ready="$(kubectl --kubeconfig "${kc}" -n "${WORKER_NS}" get worker "${WORKER_NAME}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
@@ -448,8 +449,8 @@ jobs:
             fi
             sleep 5
           done
-          if [ -z "${preview_url}" ]; then
-            echo "FATAL: preview Worker ${WORKER_NS}/${WORKER_NAME} did not report Ready=True with status.url within ${WAIT_TIMEOUT}s" >&2
+          if [ "${ready}" != "True" ] || [ -z "${preview_url}" ]; then
+            echo "FATAL: preview Worker ${WORKER_NS}/${WORKER_NAME} did not report Ready=True with status.url within ${WAIT_TIMEOUT}s (ready=${ready:-<empty>}, url_set=$([ -n "${preview_url}" ] && echo yes || echo no))" >&2
             exit 1
           fi
           {
@@ -471,7 +472,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, os, urllib.request
+          import json, os, re, urllib.request
           token = os.environ["GH_TOKEN"]
           repo = os.environ["REPO"]
           pr = os.environ["PR_NUMBER"]
@@ -480,7 +481,9 @@ jobs:
           url = os.environ["PREVIEW_URL"]
           exp = os.environ["EXPIRES_AT"]
           marker = f"<!-- kworkerd-preview:{name} -->"
-          safe_url = url.replace("<", "").replace(">", "").replace("`", "")
+          if not re.fullmatch(r"https?://[^\s<>`\\]+", url):
+              raise SystemExit(f"FATAL: refusing to post invalid preview URL: {url!r}")
+          safe_url = url
           body = "\n".join([
               marker,
               "### Ephemeral Preview Ready",

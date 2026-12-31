@@ -547,9 +547,9 @@ fi
 if [ "${SEEN_ALLOW_GWS}" -eq 1 ]; then
   check_single_line "--allowed-route-gateways" "${ALLOWED_ROUTE_GATEWAYS}"
 fi
-python3 - "${DEFAULT_GATEWAY}" "${DEFAULT_GATEWAY_SECTION}" "${DEFAULT_ROUTE_DOMAIN}" "${DEFAULT_ROUTE_SCHEME}" "${ALLOWED_ROUTE_DOMAINS}" "${ALLOWED_ROUTE_GATEWAYS}" <<'PY'
+python3 - "${DEFAULT_GATEWAY}" "${DEFAULT_GATEWAY_SECTION}" "${DEFAULT_ROUTE_DOMAIN}" "${DEFAULT_ROUTE_SCHEME}" "${SEEN_DEF_SCHEME}" "${ALLOWED_ROUTE_DOMAINS}" "${ALLOWED_ROUTE_GATEWAYS}" <<'PY'
 import re, sys
-def_gw, def_sec, def_dom, def_scheme, allow_doms, allow_gws = sys.argv[1:7]
+def_gw, def_sec, def_dom, def_scheme, seen_def_scheme, allow_doms, allow_gws = sys.argv[1:8]
 label_re = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 sub_re = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$")
 def check_gw(flag, val):
@@ -581,7 +581,7 @@ if def_sec:
         raise SystemExit(f"FATAL: --default-gateway-section-name invalid: {def_sec!r}")
 if def_dom:
     check_dom("--default-route-domain", def_dom, 189)
-if def_scheme and def_scheme not in ("http", "https"):
+if (seen_def_scheme == "1" or def_scheme) and def_scheme not in ("http", "https"):
     raise SystemExit(f"FATAL: --default-route-scheme must be http or https (got {def_scheme!r})")
 if allow_doms:
     items = allow_doms.split(",")

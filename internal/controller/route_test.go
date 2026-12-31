@@ -8,8 +8,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/av-elier/kworkerd/api/v1alpha1"
 )
@@ -315,5 +321,159 @@ func TestEvaluateRouteStatusMultiParent(t *testing.T) {
 	}
 	if c := evaluateRouteStatus(live, resolved); c.Status != True {
 		t.Fatalf("both accepted = %+v", c)
+	}
+}
+
+func TestStripHTTPRoutePreservesPathlessMatches(t *testing.T) {
+	raw := newHTTPRouteUnstructured()
+	raw.SetNamespace("ns")
+	raw.SetName("header-plus-api")
+	raw.Object["spec"] = map[string]any{
+		"parentRefs": []any{map[string]any{"name": "gw"}},
+		"hostnames":  []any{"app.example.com"},
+		"rules": []any{
+			map[string]any{
+				"matches": []any{
+					map[string]any{"headers": []any{map[string]any{"name": "x-canary", "value": "1"}}},
+					map[string]any{"path": map[string]any{"type": "PathPrefix", "value": "/api"}},
+				},
+			},
+			map[string]any{
+				"backendRefs": []any{map[string]any{"name": "fallback", "port": int64(80)}},
+			},
+		},
+	}
+	strippedAny, err := stripHTTPRoute(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stripped := strippedAny.(*unstructured.Unstructured)
+	_, _, prefixes := extractHTTPRouteClaims(stripped)
+	want := []string{"/", "/api", "/"}
+	if !equality.Semantic.DeepEqual(prefixes, want) {
+		t.Fatalf("prefixes after stripHTTPRoute = %v, want %v", prefixes, want)
+	}
+}
+
+func TestCheckRouteConflictsStaleUIDFailsClosed(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	worker := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:         "ns",
+			Name:              "older-w",
+			UID:               "uid-older",
+			CreationTimestamp: metav1.NewTime(t0),
+		},
+		Spec: v1alpha1.WorkerSpec{Route: &v1alpha1.WorkerRoute{Hostnames: []string{"app.example.com"}}},
+	}
+	recreatedSibling := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:         "ns",
+			Name:              "sibling-w",
+			UID:               "uid-new",
+			CreationTimestamp: metav1.NewTime(t0.Add(time.Minute)),
+		},
+		Spec: v1alpha1.WorkerSpec{Route: &v1alpha1.WorkerRoute{Hostnames: []string{"other.example.com"}}},
+	}
+	staleRoute := newHTTPRouteUnstructured()
+	staleRoute.SetNamespace("ns")
+	staleRoute.SetName("sibling-w")
+	staleRoute.SetOwnerReferences([]metav1.OwnerReference{{
+		APIVersion: v1alpha1.GroupVersion.String(),
+		Kind:       "Worker",
+		Name:       "sibling-w",
+		UID:        "uid-predecessor",
+		Controller: ptr.To(true),
+	}})
+	staleRoute.Object["spec"] = map[string]any{
+		"parentRefs": []any{map[string]any{"name": "gw", "namespace": "gw-ns"}},
+		"hostnames":  []any{"app.example.com"},
+		"rules":      []any{map[string]any{"matches": []any{map[string]any{"path": map[string]any{"type": "PathPrefix", "value": "/"}}}}},
+	}
+	fc := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithIndex(&v1alpha1.Worker{}, RouteHostIndex, func(obj ctrlclient.Object) []string {
+			return workerRouteIndexKeys(obj.(*v1alpha1.Worker), "")
+		}).
+		WithObjects(worker, recreatedSibling, staleRoute).
+		Build()
+	r := &WorkerReconciler{client: fc, direct: fc}
+	resolved := resolvedRoute{
+		hostnames:  []string{"app.example.com"},
+		parentRefs: []resolvedParentRef{{namespace: "gw-ns", name: "gw"}},
+		pathPrefix: "/",
+	}
+	cond, err := r.checkRouteConflicts(t.Context(), worker, resolved)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cond == nil || cond.Reason != ReasonRouteHostConflict || !strings.Contains(cond.Message, "foreign HTTPRoute") {
+		t.Fatalf("stale-UID conflict = %+v, want RouteHostConflict citing foreign HTTPRoute", cond)
+	}
+}
+
+func TestRouteHandlersEnqueueOldAndNewHostnamesOnUpdate(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	wOld := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "waiter-old"},
+		Spec:       v1alpha1.WorkerSpec{Route: &v1alpha1.WorkerRoute{Hostnames: []string{"old.example.com"}}},
+	}
+	wNew := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "waiter-new"},
+		Spec:       v1alpha1.WorkerSpec{Route: &v1alpha1.WorkerRoute{Hostnames: []string{"new.example.com"}}},
+	}
+	mover := &v1alpha1.Worker{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "mover"},
+		Spec:       v1alpha1.WorkerSpec{Route: &v1alpha1.WorkerRoute{Hostnames: []string{"old.example.com"}}},
+	}
+	fc := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithIndex(&v1alpha1.Worker{}, RouteHostIndex, func(obj ctrlclient.Object) []string {
+			return workerRouteIndexKeys(obj.(*v1alpha1.Worker), "")
+		}).
+		WithObjects(wOld, wNew, mover).
+		Build()
+
+	drain := func(q workqueue.TypedRateLimitingInterface[reconcile.Request]) map[types.NamespacedName]bool {
+		got := map[types.NamespacedName]bool{}
+		for q.Len() > 0 {
+			item, _ := q.Get()
+			got[item.NamespacedName] = true
+			q.Done(item)
+		}
+		return got
+	}
+
+	// 1. HTTPRoute Update moving from old.example.com -> new.example.com wakes both.
+	rOld := newHTTPRouteUnstructured()
+	rOld.SetNamespace("ns")
+	rOld.SetName("foreign")
+	rOld.Object["spec"] = map[string]any{"hostnames": []any{"old.example.com"}}
+	rNew := rOld.DeepCopy()
+	rNew.Object["spec"] = map[string]any{"hostnames": []any{"new.example.com"}}
+	q1 := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+	defer q1.ShutDown()
+	httpRouteToWorkers(fc).Update(t.Context(), event.TypedUpdateEvent[*unstructured.Unstructured]{ObjectOld: rOld, ObjectNew: rNew}, q1)
+	got1 := drain(q1)
+	if !got1[types.NamespacedName{Namespace: "ns", Name: "waiter-old"}] || !got1[types.NamespacedName{Namespace: "ns", Name: "waiter-new"}] {
+		t.Fatalf("httpRouteToWorkers Update enqueued %v, want waiter-old and waiter-new", got1)
+	}
+
+	// 2. Sibling Worker Update moving from old.example.com -> new.example.com wakes both siblings.
+	moverNew := mover.DeepCopy()
+	moverNew.Spec.Route = &v1alpha1.WorkerRoute{Hostnames: []string{"new.example.com"}}
+	q2 := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+	defer q2.ShutDown()
+	routeWorkerToSiblings(fc, "").Update(t.Context(), event.TypedUpdateEvent[ctrlclient.Object]{ObjectOld: mover, ObjectNew: moverNew}, q2)
+	got2 := drain(q2)
+	if !got2[types.NamespacedName{Namespace: "ns", Name: "waiter-old"}] || !got2[types.NamespacedName{Namespace: "ns", Name: "waiter-new"}] || got2[types.NamespacedName{Namespace: "ns", Name: "mover"}] {
+		t.Fatalf("routeWorkerToSiblings Update enqueued %v, want waiter-old and waiter-new (not mover)", got2)
 	}
 }

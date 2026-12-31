@@ -12,6 +12,7 @@
 | **Secret handling** | Manual Secret mounting & env-var naming discipline | Native bare-`<NAME>` Secrets Store injection + RAM-only `emptyDir` (`medium: Memory`) `/app` overlays; zero secrets written to disk or the bucket |
 | **Security defaults** | Hand-rolled per-app `NetworkPolicy`, `PDB`, `ClusterKey`, PSS | Auto-generated 32-byte `WORKERD_CLUSTER_KEY`, auto-`NetworkPolicy` isolating unencrypted `:7000`, auto-`PDB` (`replicas >= 2`), `restricted` PSS (`UID 65532`), optional `runtimeClassName` (gVisor/Kata) |
 | **Bucket isolation & cleanup** | Manual prefix discipline and manual deletion | Namespace-jailed `<bucket>/<namespace>/<name>/` prefixes + opt-in paginated `Purge` `Job` with `foregroundDeletion` guard |
+| **Ephemeral stateful previews** | Hand-rolled `HTTPRoute` + CronJob cleanup scripts | Opt-in `spec.route → status.url` + PR-agnostic `spec.lifecycle` TTL/expiry + `Purge` + fork-safe [`preview-worker.yml`](../.github/workflows/preview-worker.yml) (`v0.5.0-prep`) |
 | **Developer ergonomics** | Copy-paste `Deployment`/`Service`/`Secret`/`NetworkPolicy`/`PDB` YAML | Production digest-pinned OCI `Worker`, or 12-line inline ESM JS `Worker` for glue services |
 
 ## Architecture at a Glance

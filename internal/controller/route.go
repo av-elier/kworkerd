@@ -403,6 +403,11 @@ func (r *WorkerReconciler) checkRouteConflicts(ctx context.Context, worker *v1al
 			if err != nil {
 				return nil, fmt.Errorf("reading sibling Worker %s/%s: %w", live.GetNamespace(), ref.Name, err)
 			}
+			if other.GetUID() != ref.UID {
+				// Stale route left by a deleted predecessor with the same name:
+				// treat it as foreign (fail closed).
+				return conflict(fmt.Sprintf("route (%s, %s, %s) conflicts with foreign HTTPRoute %s/%s", hitGW, hitHost, hitPrefix, live.GetNamespace(), live.GetName()))
+			}
 			if other.GetDeletionTimestamp() != nil || other.Spec.Route == nil {
 				continue
 			}

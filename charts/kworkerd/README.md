@@ -3,7 +3,7 @@
 The official Helm chart for [kworkerd](https://github.com/av-elier/kworkerd), the
 Kubernetes controller that runs Cloudflare `workerd` fleets on `Worker` custom
 resources. The chart mirrors [`config/`](../../config) structurally 1:1 and covers
-all 25 `cmd/manager` flags through named values — there is deliberately **no raw
+all 31 `cmd/manager` flags through named values — there is deliberately **no raw
 `extraArgs` escape hatch**, and `values.schema.json` is closed
 (`additionalProperties: false` on the root and every nested object).
 
@@ -122,8 +122,10 @@ the `ServiceMonitor` and `PrometheusRule` of `config/monitoring/` (they require 
 - `security.validatingAdmissionPolicy.enabled: true` renders the controller
   `ValidatingAdmissionPolicy` + `Binding` of `config/security/`: it denies the
   controller service account updates that change the spec, labels, annotations, or
-  ownerReferences of Workers and ClusterStores. This is an accidental-patch and
-  audit guardrail — defense in depth, **not** a security boundary.
+  ownerReferences of Workers and ClusterStores, and adds
+  `kworkerd-controller-lifecycle-delete` blocking controller deletes of Workers
+  without `spec.lifecycle`. Because CEL has no `now()`, both are accidental-patch/delete
+  and audit guardrails — defense in depth, **not** a security boundary.
 - `security.tenantAnnotationsPolicy.enabled: true` renders the tenant-annotation
   guardrail: only `security.tenantAnnotationsPolicy.adminGroups` (for example
   `["system:masters"]`) may set, change, or remove
@@ -155,6 +157,7 @@ See [`values.yaml`](values.yaml) for the annotated defaults and
 | `healthProbeBindAddress` / `pprofBindAddress` / `logLevel` | `:8081` / `""` / `info` | probes (`"0"` disables them and omits the probe + port), pprof (loopback only), log level |
 | `registryCA.{configMap,key}` | `""`, `ca.crt` | PEM CA bundle for OCI registry pulls |
 | `allowedBearerRealms` | `[]` | at most 32 `https://` Bearer token realms (`http://` only with `allowHttpRegistry: true`, which then refuses `https://`); no wildcards, userinfo, commas, percent-encoding, query, or fragment |
+| `route.{defaultGateway,defaultGatewaySectionName,defaultDomain,defaultScheme,allowedDomains,allowedGateways}` | `""`, `""`, `""`, `https`, `[]`, `[]` | Gateway API `HTTPRoute` defaults and allowlists (`defaultDomain` max 189 chars; `allowedDomains` / `allowedGateways` max 32 entries) |
 | `serviceAccount.name` | `kworkerd-controller` | templated into the Deployment, bindings, and VAP matchConditions |
 | `namespace.create` | `false` | render the release + credentials namespaces (else use `--create-namespace`) |
 | `crds.{install,keep}` | `true`, `true` | render the CRDs / stamp `helm.sh/resource-policy: keep` |

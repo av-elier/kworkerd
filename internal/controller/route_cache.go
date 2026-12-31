@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -161,7 +162,9 @@ func stripHTTPRoute(object any) (any, error) {
 					continue
 				}
 				rawMatches, ok := rm["matches"].([]any)
-				if !ok {
+				if !ok || len(rawMatches) == 0 {
+					// Keep path-less rules so conflict checks treat them as PathPrefix /.
+					trimmedRules = append(trimmedRules, map[string]any{"matches": []any{}})
 					continue
 				}
 				trimmedMatches := make([]any, 0, len(rawMatches))
@@ -172,11 +175,12 @@ func stripHTTPRoute(object any) (any, error) {
 					}
 					if p, ok := mm["path"]; ok {
 						trimmedMatches = append(trimmedMatches, map[string]any{"path": p})
+					} else {
+						// Header/query-only matches default to PathPrefix / in Gateway API.
+						trimmedMatches = append(trimmedMatches, map[string]any{})
 					}
 				}
-				if len(trimmedMatches) > 0 {
-					trimmedRules = append(trimmedRules, map[string]any{"matches": trimmedMatches})
-				}
+				trimmedRules = append(trimmedRules, map[string]any{"matches": trimmedMatches})
 			}
 			if len(trimmedRules) > 0 {
 				trimmedSpec["rules"] = trimmedRules
@@ -257,14 +261,18 @@ func httpRouteChangedPredicate(onChildDelete func(ns, workerName, kind, objName 
 }
 
 // httpRouteToWorkers enqueues the owning Worker (if any) and every Worker
-// sharing a hostname with the changed HTTPRoute via RouteHostIndex.
-func httpRouteToWorkers(reader ctrlclient.Reader) handler.TypedMapFunc[*unstructured.Unstructured, reconcile.Request] {
-	return func(ctx context.Context, obj *unstructured.Unstructured) []reconcile.Request {
-		requests, seen := []reconcile.Request{}, map[types.NamespacedName]bool{}
+// sharing a hostname with the changed HTTPRoute via RouteHostIndex. On Update,
+// both old and new hostnames are enqueued so conflict releases wake blocked
+// Workers immediately.
+func httpRouteToWorkers(reader ctrlclient.Reader) handler.TypedEventHandler[*unstructured.Unstructured, reconcile.Request] {
+	mapOne := func(ctx context.Context, obj *unstructured.Unstructured, seen map[types.NamespacedName]bool, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+		if obj == nil {
+			return
+		}
 		add := func(nn types.NamespacedName) {
 			if !seen[nn] {
 				seen[nn] = true
-				requests = append(requests, reconcile.Request{NamespacedName: nn})
+				q.Add(reconcile.Request{NamespacedName: nn})
 			}
 		}
 		if ref, ok := isOwnedByWorker(obj); ok {
@@ -279,7 +287,22 @@ func httpRouteToWorkers(reader ctrlclient.Reader) handler.TypedMapFunc[*unstruct
 				}
 			}
 		}
-		return requests
+	}
+	return handler.TypedFuncs[*unstructured.Unstructured, reconcile.Request]{
+		CreateFunc: func(ctx context.Context, e event.TypedCreateEvent[*unstructured.Unstructured], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			mapOne(ctx, e.Object, map[types.NamespacedName]bool{}, q)
+		},
+		UpdateFunc: func(ctx context.Context, e event.TypedUpdateEvent[*unstructured.Unstructured], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			seen := map[types.NamespacedName]bool{}
+			mapOne(ctx, e.ObjectOld, seen, q)
+			mapOne(ctx, e.ObjectNew, seen, q)
+		},
+		DeleteFunc: func(ctx context.Context, e event.TypedDeleteEvent[*unstructured.Unstructured], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			mapOne(ctx, e.Object, map[types.NamespacedName]bool{}, q)
+		},
+		GenericFunc: func(ctx context.Context, e event.TypedGenericEvent[*unstructured.Unstructured], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			mapOne(ctx, e.Object, map[types.NamespacedName]bool{}, q)
+		},
 	}
 }
 
@@ -317,15 +340,16 @@ func workerRouteChangedPredicate() predicate.TypedPredicate[ctrlclient.Object] {
 }
 
 // routeWorkerToSiblings maps a Worker whose spec.route changed/deleted to
-// sibling Workers claiming the same hostname(s) via RouteHostIndex.
-func routeWorkerToSiblings(reader ctrlclient.Reader, defaultRouteDomain string) handler.TypedMapFunc[ctrlclient.Object, reconcile.Request] {
-	return func(ctx context.Context, obj ctrlclient.Object) []reconcile.Request {
+// sibling Workers claiming the same hostname(s) via RouteHostIndex. On Update,
+// both old and new hostnames are enqueued so conflict releases wake blocked
+// siblings immediately.
+func routeWorkerToSiblings(reader ctrlclient.Reader, defaultRouteDomain string) handler.TypedEventHandler[ctrlclient.Object, reconcile.Request] {
+	mapOne := func(ctx context.Context, obj ctrlclient.Object, seen map[types.NamespacedName]bool, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
 		w, ok := obj.(*v1alpha1.Worker)
-		if !ok {
-			return nil
+		if !ok || w == nil {
+			return
 		}
 		hosts := workerRouteIndexKeys(w, defaultRouteDomain)
-		requests, seen := []reconcile.Request{}, map[types.NamespacedName]bool{}
 		for _, host := range hosts {
 			list := &v1alpha1.WorkerList{}
 			if err := reader.List(ctx, list, ctrlclient.MatchingFields{RouteHostIndex: host}); err != nil {
@@ -339,11 +363,26 @@ func routeWorkerToSiblings(reader ctrlclient.Reader, defaultRouteDomain string) 
 				}
 				if !seen[nn] {
 					seen[nn] = true
-					requests = append(requests, reconcile.Request{NamespacedName: nn})
+					q.Add(reconcile.Request{NamespacedName: nn})
 				}
 			}
 		}
-		return requests
+	}
+	return handler.TypedFuncs[ctrlclient.Object, reconcile.Request]{
+		CreateFunc: func(ctx context.Context, e event.TypedCreateEvent[ctrlclient.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			mapOne(ctx, e.Object, map[types.NamespacedName]bool{}, q)
+		},
+		UpdateFunc: func(ctx context.Context, e event.TypedUpdateEvent[ctrlclient.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			seen := map[types.NamespacedName]bool{}
+			mapOne(ctx, e.ObjectOld, seen, q)
+			mapOne(ctx, e.ObjectNew, seen, q)
+		},
+		DeleteFunc: func(ctx context.Context, e event.TypedDeleteEvent[ctrlclient.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			mapOne(ctx, e.Object, map[types.NamespacedName]bool{}, q)
+		},
+		GenericFunc: func(ctx context.Context, e event.TypedGenericEvent[ctrlclient.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			mapOne(ctx, e.Object, map[types.NamespacedName]bool{}, q)
+		},
 	}
 }
 

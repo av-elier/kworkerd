@@ -267,7 +267,9 @@ func TestE2ELifecycleTTLPurge(t *testing.T) {
 	}
 	t.Log("lifecycle_ttl_purge_ok=yes")
 
-	// 2. Worker with expiresAt extended mid-life is NOT deleted prematurely.
+	// 2. Verify extending expiresAt propagates the new UTC timestamp into
+	// status.expiresAt (survival past the original deadline is asserted
+	// deterministically via clock injection in lifecycle_envtest_test.go).
 	now := time.Now().UTC()
 	extW := inlineWorker(ns, "ttl-extend-w", "e2e-ttl-store", 1, helloInlineCode)
 	extW.Spec.Lifecycle = &v1alpha1.WorkerLifecycle{ExpiresAt: ptr.To(now.Add(2 * time.Minute).Format(time.RFC3339))}

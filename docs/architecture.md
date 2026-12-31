@@ -16,11 +16,13 @@ flowchart TB
   OP --> DEP["Deployment: {name}<br/>initContainer stages /app (tmpfs) -> cloudflare/workerd<br/>maxSurge=1, maxUnavailable=0, auto PDB + topologySpread"]
   OP --> SVC["Service: {name} (ClusterIP)<br/>HTTP :80 -> :8787"]
   OP --> NP["NetworkPolicy: {name}-cluster<br/>isolates :7000 to fleet pods + scopes :8787"]
+  OP -.->|"optional spec.route"| RT["HTTPRoute: {name}<br/>(Gateway API, when CRDs installed)"]
 
   KEY -.->|"mounted read-only"| DEP
   DEP <-->|"CAS leases, DO leader/logs/snapshots (v1/)"| OBJ["Object Storage Bucket<br/>{bucket}/{ns}/{name}/"]
   DEP <-->|"HMAC-authenticated cluster RPC :7000"| DEP
-  GW["User Gateway API HTTPRoute / Ingress<br/>(TLS + Host Routing)"] --> SVC --> DEP
+  RT --> SVC
+  GW["User Gateway / Ingress<br/>(TLS + Host Routing)"] --> RT --> SVC --> DEP
 ```
 
 ### Non-Negotiable Invariants
@@ -68,6 +70,7 @@ Every `Worker` reconciles the following owned resources in its own namespace (wi
 | `Secret` *(only if `credentialsSecretRef` set)* | `<name>-store-creds` | Projection of `ClusterStore.spec.credentialsSecretRef` into the namespace of the `Worker`, which owns it: the key `credentials` holds the file the pods read (mounted as `AWS_CREDENTIALS_FILE` for `s3://` or `GOOGLE_APPLICATION_CREDENTIALS` at `/var/run/kworkerd/gcp/credentials.json` for `gs://`). On the `Deployment` pod template, `s3://` credential rotations are not annotated (`workerd` auto-reloads `AWS_CREDENTIALS_FILE` without restart); `gs://` rotations are annotated as `kworkerd.io/store-creds-revision`. It is removed when the store holds no credentials or the namespace is no longer admitted. |
 | `ConfigMap` *(only if `caBundleConfigMapRef` set)* | `<name>-store-ca` | Projection of `ClusterStore.spec.caBundleConfigMapRef` into the namespace of the `Worker`, which owns it: the key `ca.crt` holds the PEM, mounted at `SSL_CERT_FILE`. Its independent revision is annotated onto the `Deployment` pod template as `kworkerd.io/store-ca-revision`, so rotating the CA bundle triggers a rolling update without being affected by `s3://` credential rotations. |
 | `Job` *(only on `Purge` deletion)* | `<name>-purge` | Deterministic cleanup Job executed after scaling the `Deployment` to `0`, deleting objects strictly under `status.bucketPrefix`. |
+| `HTTPRoute` *(only when `spec.route` set & Gateway CRDs installed)* | `<name>` | Managed Gateway API `gateway.networking.k8s.io/v1` route (unstructured, zero new `go.mod` deps) targeting `Service/<name>:80`, reconciled after `Service`+`Deployment` SSA through a leader-only sanitizing `HTTPRouteCache` with `ForeignObject` and exact conflict guards. |
 
 ### Pod Runtime Wiring
 
@@ -194,3 +197,17 @@ Published in **`v0.3.0`** (`b022f81`, `release.yml` `52715144452`):
 - **`13.3` OCI Helm chart (`charts/kworkerd/`)**: all 25 flags, closed `values.schema.json`, `values-ha.yaml` / `values-small-cluster.yaml`, templated CRDs (`crds.install`/`crds.keep`) synced by `hack/manifests.sh`, 19 `TestHelmParity` tests on Helm `v3.19.0`, and `release.yml` publication + Cosign signing to `oci://ghcr.io/<owner>/charts/kworkerd`.
 - **`13.4` offline `kworkerd-stager check`, isolated 3-job multi-registry `release-oci-bundle.yml` & migration fixtures**: `internal/stager/check.go` (`os.Root` + `Lstat`, sorted known-unsupported keys; `stage` keeps first-key stderr), `build -> push-* -> pin-*` isolation (57 guard tests), and `examples/migrations/`.
 - **`13.5` `ImageVolume` (`1.33+`) spike**: [spikes/imagevolume-1.33.md](spikes/imagevolume-1.33.md) (conditional GO for `v0.5.0` Option A only; zero `ImageVolume` code in `v0.4.0`).
+
+## 8. Block 14A (`v0.5.0-prep`) Additions — Routing & Platform vs. CI Preview Split
+
+Block `14A` (`feat/routes-and-ephemeral-previews`, targeting joint release `v0.5.0` alongside Block `14B` Dev-Loop CLI; `ContractVersion` stays `6`) adds strictly additive `v1alpha1` primitives with an explicit architectural boundary separating **platform lifecycle primitives** from **PR/VCS integration**:
+
+- **Platform layer (inside operator & CRD, 100% PR-agnostic):**
+  - **Optional `spec.route` → `status.url`:** manages a standard Gateway API `HTTPRoute` targeting `Service/<name>:80` with cluster defaults (`--default-gateway`, `--default-gateway-section-name`, `--default-route-domain` [capped at 189 chars so `<50>-<12>.<domain> <= 253`], `--default-route-scheme`, `--allowed-route-domains`, `--allowed-route-gateways`). Fails closed as `GatewayAPINotInstalled` when CRDs are absent (15s TTL direct discovery re-probe bypassing `RESTMapper` negative cache). Uses a dedicated leader-only sanitizing `HTTPRouteCache` (strips annotations/managedFields/filters/backendRefs, retains `ObjectMeta` incl. `ownerReferences`/`creationTimestamp`, `spec.{parentRefs,hostnames,rules[].matches[].path}`, `status.parents`; filters `IsInInitialList`, resync no-ops, and foreign status-only updates). Conflict check enforces exact `(gateway, overlapping listener, hostname, pathPrefix)` exclusivity (different prefixes coexist; foreign routes always win; Worker-vs-Worker tie-break is oldest `creationTimestamp` then `namespace/name`).
+  - **`Worker.status.url` contract (shared with Block `14B` CLI):** canonical `<scheme>://<hostnames[0]>[<pathPrefix-if-not-root>]` (no trailing `/`), written at `HTTPRoute` SSA apply (before `Accepted=True`), retained on later route errors while `spec.route` stays set, and cleared when `spec.route == nil`. Wait for `Ready=True` (not `status.url` presence alone) before serving traffic.
+  - **Declarative `spec.lifecycle` (`ttlAfterCreated` or `expiresAt`, mutually exclusive):** mirrors normalized UTC expiry into `status.expiresAt` (`Expires` printcolumn). Evaluated at the top of `Reconcile` after authoritative `direct.Get` with `DeletionTimestamp` skip; leader-only UID+RV-preconditioned background `Delete` honors `spec.storage.deletionPolicy` (`Purge` removes D1/KV/R2/DO/telemetry). Requeue capped at 24h (`RequeueAfter == 0` preserved when unset); NTP-synced leader clock required.
+  - **Why this split:** the same primitives serve PR previews, CI integration tests, demos, QA environments, and AI-agent sandboxes without coupling Kubernetes CRDs to GitHub/GitLab concepts.
+- **CI / application layer (outside the operator):**
+  - `.github/workflows/preview-worker.yml` + `examples/pr-previews/{README.md,preview-rbac.yaml,worker-preview.yaml,pr-preview.yml}` map `pull_request` (`opened`/`synchronize`/`reopened`/`closed`) to deploying an ephemeral `Worker` (`deletionPolicy: Purge`, `replicas: 1`, `spec.route: {}`, refreshed `expiresAt`), waiting for `Ready=True`, posting a sticky PR comment, and deleting with `cancel-in-progress: false` on close. Fork PRs are skipped with zero `pull_request_target` and zero bucket credentials in CI.
+  - **GitOps vs. CI:** use `ttlAfterCreated` for GitOps-managed ephemeral Workers; `expiresAt` suits CI pushes that refresh expiry on `synchronize` (a past `expiresAt` left in a GitOps repo with auto-sync enabled causes a recreate/delete loop).
+- **Observability:** 31 manager flags (6 route flags added), 10 custom `kworkerd_*` metrics (`kworkerd_worker_route_ready`, `kworkerd_worker_expired_total`), and 4 Event reasons (`RouteConfigured`, `RouteIngressBlocked`, `GatewayAPINotInstalled`, `WorkerExpired`).

@@ -2,6 +2,27 @@
 
 All notable changes to `kworkerd` are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] — Block 14A (`v0.5.0-prep`, branch `feat/routes-and-ephemeral-previews`)
+
+Targets joint release **`v0.5.0`** alongside Block `14B` (Dev-Loop CLI). Strictly additive `v1alpha1` changes; **`ContractVersion` stays `6`**. `charts/kworkerd/Chart.yaml` remains `0.4.0` until tag-time release (`release.yml` injects `--version` / `--app-version`).
+
+### Added
+- **Optional `spec.route` → `status.url` (Gateway API `HTTPRoute`):** zero new `go.mod` dependencies (`unstructured.Unstructured`). Reconciles `HTTPRoute` targeting `Service/<name>:80` with cluster defaults and allowlists (`--default-gateway`, `--default-gateway-section-name`, `--default-route-domain` [max `189` chars], `--default-route-scheme`, `--allowed-route-domains`, `--allowed-route-gateways` — **31 manager flags** total in `docs/api-reference.md §8`), leader-only sanitizing `HTTPRouteCache`, 15s TTL direct discovery re-probe when CRDs are absent (`RouteReady=False/GatewayAPINotInstalled`), exact `(gateway, overlapping listener, hostname, pathPrefix)` conflict guard, `URL` printcolumn (`kubectl get wk`), `RouteReady` condition + `Ready` derivation after `FleetAvailable`, `kworkerd_worker_route_ready` gauge, and `RouteConfigured` / `RouteIngressBlocked` / `GatewayAPINotInstalled` Events.
+- **PR-agnostic `spec.lifecycle` TTL / expiry:** mutually exclusive `ttlAfterCreated` (GitOps-friendly, `1m..8760h` controller range) or `expiresAt` (RFC 3339, offsets normalized to UTC, CI-friendly) mirrored to `status.expiresAt` (`Expires` printcolumn). Leader-only UID+RV-preconditioned background `Delete` honors `spec.storage.deletionPolicy` (`Purge` removes D1/KV/R2/DO/telemetry). Adds `kworkerd_worker_expired_total` counter (**10 custom `kworkerd_*` metrics** total) and `WorkerExpired` Event.
+- **Opt-in admission guardrails:** `kworkerd-controller-lifecycle-delete` in [`config/security/validatingadmissionpolicy.yaml`](config/security/validatingadmissionpolicy.yaml) (must be paired with `kworkerd-controller-immutable-spec`; CEL has no `now()`), plus standalone [`config/security/tenant-lifecycle-policy.yaml`](config/security/tenant-lifecycle-policy.yaml) for `kworkerd.io/ephemeral: "true"` namespaces.
+- **Reusable PR-preview workflow & examples:** fork-safe [`.github/workflows/preview-worker.yml`](.github/workflows/preview-worker.yml) (zero `pull_request_target`, zero bucket creds, SHA-pinned actions, `cancel-in-progress: false`, SHA-256 manifest verification before login, sticky comment) + [`examples/pr-previews/`](examples/pr-previews/README.md) + `hack/test-preview-workflow.sh`.
+- **Helm & `render-install.sh` parity:** all 6 route flags added to `charts/kworkerd/` (closed `values.schema.json` with `maxLength: 189`) and `hack/render-install.sh`.
+
+### Changed
+- **RBAC (`config/rbac/role.yaml`):** adds `workers: delete` (for `spec.lifecycle` expiry deletion; default-granted while VAP stays opt-in) and cluster-wide `gateway.networking.k8s.io/httproutes` (`create;delete;get;list;patch;watch`; `update` refused).
+- **`kubectl get wk` output:** adds `URL` and `Expires` printcolumns for all Workers (blank for `v0.4.0` objects); positional-column scripts should switch to `-o jsonpath`/`-o json`.
+
+### Upgrade Notes (`v0.4.0` → `v0.5.0-prep`)
+- **CRDs first (`--server-side`) — do NOT downgrade CRDs afterward:** rolling the `Worker` CRD back to `v0.4.0` prunes `spec.route`, `spec.lifecycle`, `status.url`, and `status.expiresAt` from stored objects.
+- **RBAC:** apply updated `config/rbac/role.yaml` (or Helm upgrade) so `workers: delete` and `httproutes` rules are present before enabling `spec.route` or `spec.lifecycle`.
+- **Optional VAP (`1.30+`):** enable `security.validatingAdmissionPolicy.enabled=true` (or apply `config/security/`) to activate both `immutable-spec` and `lifecycle-delete` guardrails.
+- **Backward compatibility:** omitting `spec.route` and `spec.lifecycle` preserves `v0.4.0` behavior (`RouteReady` absent, no `HTTPRoute`, `RequeueAfter == 0`).
+
 ## [v0.4.0] — 2026-12-31 (`8efcbce`)
 
 Block 13 (`M10`) delivers GitOps-safe fleet operations, defense-in-depth admission & purge pinning, a Cosign-signed OCI Helm chart, offline bundle validation, and an isolated 3-job multi-registry release workflow — across Kubernetes `1.28–1.35` with **`ContractVersion` staying `6`** and **`config/rbac/role.yaml` unchanged**. **Published on GitHub Releases & GHCR (`release.yml` `52958826697`, `ci.yml` `52952777739` 11/11, `pages.yml` `52952777830` 2/2).**

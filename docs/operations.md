@@ -105,7 +105,7 @@ If a previously valid `optional: true` `configMapRef`/`secretRef` (or any ref) i
 
 **Controller concurrency (`--worker-concurrency` / `--store-concurrency`):** Both default to **`4`** (up from `1` in `v0.1.0`, valid range `1..64`), eliminating head-of-line blocking behind slow bucket probes at the cost of up to ~4× worst-case parallel direct API-server requests during bursts. Pass `--worker-concurrency=1 --store-concurrency=1` on tightly constrained control planes.
 
-**`v0.3.0` runtime flags:** `--workerd-image-channels` (staged `workerd` rollout channels, §4 Channel Promotion), the HA manager default (`replicas: 2` + `RollingUpdate` + `PDB`; opt out with `hack/render-install.sh --replicas 1`), and the opt-in manager `NetworkPolicy` rendered by `--api-cidr` (dual-stack IPv4/IPv6; the default `install.yaml` omits it). `ClusterStore.spec.s3.addressingStyle` (`Auto|Path|VirtualHosted`) and the stager purge flag `--s3-addressing-style` are per-store/per-purge settings, not manager flags. See [docs/api-reference.md §8](api-reference.md#8-manager-cli-flags) for all 25 manager flags.
+**`v0.3.0` runtime flags:** `--workerd-image-channels` (staged `workerd` rollout channels, §4 Channel Promotion), the HA manager default (`replicas: 2` + `RollingUpdate` + `PDB`; opt out with `hack/render-install.sh --replicas 1`), and the opt-in manager `NetworkPolicy` rendered by `--api-cidr` (dual-stack IPv4/IPv6; the default `install.yaml` omits it). `ClusterStore.spec.s3.addressingStyle` (`Auto|Path|VirtualHosted`) and the stager purge flag `--s3-addressing-style` are per-store/per-purge settings, not manager flags. **`14A` (`v0.5.0-prep`)** adds 6 route flags (`--default-gateway`, `--default-gateway-section-name`, `--default-route-domain`, `--default-route-scheme`, `--allowed-route-domains`, `--allowed-route-gateways`). See [docs/api-reference.md §8](api-reference.md#8-manager-cli-flags) for all 31 manager flags.
 
 ## 6. Bucket Backup, Restore & Telemetry Lifecycle
 
@@ -115,20 +115,31 @@ If a previously valid `optional: true` `configMapRef`/`secretRef` (or any ref) i
 - **OTel Collector `k8sattributes` note (`v0.3.0`):** `workerd 2026-12-23` **ignores** `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` — the exported `service.name` is always the `Worker.metadata.name`, so same-named Workers in different namespaces collapse into one service. Run an OpenTelemetry Collector with the **`k8sattributes` processor** in front of your backend to enrich spans with `k8s.namespace.name` / `k8s.pod.name`, or give each environment a distinct Worker name (see [migration.md](migration.md) §5).
 - Back up only while all Writers for a `status.bucketPrefix` are scaled to `0` and leases have expired. Restore into the exact same `<bucket>/<namespace>/<name>/` prefix with `Worker` scaled to `0`, then scale back up.
 
-## 7. Custom `kworkerd_*` Metrics (shipped in `v0.3.0` / Block 12.1, fleet rollout gauges added in Block 13.2)
+## 7. Custom `kworkerd_*` Metrics (`v0.3.0` Block 12.1, `v0.4.0` Block 13.2, `v0.5.0-prep` Block 14A)
 
-The controllers emit 8 custom Prometheus metrics on the manager's metrics endpoint (default `127.0.0.1:8080`, fail-closed; expose them with the opt-in `config/monitoring/{metrics-overlay,service,servicemonitor}.yaml`):
+The controllers emit 10 custom Prometheus metrics on the manager's metrics endpoint (default `127.0.0.1:8080`, fail-closed; expose them with the opt-in `config/monitoring/{metrics-overlay,service,servicemonitor}.yaml`):
 
 | Metric | Type | Labels | Meaning |
 | :--- | :--- | :--- | :--- |
 | `kworkerd_worker_info` | gauge | `namespace`, `worker`, `store`, `channel`, `source_type` | One series per tracked Worker, always `1` |
 | `kworkerd_worker_ready` | gauge | `namespace`, `worker` | `1` when the Worker's `Ready` condition is `True` |
 | `kworkerd_worker_phase` | gauge | `namespace`, `worker`, `phase` | The current phase reads `1`, every other phase `0` |
+| `kworkerd_worker_route_ready` | gauge | `namespace`, `worker` | `1` when `spec.route` is set and `RouteReady=True`, `0` otherwise; deleted when `spec.route` is unset |
+| `kworkerd_worker_expired_total` | counter | *(none)* | Total Workers deleted upon `spec.lifecycle` expiry (pre-initialized to `0`) |
 | `kworkerd_clusterstore_bucket_reachable` | gauge | `store`, `provider` | `1` when the bucket probe passed (Workload Identity stores carry no series) |
 | `kworkerd_store_probe_duration_seconds` | histogram | `store`, `provider`, `result` | Duration of one bucket probe |
 | `kworkerd_purge_total` | counter | `result` (`succeeded`/`failed`/`skipped`) | Purge outcomes; pre-initialized to `0` so the first failure is visible |
 | `kworkerd_fleet_rollout_in_flight` | gauge | `channel` | Worker fleet rollouts currently mid-rollout, per runtime channel (`--max-concurrent-fleet-rollouts`) |
 | `kworkerd_fleet_rollout_blocked` | gauge | `channel`, `reason` (`paused`/`concurrency_limit`/`circuit_breaker`) | Worker rollouts held by the fleet rollout gate, per channel and hold reason |
+
+## 7b. Routes & Ephemeral Lifecycle Operations (`14A`, `v0.5.0-prep`)
+
+- **Installing Gateway API CRDs later:** if `spec.route` is set before Gateway API CRDs exist, the Worker reports `RouteReady=False/GatewayAPINotInstalled`. Direct discovery re-probes every `15s` and resumes automatically once CRDs appear (applying via `DynamicRESTMapper` cache-miss refresh); **restart the manager** to activate the leader-only event-driven `HTTPRouteCache` watch for instant `status.parents` updates. Conversely, uninstalling Gateway API CRDs while an active `HTTPRouteCache` watch is running causes expected reflector `Failed to watch ... HTTPRoute: the server could not find the requested resource` log lines until the CRDs return or the manager restarts.
+- **Scoped `httpIngressFrom` caveat:** `RouteIngressBlocked` fires only for explicit `httpIngressFrom: []`. A non-empty scoped allowlist that omits the Gateway data-plane pods silently blocks HTTP traffic — include the Gateway namespace/pod peer explicitly whenever `spec.route` is set.
+- **NTP & leader clock:** `spec.lifecycle` expiry runs exclusively on the leader and compares against the leader's wall clock (requeue capped at `24h`). Keep cluster nodes NTP-synced.
+- **GitOps `ttlAfterCreated` vs. CI `expiresAt`:** never leave a past `expiresAt` in a GitOps repo with auto-sync enabled (causes a recreate/delete loop and repeated `Purge` Jobs); use `ttlAfterCreated` for GitOps sandboxes or disable auto-sync / remove manifests on PR close.
+- **CRD downgrade warning:** rolling the `Worker` CRD back to `v0.4.0` prunes `spec.route`, `spec.lifecycle`, `status.url`, and `status.expiresAt` from stored objects. Do **not** downgrade the CRD once those fields are used.
+- **`kubectl get wk` columns:** `URL` and `Expires` printcolumns now appear for all Workers (blank for `v0.4.0` objects); scripts parsing positional columns should switch to `-o jsonpath` / `-o json`.
 
 No `kube-state-metrics` `customResourceState` workaround is needed anymore: `KworkerdPurgeFailed`, `KworkerdWorkerDegraded`, `KworkerdStoreUnreachable`, and `KworkerdFleetRolloutHalted` read these series directly. No label ever carries a digest, revision, pod label, or Secret value, and a deleted Worker/ClusterStore leaves no series behind.
 

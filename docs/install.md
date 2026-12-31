@@ -44,7 +44,7 @@ Each release also publishes per-arch SPDX JSON SBOMs (`kworkerd-{manager,stager}
 
 ## 1b. Install via OCI Helm Chart (`v0.4.0+`, `charts/kworkerd/`)
 
-Starting with `v0.4.0`, `kworkerd` ships an official Helm chart covering all **25** manager CLI flags with a closed `values.schema.json`, two profiles (`values-ha.yaml`, `values-small-cluster.yaml`), templated CRDs (`crds.install: true`, `crds.keep: true` -> `helm.sh/resource-policy: keep`), and opt-in `networkPolicy`, `monitoring`, and `security.validatingAdmissionPolicy` resources:
+Starting with `v0.4.0`, `kworkerd` ships an official Helm chart covering all **31** manager CLI flags (25 in published `v0.4.0`, +6 route flags in `v0.5.0-prep`) with a closed `values.schema.json`, two profiles (`values-ha.yaml`, `values-small-cluster.yaml`), templated CRDs (`crds.install: true`, `crds.keep: true` -> `helm.sh/resource-policy: keep`), and opt-in `networkPolicy`, `monitoring`, and `security.validatingAdmissionPolicy` resources:
 
 ```bash
 # Verify the signed OCI chart digest (starting with v0.4.0 release):
@@ -82,6 +82,7 @@ Optional overrides supported by [`hack/render-install.sh`](../hack/render-instal
 - `WORKERD_IMAGE_CHANNELS` — comma-separated `<channel>=<digest-ref>` pairs (max 16) wiring `--workerd-image-channels` for staged `workerd` rollouts (`stable` defaults to `WORKERD_IMAGE`); pairs with `spec.runtime.channel` on Workers.
 - `REPLICAS` — manager replica count (`1..10`, default `2` HA with `RollingUpdate` + `PDB`); pass `REPLICAS=1` on single-replica clusters (the PDB is then omitted).
 - `API_CIDR` — optional; when set, renders the opt-in `config/networkpolicy/` overlay (dual-stack IPv4/IPv6). When unset, the default `install.yaml` installs cleanly with no manager `NetworkPolicy`.
+- `DEFAULT_GATEWAY`, `DEFAULT_GATEWAY_SECTION_NAME`, `DEFAULT_ROUTE_DOMAIN`, `DEFAULT_ROUTE_SCHEME`, `ALLOWED_ROUTE_DOMAINS`, `ALLOWED_ROUTE_GATEWAYS` *(added in `14A` / `v0.5.0-prep`)* — optional Gateway API `HTTPRoute` defaults and allowlists (`DEFAULT_ROUTE_DOMAIN` max 189 chars; Gateway API CRDs are installed separately when `spec.route` is used).
 - `CREDENTIALS_SECRET_NAMESPACE` — appends `--credentials-secret-namespace=<ns>` (must differ from `kworkerd-controller`). Because Step 9.1 (#13) removed the redundant `kworkerd-system` `Role`/`RoleBinding`, changing this flag requires **no RBAC patch**.
 - `REQUIRE_PINNED_KUSTOMIZE=1` — enforces exact `kustomize v5.8.3` and ignores `ALLOW_AMBIENT_KUSTOMIZE` / `KUSTOMIZE_CMD` (always enabled in `release.yml`).
 
@@ -189,7 +190,7 @@ The `Worker` `/scale` subresource and any HPA own `spec.runtime.replicas` (defau
 
 See [`examples/clusterstore-s3.yaml`](../examples/clusterstore-s3.yaml), [`examples/worker-inline.yaml`](../examples/worker-inline.yaml), [`examples/worker-inline-do.yaml`](../examples/worker-inline-do.yaml), and [`examples/worker-oci-bundle.yaml`](../examples/worker-oci-bundle.yaml).
 
-For app CI, call [`release-oci-bundle.yml`](../.github/workflows/release-oci-bundle.yml) pinned to `@8efcbcecff199c80741dd3af5d7a4496ab16e07e` (`v0.4.0`, no `secrets: inherit`). See [`examples/oci-app/`](../examples/oci-app/) for a complete copy-pasteable template.
+For app CI, call [`release-oci-bundle.yml`](../.github/workflows/release-oci-bundle.yml) pinned to `@8efcbcecff199c80741dd3af5d7a4496ab16e07e` (`v0.4.0`, no `secrets: inherit`). See [`examples/oci-app/`](../examples/oci-app/) for a complete copy-pasteable template. For ephemeral PR previews with `spec.route` + `spec.lifecycle` + `Purge`, see [`examples/pr-previews/`](../examples/pr-previews/README.md) and optional [`config/security/tenant-lifecycle-policy.yaml`](../config/security/tenant-lifecycle-policy.yaml).
 
 ## 7. Quick Local Demo
 

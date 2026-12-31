@@ -207,3 +207,80 @@ Synced across `options.go`, `manager.go` (`logOptions`), `main.go`, `deployment.
 | **3** | `charts/kworkerd/` (`Chart.yaml` stays `0.4.0`; 31 flags, closed schema incl. `maxLength: 189`, RBAC, 2 VAPs), `hack/render-install.sh` (+ 6 route flags), `test/manifests/{helm_parity,install}_test.go`, `.github/workflows/preview-worker.yml`, `hack/test-preview-workflow.sh`, `examples/pr-previews/`, `ci.yml` (`verify`, `trivy fs`, `PASS1_RE`/`PASS2_TESTS` byte-exact) | `TestHelmParity` (`HELM_PARITY_REQUIRED=1`, Helm `v3.19.0`) green; `test-preview-workflow.sh` + `test-release-oci-workflow.sh` + `actionlint` + `shellcheck` green; `trivy fs` on `examples/migrations` & `examples/pr-previews` green (note: live GitHub caller execution of `preview-worker.yml` disclosed as untested externally). |
 | **4** | Live `kind` + `Calico v3.33.1` e2e (`test/e2e/v050_test.go`, `v040_test.go` VAP update + `DryRun: All` `DELETE` poll, `PASS1_RE`/`PASS2_TESTS` synced in `hack/e2e.sh` & `ci.yml`; `PREV_COMMIT` stays `b022f81`), plus mutation testing in copy outside worktree | `PASS1`: `TestE2ERouteFailClosedWithoutCRDs` + updated `TestE2EValidatingAdmissionPolicy` green. `PASS2`: `TestE2ERouteHTTPRouteAndURL` (`status.url`, `kubectl get wk` `URL` column, stub `Accepted=True/False`, conflict/domain/parent rejections, removal cleanup; `< 3m`) + `TestE2ELifecycleTTLPurge` (`ttlAfterCreated: "1m"` + `Purge` empties RustFS + `expiresAt` extension prevents early delete; `< 3m`). Mutations (one at a time, output in `scratch/mutations/`, `BUILD_FAILED` != kill): clock shift expiry, drop UID/RV delete precondition, bypass domain allowlist, bypass parent allowlist, drop `RouteHostConflict`, drop `ForeignObject` check, drop `GatewayAPINotInstalled` guard, drop `status.url`/`RouteReady` removal cleanup, drop `httpIngressFrom: []` warning, weaken `lifecycle-delete` VAP, break `RequeueAfter == 0` when unset, break `preview-worker.yml` fork/manifest guards — all killed; full `1.28.3` + `1.35.0` suite + `coverage >= 75%` + `lint` + `govulncheck` re-run green on exact final tree. |
 | **5** | Close-out & shared doc/site sync: `docs/site/{index.html,style.css}` (SPEC-KMD, zero CDN, zero inline `style=""`/scripts, strict CSP, ARIA 5th Quickstart tab `05 PR Preview`, dedicated Ephemeral Stateful Previews + `spec.route` band), `README.md`, `docs/{business-value,architecture,api-reference,install,operations,security,production-readiness,development,homelab,roadmap}.md`, `CHANGELOG.md`, `docs/walkthrough/README.md`, whole-doc contradiction sweep (`api-reference.md §4` removing built-in routing from Excluded, `security.md` RBAC/VAP, Honesty Plaque), walkthrough lint, Helium `xhigh` impl review, `mistral-5-0-flash` kind results review, Neon PM review | Zero contradictions, zero `t3-thread://` or local home paths, `docs/site/` passes strict CSP/no-inline audit, all reviews closed with `Verified:` blocks and full scratch paths. `charts/kworkerd/Chart.yaml` stays at `0.4.0` during `14A` (`release.yml:233` injects `--version`/`--app-version` at tag time; `values.yaml` digests sync post-release). |
+
+---
+
+## Implementation & Verification Record (Block 14A)
+
+- **Branch:** `feat/routes-and-ephemeral-previews` (base `86b63b3` / `v0.4.0`, `PREV_COMMIT=b022f81`, `STAGER_MISMATCH_COMMIT=35b8903`, `ContractVersion=6` unchanged, `charts/kworkerd/Chart.yaml` stays `0.4.0`, `.github/workflows/release.yml` untouched).
+- **Numbering:** **`14A`** = Routes & Ephemeral Stateful Previews (this branch), **`14B`** = Dev-Loop CLI (parallel branch `feat/kworkerd-cli-dev-loop`), **`15`** = `v1beta1`/GA (formerly Block 14).
+- **Parallel `14B` `status.url` contract:** canonical `<scheme>://<hostnames[0]>[<pathPrefix-if-not-root>]` (no trailing `/`), written at `HTTPRoute` SSA apply (before `Accepted=True`), retained on later route errors while `spec.route` stays set, cleared when `spec.route == nil`. CLI/CI must wait for `Ready=True`, not mere `status.url` presence.
+
+### Commits
+
+| Commit | Batch / Scope | Key Verification |
+| :--- | :--- | :--- |
+| `438d730` | Plan v1 (`spec.route`, `spec.lifecycle`, PR previews) | 3-reviewer gate (`mistral-5-0-nano`, `mistral-5-0-flash`, `gemini-4-neon`) |
+| `f600410` | Plan v2 (closing 3-reviewer r1 findings; `Reviewed commit: 438d730`) | `gemini-4-neon` focused r2 (`sound with changes`) |
+| `a953f0f` | Plan v3 (closing Neon r2 findings; `Reviewed commit: f600410`) | Freeze lifted for Batch 1 |
+| `d88b204` | Batch 1: API types, CRDs, table tests (`minProperties`), 6 route flags (31 total) | `verify-crds`, `gofmt`, `1.28.3` & `1.35.0` API/manager/cmd suites exit `0` |
+| `d375fcd` | Batch 2: `HTTPRoute` controller, leader-only `HTTPRouteCache`, `lifecycle.go`, RBAC, VAP, `gw-core-v1.7.1.yaml` | `1.28.3` & `1.35.0` controller/manifests suites, `TestVocabularyMatchesTheAPIReference`, `TestValidatingAdmissionPolicy` exit `0` |
+| `122c431` | Batch 3: Helm 31-flag parity, `render-install.sh`, `preview-worker.yml`, `test-preview-workflow.sh`, `examples/pr-previews/` | `TestHelmParity*` (`HELM_PARITY_REQUIRED=1`, `helm v3.19.0`), `TestRenderInstall*`, `TestExamplesApply`, `actionlint v1.7.9`, `test-preview-workflow.sh` exit `0` |
+| `d11aa15` | Batch 4: `test/e2e/v050_test.go`, `v040_test.go` VAP update, `PASS1_RE`/`PASS2_TESTS` sync, `role_test.go` `SkipNameValidation`, lint fixes, `M03` negative test | `1.28.3` & `1.35.0` full `hack/test.sh`, `coverage 81.9% >= 75.0%`, `lint 0 issues ×2`, `govulncheck` clean, `12/12` mutations killed |
+| *(pending commit)* | Batch 5 + Review Fixes: `docs/site/` §03 & 5th Quickstart tab, full doc sync, Helium `xhigh` `#1`–`#11` + Flash `#1`–`#5` fixes & tests | `1.28.3` & `1.35.0` full `hack/test.sh`, `lint 0 issues ×2`, `test-preview-workflow.sh`, `actionlint`, `TestVocabularyMatchesTheAPIReference` |
+
+### Mutation Testing (`<artifact-dir>/scratch/mutations/`, K8s `1.35.0`, outside worktree)
+
+- Run 1 (`run_mutations.py`): **11/12 KILLED** (`M01` clock-shift expiry, `M02` drop UID/RV precondition, `M04` bypass parent allowlist, `M05` drop host conflict, `M06` drop foreign `CondRouteReady`, `M07` drop CRD-absent guard, `M08` drop URL removal cleanup, `M09` drop `httpIngressFrom: []` warning, `M10` weaken `lifecycle-delete` VAP, `M11` break unset `RequeueAfter == 0`, `M12` break `preview-worker.yml` fork guard).
+- `M03-bypass-domain-allowlist` **SURVIVED** in Run 1 because `TestResolveRouteAllowlistsAndDefaults` tested only positive apex allowlisting. Added negative assertions (`other.net`, `evil-example.com`, apex vs subdomain allowlist) in `internal/controller/route_test.go` (`d11aa15`); Run 2 (`M03-bypass-domain-allowlist-r2.log`) **KILLED** (`disallowed hostname "other.net" = <nil>, want RouteDomainNotAllowed`). **Final: 12/12 KILLED.**
+
+### Live `kind` + `Calico v3.33.1` E2E — Focused Subset Run 1 (`d11aa15`, `<artifact-dir>/scratch/kind-e2e-run1/`)
+
+- **Isolation:** `CLUSTER=kworkerd-14a-e2e` (existing `kcelld-e2e` left untouched), `kubeconfig_sha_before == kubeconfig_sha_after == 3a6e3b6ad58adfc6d1d003f6bbd9990c96c4d13669c608542a7616f3e25dbe72`, `test -z "$(git status --porcelain)"` at `d11aa15`, `bash -n` ok, `e2e_down=ok cluster=kworkerd-14a-e2e`, `final_rc=0`.
+- **Scope:** **focused subset (3/12 PASS1 + 3/12 PASS2)** — remaining 18 tests and `TestE2EHelmInstallAndUpgrade` run in CI (`kind-e2e-core` / `kind-e2e-helm`).
+  - `TestE2EBaselineInlineHappyPath`: **PASS** (`65.67s`)
+  - `TestE2EValidatingAdmissionPolicy`: **PASS** (`56.91s`, `vap_lifecycle_delete_ok=yes`)
+  - `TestE2ERouteFailClosedWithoutCRDs`: **PASS** (`9.09s`, `route_fail_closed_without_crds_ok=yes`)
+  - `TestE2ERouteHTTPRouteAndURL`: **PASS** (`69.47s`, `route_httproute_and_url_ok=yes`)
+  - `TestE2ELifecycleTTLPurge`: **PASS** (`138.48s`, `lifecycle_ttl_purge_ok=yes`, `lifecycle_extend_ok=yes` — subtest 2 verifies `status.expiresAt` propagation)
+  - `TestE2EManagerUpgradeFromPrev`: **PASS** (`118.91s`, `manager_upgrade_v0_3_0_to_head_ok=yes`)
+- **Metrics note:** final `/metrics` scrape (`metrics_ok=1`) ran after `TestE2EManagerUpgradeFromPrev` restarted the manager pods, so counters reset (`kworkerd_worker_expired_total 0`, `purge_total{succeeded}=0`).
+
+### Implementation Review (`gemini-helium`, `thought_level: xhigh`, `a953f0f..d11aa15`)
+
+Verdict: **`sound with changes`** (0 blockers, 1 major, 3 medium, 6 low, 3 info).
+
+| # | Severity | Finding | Resolution |
+| :---: | :---: | :--- | :--- |
+| 1 | major | `preview-worker.yml:438` checked only `-z "${preview_url}"` after wait loop | **Accepted & fixed:** fail closed unless `[ "${ready}" = "True" ]` and non-empty `preview_url`. |
+| 2 | medium | `route_cache.go` `stripHTTPRoute` dropped path-less matches/rules (bypassing `/` conflict) | **Accepted & fixed:** preserve path-less matches/rules as empty maps/slices + `TestStripHTTPRoutePreservesPathlessMatches`. |
+| 3 | medium | `preview-worker.yml` fork guard failed open when `HEAD_REPO` is empty/null | **Accepted & fixed:** drop `-n "${HEAD_REPO}"` check so missing `head.repo` fails closed as `IS_FORK=true`. |
+| 4 | medium | `preview-worker.yml` sticky-comment URL allowed `\r`/`\n`/backslash/bad scheme | **Accepted & fixed:** strict `re.fullmatch(r"https?://[^\s<>`\\]+", url)` fail-closed check. |
+| 5 | low | `register.go` swallowed startup discovery errors silently | **Accepted & fixed:** log error when `hasHTTPRouteResource` fails at startup. |
+| 6 | low | `httpRouteToWorkers` / `routeWorkerToSiblings` only mapped `ObjectNew` on `Update` | **Accepted & fixed:** `handler.TypedFuncs` enqueues both `ObjectOld` and `ObjectNew` hostnames + unit test. |
+| 7 | low | `checkRouteConflicts` matched sibling `OwnerReference` without checking `UID` | **Accepted & fixed:** treat `other.GetUID() != ref.UID` as foreign `RouteHostConflict` + unit test. |
+| 8 | low | `TestE2ELifecycleTTLPurge` subtest 2 comment overclaimed survival check | **Accepted & fixed:** updated comment to state `status.expiresAt` propagation accurately. |
+| 9 | low | `render-install.sh` silently accepted explicit `--default-route-scheme=""` | **Accepted & fixed:** pass `SEEN_DEF_SCHEME` into Python validator and reject empty string. |
+| 10 | low | `test-preview-workflow.sh` lacked assertions for `is_fork`, manifest-before-login, `ready`, null `HEAD_REPO`, comment URL regex | **Accepted & fixed:** added all five assertions. |
+| 11 | info | `preview-worker.yml` `xargs sha256sum` without `-0` (plus page-1 sticky comment lookup) | **Accepted (`-print0`/`-0`) & fixed;** comment pagination left optional. |
+| 12 | info | Minor edge cases (route clear deferred on store error, `parentRef` `group`/`kind`, lowercase `t`, `_helpers.tpl` labels) | **Deferred** (non-blocking polish). |
+| 13 | info | `resourceVersion` in `applyFreshMemoFor` causes one SSA no-op on Gateway status update | **Accepted as expected** (matches `AGENTS.md` `Deployment` `.status` note). |
+
+### Live `kind` E2E Review (`mistral-5-0-flash`, `thinking: high`, `d11aa15`)
+
+Verdict: **`sound with changes`** (preflight/isolation/teardown/VAP/logs sound; 0 panics or crash-restarts).
+
+| # | Severity | Finding | Resolution |
+| :---: | :---: | :--- | :--- |
+| 1 | medium | Run 1 exercised focused subset (3/12 PASS1 + 3/12 PASS2), not full 24-test suite or Helm e2e | **Accepted:** reported explicitly as focused subset in `docs/production-readiness.md` and above; CI runs full `kind-e2e-core`/`kind-e2e-helm`. |
+| 2 | medium | Final `/metrics` scrape ran after upgrade restore reset counters | **Accepted & disclosed** above and in `docs/production-readiness.md`. |
+| 3 | medium | Deleting Gateway CRDs at runtime produced 12 expected reflector `Failed to watch` lines | **Accepted & documented** in `docs/operations.md §7b`. |
+| 4 | medium | Post-review fixes in `route.go` (stale-UID) and `route_cache.go` (old+new `Update`) lacked direct tests | **Accepted & fixed:** added `TestCheckRouteConflictsStaleUIDFailsClosed` and `TestRouteHandlersEnqueueOldAndNewHostnamesOnUpdate` in `internal/controller/route_test.go`. |
+| 5 | low | Subtest 2 comment vs assertion honesty | **Accepted & fixed** (same as Helium `#8`). |
+| 6 | low | `PASS1_RE`/`PASS2_TESTS` parity verified manually, no automated test guard | **Deferred** (existing shell check verified byte-exact). |
+
+### Block 14A Closing Checklist
+
+- **Block 14A commits:** `438d730`, `f600410`, `a953f0f`, `d88b204`, `d375fcd`, `122c431`, `d11aa15`, *(plus final Batch 5 + review-fix commit)*.
+- **Scratch artifacts (outside repo):** `<artifact-dir>/scratch/probes/`, `<artifact-dir>/scratch/mutations/` (`summary.txt`, `M01`–`M12`, `M03-bypass-domain-allowlist-r2.log`), `<artifact-dir>/scratch/kind-e2e-run1/` (`preflight.log`, `run.out`, `pass1.log`, `pass2-*.log`, `metrics*.txt`, `manager-final*.log`, `teardown.log`).
+- **`docs/api-reference.md §7` check:** updated atomically with `internal/controller/conditions.go` in `d375fcd`; `TestVocabularyMatchesTheAPIReference` exit `0` after Batch 5 edits (`§3.5`, `§3.6`, `§4`, `§5`, `§6`, `§8` synced — 31 flags, 10 metrics).

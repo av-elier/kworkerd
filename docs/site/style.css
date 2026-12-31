@@ -1077,7 +1077,130 @@ h3 {
 }
 
 /* ==========================================================================
-   8. §03 Quickstart Underline Tabs & Non-Overlapping Code Listings
+   7b. §03 Ephemeral Stateful Previews & Built-in Routing (SPEC-KMD Split)
+   ========================================================================== */
+
+.preview-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--rule);
+  border: 1px solid var(--rule-ui);
+  margin-bottom: 1.5rem;
+}
+
+.preview-split > * {
+  min-width: 0;
+}
+
+.preview-layer {
+  background: var(--surface);
+  padding: 1.15rem 1.2rem;
+  border-top: 3px solid var(--rule-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.preview-layer--platform { border-top-color: var(--dom-k8s); }
+.preview-layer--ci { border-top-color: var(--dom-app); }
+
+.preview-layer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--rule);
+}
+
+.preview-layer-tag {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.preview-layer--platform .preview-layer-tag { color: var(--dom-k8s); }
+.preview-layer--ci .preview-layer-tag { color: var(--dom-app); }
+
+.preview-layer-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  font-size: 0.87rem;
+  line-height: 1.48;
+  color: var(--ink-secondary);
+}
+
+.preview-layer-list strong {
+  color: var(--ink);
+}
+
+.preview-layer-foot {
+  margin-top: auto;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--rule);
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  color: var(--ink-muted);
+}
+
+.preview-flow {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--rule);
+  border: 1px solid var(--rule-ui);
+}
+
+.preview-flow > * {
+  min-width: 0;
+}
+
+.preview-step {
+  background: var(--surface);
+  padding: 0.9rem 0.95rem;
+  border-left: 3px solid var(--rule-strong);
+}
+
+.preview-step--app { border-left-color: var(--dom-app); }
+.preview-step--k8s { border-left-color: var(--dom-k8s); }
+.preview-step--ok { border-left-color: var(--st-ok); }
+.preview-step--store { border-left-color: var(--dom-store); }
+
+.preview-step-num {
+  display: inline-block;
+  margin-bottom: 0.3rem;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.preview-step h3 {
+  font-size: 0.94rem;
+  margin-bottom: 0.25rem;
+}
+
+.preview-step p {
+  margin: 0;
+  font-size: 0.83rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+/* ==========================================================================
+   8. §04 Quickstart Underline Tabs & Non-Overlapping Code Listings
    ========================================================================== */
 
 .tabs {
@@ -1510,8 +1633,13 @@ h3 {
 
   .pillars-grid,
   .atlas-grid,
-  .docs-grid {
+  .docs-grid,
+  .preview-flow {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .preview-split {
+    grid-template-columns: 1fr;
   }
 
   .doc-card--wide {
@@ -1625,7 +1753,8 @@ h3 {
 
   .pillars-grid,
   .atlas-grid,
-  .docs-grid {
+  .docs-grid,
+  .preview-flow {
     grid-template-columns: 1fr;
   }
 
@@ -1688,6 +1817,8 @@ h3 {
   .marginalia,
   .pillars-grid,
   .atlas-card,
+  .preview-layer,
+  .preview-step,
   .code-listing,
   .table-wrap,
   .honesty-plaque,

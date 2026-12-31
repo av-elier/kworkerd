@@ -133,6 +133,26 @@ Import rules: every key of `vars` and every resulting `vars` key must be a valid
 
 > **OTel `service.name` note (`workerd 2026-12-23`):** the pinned `workerd` **ignores** `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` — the exported `service.name` is always the `Worker.metadata.name`, so same-named Workers in different namespaces collapse into one service. Run an OpenTelemetry Collector with the **`k8sattributes` processor** in front of your backend to enrich spans with `k8s.namespace.name` / `k8s.pod.name`, or give each environment a distinct Worker name (see [migration.md](migration.md) §5).
 
+### 3.5 `spec.route` (Optional — Gateway API `HTTPRoute` → `status.url`, `14A` / `v0.5.0-prep`)
+
+Strictly additive. When omitted, `kworkerd` creates no `HTTPRoute`, clears `status.url`, leaves `RouteReady` absent, and preserves `v0.4.0` behavior.
+
+| Field | Default | Semantics |
+| :--- | :--- | :--- |
+| `spec.route.hostnames[]` | Generated from `--default-route-domain` | Optional DNS-1123 FQDNs (max 16). When omitted, generates `<name>-<sha256(ns/name)[:12]>.<defaultDomain>` (label `<= 63`, FQDN `<= 253` since `--default-route-domain <= 189`). Single-label generated hostnames fit RFC 6125 `*.<domain>` wildcard certs; explicit multi-label subdomains require operator cert coverage. If both `hostnames` and `--default-route-domain` are empty, fails closed with `RouteReady=False/InvalidResources`. |
+| `spec.route.parentRefs[]` | `--default-gateway` (+ optional `--default-gateway-section-name`) | Optional Gateway references (`{ name, namespace?, sectionName? }`). If both `parentRefs` and `--default-gateway` are empty, fails closed with `RouteReady=False/InvalidResources`. Cross-namespace attachment requires Gateway listener `allowedRoutes` permission (not `ReferenceGrant`). |
+| `spec.route.pathPrefix` | `"/"` | `PathPrefix` match routed to `Service/<name>:80`. Must start with `/`; CEL rejects `.`/`..` segments, `//`, and trailing `/` except `"/"`. Different prefixes (`/` vs `/api`) coexist per Gateway API precedence. |
+| `spec.route.scheme` | `--default-route-scheme` (`https`) | `"http"` or `"https"` — cosmetic scheme written into `status.url` (`workerd` always serves plain HTTP on `:8787` and ignores `X-Forwarded-Proto`; TLS termination stays at the Gateway). |
+
+### 3.6 `spec.lifecycle` (Optional — PR-Agnostic TTL / Expiry, `14A` / `v0.5.0-prep`)
+
+Mutually exclusive declarative expiration (`MinProperties=1`). When omitted, no expiry is stamped, `status.expiresAt` is cleared, and healthy Workers keep `RequeueAfter == 0`.
+
+| Field | Default | Semantics |
+| :--- | :--- | :--- |
+| `spec.lifecycle.ttlAfterCreated` | — | Duration string (`s`/`m`/`h` integer units only, no fractional or `ms`/`d` units) added to `metadata.creationTimestamp`. Controller-side range `1m..8760h`; well-formed out-of-range values pass admission and surface as `InputsReady=False`. Preferred for GitOps-managed ephemeral Workers. |
+| `spec.lifecycle.expiresAt` | — | RFC 3339 timestamp (UTC offsets accepted and normalized to UTC in `status.expiresAt`, including fractional seconds and lowercase `z`). Preferred for CI workflows that refresh expiry on push; never leave a past `expiresAt` in a GitOps repo with auto-sync enabled. |
+
 ---
 
 ## 4. Explicitly Excluded (`v1alpha1`)
@@ -142,7 +162,7 @@ Import rules: every key of `vars` and every resulting `vars` key must be a valid
 - **Per-Worker `workerd` image override (`runtime.image`) & configurable `storage.prefix`**: Omitted to eliminate RBAC bypass, prevent cluster protocol skew, enable centralized V8/`workerd` CVE patching, and guarantee collision-free namespace prefixes.
 - **Unrestricted `extraEnv` passthrough**: All supported `workerd` runtime knobs are first-class typed fields, avoiding denylist bypass vulnerabilities.
 - **Azure Blob (`az://`), AWS IRSA, `containers`, and `X-Forwarded-Proto` env toggle**: Not supported in upstream `workerd` cluster mode with `wrangler.json`.
-- **Built-in TLS/Ingress & scale-to-zero activator**: Compose with Gateway API (`HTTPRoute` → `Service/<name>:80`) or `Ingress` and HPA/KEDA.
+- **Built-in TLS termination, Gateway controller & scale-to-zero activator**: `spec.route` optionally manages a Gateway API `HTTPRoute` pointing at `Service/<name>:80`, while TLS termination, certificates, Gateway data-plane pods, and Ingress controllers stay external (`workerd` serves plain HTTP `:8787` and ignores `X-Forwarded-Proto`). Scale-to-zero uses HPA/KEDA or `spec.lifecycle` TTL/expiry deletion (no HTTP cold-start activator).
 
 ---
 
@@ -172,6 +192,8 @@ Import rules: every key of `vars` and every resulting `vars` key must be a valid
 | `Worker.spec.env.vars` | Every key is a valid binding name (`^[A-Za-z_][A-Za-z0-9_]*$`). For `secretsStoreRefs`, `prefix` (`^[A-Za-z0-9_-]+$`) and `keys[].as` (`^[A-Za-z0-9._-]+$`) admit leading digits at admission; leading-digit normalized names are rejected controller-side as `BindingNameConflict` (Step 6.2). |
 | `Worker.spec.env` and the pull-secret lists | `configMapRefs`, `secretRefs`, `secretsStoreRefs`, `pullSecretRefs`, and `imagePullSecrets` are lists keyed by `name`; each `keys` list is keyed by `key`. A second entry with the same key is rejected. |
 | `Worker.spec.runtime.telemetry` | `otlpEndpoint` (no userinfo) set **if and only if** `mode == "otlp"`; `otlpProtocol` and `otlpHeadersSecretRef` only when `mode == "otlp"`; `tracesSampleRatio` (`0..1`) only when `mode != "off"`. |
+| `Worker.spec.route` | `hostnames[]` (max 16) lowercase DNS-1123 subdomains (no wildcard/trailing dot); `parentRefs[]` non-empty `name`; `pathPrefix` matches `^/[A-Za-z0-9._~:@!$&'()*+,;=/-]*$` with CEL rejecting `.`/`..` segments, `//`, and trailing `/` except `"/"`; `scheme` enum `http` \| `https`. |
+| `Worker.spec.lifecycle` | `minProperties: 1`; `ttlAfterCreated` and `expiresAt` mutually exclusive (CEL); `ttlAfterCreated` integer `s`/`m`/`h` pattern (controller enforces `1m..8760h`); `expiresAt` `format: date-time` (offsets normalized to UTC). |
 
 ---
 
@@ -184,6 +206,8 @@ Import rules: every key of `vars` and every resulting `vars` key must be a valid
 | `status.replicas` / `desiredReplicas` / `readyReplicas` / `updatedReplicas` / `selector` | Backing `Deployment` counts and `/scale` selector |
 | `status.serviceName` | Managed ClusterIP `Service` (`<name>:80 -> :8787`) |
 | `status.reconciledRevision` | `{ sourceDigest (controller-keyed HMAC), workerdImage, updatedAt }` currently reconciled to the `Deployment` |
+| `status.url` | Canonical `<scheme>://<hostnames[0]>[<pathPrefix-if-not-root>]` (no trailing `/`), printed in `kubectl get wk` `URL` column. Written at `HTTPRoute` SSA apply (before `Accepted=True`), retained on later route errors while `spec.route` stays set, cleared when `spec.route == nil`. **CLI/CI must wait for `Ready=True`, not mere `status.url` presence.** |
+| `status.expiresAt` | Normalized UTC RFC 3339 expiration timestamp derived from `spec.lifecycle` (printed in `kubectl get wk` `Expires` column); cleared when `spec.lifecycle == nil`. |
 
 ### Standard `Worker` Conditions
 
@@ -192,7 +216,8 @@ Import rules: every key of `vars` and every resulting `vars` key must be a valid
 | `StoreReady` | Pinned `ClusterStore` exists, permits this namespace, is not being deleted, has the bucket of the pinned prefix, and is `Ready`; `False` with a reason from §7, `Unknown` with `Reconciling` while the store is not evaluated yet |
 | `InputsReady` | Every referenced object exists and every input of the bundle is valid (references, binding names, `wranglerJson`, the size of the staged bundle); `False` with a reason from §7; `True` once all referenced objects exist and either `replicas == 0` or at least one non-terminating pod of the current `ReplicaSet` (when the managed `Deployment`'s `status.observedGeneration >= generation`) completed `stage` with exit `0` and no staging failure is active. Pod-derived `InputsReady=False` (`stage` exits `10`/`11`/`12`: `WranglerJsonInvalid`, `BindingNameConflict`, `BundleTooLarge`) transitions to `True` once recovered (with `stage` exit `0`) or scaled to `0`; controller-side `InputsReady=False` (`secretsStoreRefs` `BindingNameConflict` and `ReferenceNotFound` across all seven ref fields) persists even at `replicas: 0` (moving `status.phase` from `Suspended` to `Degraded`) until the spec or referenced object is fixed, and transitions to `True` once the managed `Deployment`'s `status.observedGeneration >= generation` with a pod completing `stage` with exit `0` (or `replicas: 0` after the fix). Main-container `workerd` failures (`WorkerdCrashLoop`, `ContainerOOMKilled`) set `InputsReady=True` when `stage` exited `0` (otherwise clear stale `InputsReady`) because they are unambiguously post-staging; `deriveReady` still reports `Ready=False` with the `FleetAvailable` reason. Exits `20` (contract mismatch), `21` (digest mismatch), unmapped `StagingFailed`, and `ImagePullBackOff` (which may occur on `stage` itself or mask an unrun `stage`) never set `InputsReady=True` (and clear any stale `InputsReady=False`) |
 | `ClusterKeyReady` | Managed `<name>-cluster-key` Secret exists and is mounted by the managed `Deployment` template at `/var/run/kworkerd/cluster/key` (`DefaultMode: 0400`) |
-| `Ready` | `True` when `StoreReady`, `ClusterKeyReady`, `InputsReady`, and `FleetAvailable` are `True` (with `InputsReady` allowed absent only before the first pod inspection). Repeats the first evaluated condition not `True` in order `StoreReady`, `ClusterKeyReady`, `InputsReady`, `FleetAvailable` (early returns that do not inspect pods pass `InputsReady` as unevaluated so active higher-priority or `FleetAvailable` failures are not masked by a stale `InputsReady`) |
+| `Ready` | `True` when `StoreReady`, `ClusterKeyReady`, `InputsReady`, `FleetAvailable`, and (when `spec.route` is set) `RouteReady` are `True` (with `InputsReady` allowed absent only before the first pod inspection). Repeats the first evaluated condition not `True` in order `StoreReady`, `ClusterKeyReady`, `InputsReady`, `FleetAvailable`, `RouteReady` (early returns that do not inspect pods pass `InputsReady` as unevaluated so active higher-priority or `FleetAvailable` failures are not masked by a stale `InputsReady`). |
+| `RouteReady` | Present **only** when `spec.route` is set: `True` when all `parentRefs` report `Accepted=True` (and none report `ResolvedRefs=False`); `False` with a route reason from §7 (`GatewayAPINotInstalled`, `RouteDomainNotAllowed`, `RouteParentNotAllowed`, `RouteHostConflict`, `RouteRejected`, `ForeignObject`, `InvalidResources`); `Unknown/Reconciling` while waiting for Gateway status. |
 | `FleetAvailable` | Managed `Deployment` has `ObservedGeneration >= Generation`, `replicas == updated == ready == available == desired`, and `unavailable == 0` (`False/ScaledToZero` and `Phase: Suspended` when `replicas: 0`; `False/StagerContractMismatch`, `False/DigestMismatch`, `False/ContainerOOMKilled`, `False/WorkerdCrashLoop`, `False/RolloutStalled`, `False/StagingFailed`, `False/ImagePullBackOff`, `False/RuntimeClassNotFound`, `False/InvalidResources`, `False/ForeignObject`, or `False/ImmutableFieldMismatch` on failure; `Unknown/Reconciling` while rolling out or pending). When `spec.runtime.replicas: 0` (suspended intent), the controller still scales a managed, Worker-controlled `Deployment` to `replicas: 0` (`paused: false`) on `Degraded` store/key/input/apply exits while keeping the primary `Degraded` condition; foreign or unowned `Deployment`s are left untouched |
 
 ---
@@ -287,6 +312,12 @@ Flags accepted by `cmd/manager` (`kworkerd-manager`):
 | `--store-concurrency` | `4` | `MaxConcurrentReconciles` for `ClusterStore` controller (`1..64`; `v0.1.0` defaulted to `1`) |
 | `--max-concurrent-fleet-rollouts` | `0` | Maximum concurrent `Worker` fleet rollouts changing `workerd` image (`0..1000`; `0` = unbounded `v0.3.0` default; initial creates, `replicas: 0`, and already-matching target images bypass the cap) |
 | `--halt-rollout-on-degraded` | `false` | Halt remaining `Worker` rollouts targeting the same `(channel, workerdImage)` when a `Worker` running that image reports `WorkerdCrashLoop`, `ContainerOOMKilled`, or `RolloutStalled` (rehydrated across leader failover) |
+| `--default-gateway` | `""` | Optional `<namespace>/<name>` default Gateway used when `spec.route.parentRefs` is omitted |
+| `--default-gateway-section-name` | `""` | Optional listener `sectionName` on `--default-gateway` (requires `--default-gateway`) |
+| `--default-route-domain` | `""` | Optional base domain (`<= 189` chars, no leading `*.`) used to generate single-label hostnames when `spec.route.hostnames` is omitted |
+| `--default-route-scheme` | `https` | Default URL scheme written into `Worker.status.url` when `spec.route.scheme` is omitted (`http` or `https`) |
+| `--allowed-route-domains` | `""` | Optional CSV allowlist (max `32`) of permitted route domains; exact apex allowed only when explicitly listed |
+| `--allowed-route-gateways` | `""` | Optional CSV allowlist (max `32`) of `<namespace>/<name>` Gateways permitted in `spec.route.parentRefs` |
 | `--disable-managed-network-policy` | `false` | Opt out of managed `NetworkPolicy/<name>-cluster` (deletes managed policies; operator owns `:7000` isolation) |
 | `--allow-http-bucket-endpoints` | `false` | Dev only: allow plain `http://` `ClusterStore.spec.endpoint` URLs |
 | `--allow-http-registry` | `false` | Dev only: force plain `http://` for **all** OCI registry pulls (HTTPS registries are not contacted while set) |
