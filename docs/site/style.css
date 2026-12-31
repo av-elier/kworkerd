@@ -1836,3 +1836,80 @@ h3 {
     border-top: 1px solid var(--rule-strong);
   }
 }
+
+/* ==========================================================================
+   14. CLI Dev-Loop Section (§04)
+   ========================================================================== */
+
+.cli-flow-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.9rem;
+  margin-bottom: 1.4rem;
+}
+
+.cli-step {
+  padding: 1rem 1.05rem;
+  background: var(--surface);
+  border: 1px solid var(--rule-ui);
+  border-top-width: 3px;
+}
+
+.cli-step--app {
+  border-top-color: var(--dom-app);
+}
+
+.cli-step--k8s {
+  border-top-color: var(--dom-k8s);
+}
+
+.cli-step--store {
+  border-top-color: var(--dom-store);
+}
+
+.cli-step--sec {
+  border-top-color: var(--dom-sec);
+}
+
+.cli-step-num {
+  display: inline-block;
+  margin-bottom: 0.45rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+}
+
+.cli-step h3 {
+  margin-bottom: 0.45rem;
+}
+
+.cli-step p {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.cli-code-layout {
+  margin-top: 0.5rem;
+}
+
+@media (max-width: 980px) {
+  .cli-flow-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .cli-flow-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media print {
+  .cli-step {
+    break-inside: avoid;
+  }
+}

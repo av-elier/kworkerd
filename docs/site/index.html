@@ -27,6 +27,7 @@
         <a href="#benchmarks">Benchmarks</a>
         <a href="#diagrams">Diagrams (6)</a>
         <a href="#previews">Previews</a>
+        <a href="#cli">CLI</a>
         <a href="#quickstart">Quickstart</a>
         <a href="#comparison">Comparison</a>
         <a href="#docs">Docs</a>
@@ -67,7 +68,7 @@
               <a class="btn btn-secondary" href="https://github.com/av-elier/kworkerd/blob/main/docs/business-value.md">Business Value</a>
             </div>
             <p class="hero-status">
-              <span class="status-tag">[PASS]</span> Remote GitHub Actions CI <code>11/11</code> on published <code>v0.4.0</code> (<code>8efcbce</code>: <code>envtest 1.28.3 &amp; 1.35.0</code> w/ <code>HELM_PARITY_REQUIRED=1</code>, <code>coverage</code>, <code>race</code>, <code>gitleaks</code>, <code>govulncheck</code>, <code>actionlint</code>, <code>trivy</code>, <code>kind-e2e-core</code> <code>42m15s</code> &amp; <code>kind-e2e-helm</code> <code>5m24s</code>) + signed public multi-arch GHCR images, OCI Helm chart (<code>oci://ghcr.io/av-elier/charts/kworkerd:0.4.0</code>), &amp; <code>install.yaml</code> (<code>release.yml</code> <code>52958826697</code>). <strong>On branch (<code>v0.5.0-prep</code>):</strong> optional Gateway API <code>spec.route &rarr; status.url</code>, PR-agnostic <code>spec.lifecycle</code> TTL/expiry + <code>Purge</code> (31 flags, 10 metrics), and fork-safe reusable <code>preview-worker.yml</code>.
+              <span class="status-tag">[PASS]</span> Remote GitHub Actions CI <code>11/11</code> on published <code>v0.4.0</code> (<code>8efcbce</code>: <code>envtest 1.28.3 &amp; 1.35.0</code> w/ <code>HELM_PARITY_REQUIRED=1</code>, <code>coverage</code>, <code>race</code>, <code>gitleaks</code>, <code>govulncheck</code>, <code>actionlint</code>, <code>trivy</code>, <code>kind-e2e-core</code> <code>42m15s</code> &amp; <code>kind-e2e-helm</code> <code>5m24s</code>) + signed public multi-arch GHCR images, OCI Helm chart (<code>oci://ghcr.io/av-elier/charts/kworkerd:0.4.0</code>), &amp; <code>install.yaml</code> (<code>release.yml</code> <code>52958826697</code>). <strong>On <code>main</code> (<code>v0.5.0-prep</code>, Blocks <code>14A</code> + <code>14B</code>):</strong> optional Gateway API <code>spec.route &rarr; status.url</code>, PR-agnostic <code>spec.lifecycle</code> TTL/expiry + <code>Purge</code> (31 flags, 10 metrics), fork-safe reusable <code>preview-worker.yml</code>, and unified <code>wrangler</code>-style <code>kworkerd</code> CLI (<code>init</code> / <code>check</code> / <code>deploy</code> / <code>status</code> / <code>tail</code>).
               <span class="status-tag status-tag--pending">[PENDING]</span> Joint <code>v0.5.0</code> tag/release, live caller runs of <code>release-oci-bundle.yml</code> &amp; <code>preview-worker.yml</code>, real <code>gs://</code> GCS, and EKS/GKE Workload Identity (<code>R7</code>).
             </p>
           </div>
@@ -853,11 +854,87 @@
 
     <div class="expansion-joint" aria-hidden="true"></div>
 
-    <!-- §04 QUICKSTART -->
-    <section id="quickstart" class="section" aria-labelledby="quickstart-heading">
+    <!-- §04 DEVELOPER WORKFLOW CLI -->
+    <section id="cli" class="section" aria-labelledby="cli-heading">
       <div class="container">
         <header class="section-head">
-          <p class="section-index">&sect;04 // QUICKSTART &amp; SUPPLY CHAIN</p>
+          <p class="section-index">&sect;04 // DEVELOPER WORKFLOW CLI (V0.5.0-PREP)</p>
+          <h2 id="cli-heading"><code>kworkerd</code> CLI: Wrangler-Style Dev Loop on Kubernetes</h2>
+          <p class="section-lead">
+            One static Go binary (also runnable as <code>kubectl kworkerd</code>) takes a Cloudflare Workers project from <code>wrangler.toml</code> / <code>wrangler.jsonc</code> to a digest-pinned <code>FROM scratch</code> OCI bundle and live logs &mdash; zero local Docker daemon, zero bucket secrets, zero drift from <code>kworkerd-stager</code>.
+          </p>
+        </header>
+
+        <div class="cli-flow-grid">
+          <article class="cli-step cli-step--app">
+            <span class="cli-step-num">01 // INIT</span>
+            <h3><code>kworkerd init</code></h3>
+            <p>Inspects <code>wrangler.*</code> and <code>package.json</code> (Hono, Astro, TS, assets, Secrets Store) and emits a clean <code>deploy/worker.yaml</code> (plus optional <code>Containerfile</code> and pinned CI workflow) without overwriting files.</p>
+          </article>
+          <article class="cli-step cli-step--k8s">
+            <span class="cli-step-num">02 // CHECK</span>
+            <h3><code>kworkerd check</code></h3>
+            <p>Parses <code>wrangler.toml</code>, <code>.json</code>, and <code>.jsonc</code> with <code>--env</code> inheritance rules, reuses <code>internal/stager</code> validation directly, flags build/CLI keys and <code>secrets</code>, and never echoes secret values.</p>
+          </article>
+          <article class="cli-step cli-step--store">
+            <span class="cli-step-num">03 // DEPLOY</span>
+            <h3><code>kworkerd deploy</code></h3>
+            <p>Builds a deterministic <code>FROM scratch</code> OCI image in pure Go (no Docker daemon), pushes by <code>@sha256:</code> digest, then either byte-surgically pins <code>deploy/worker.yaml</code> or SSA-applies (<code>--apply --wait --port-forward</code>).</p>
+          </article>
+          <article class="cli-step cli-step--sec">
+            <span class="cli-step-num">04 // TAIL</span>
+            <h3><code>kworkerd tail</code></h3>
+            <p>Streams <code>workerd</code> pod logs dynamically across rollouts, failed <code>stage</code> init logs, dual <code>events.k8s.io/v1</code> + <code>core/v1</code> Events, and <code>Worker.status</code> transitions (incl. <code>status.url</code>) in text or <code>--json</code> NDJSON.</p>
+          </article>
+        </div>
+
+        <div class="code-layout cli-code-layout">
+          <div class="code-listing code-listing--app">
+            <div class="code-header">
+              <div class="code-meta">
+                <span class="code-filename">LISTING 04.1 &middot; dev-loop session</span>
+                <span class="code-mode">SH</span>
+              </div>
+              <button class="copy-btn" type="button" data-copy-target="code-cli">[copy]</button>
+            </div>
+            <div class="code-body">
+              <pre id="code-cli"><code># Build locally (or install as kubectl-kworkerd on PATH):
+make cli
+
+# 1. Scaffold minimal manifests from an existing Workers project:
+kworkerd init --containerfile --workflow
+
+# 2. Validate wrangler.toml / .jsonc + --env against stager rules offline:
+kworkerd check --env staging --strict
+
+# 3. GitOps mode: pure-Go FROM scratch push + byte-surgical @sha256: YAML pin:
+kworkerd deploy --env staging --registry ghcr.io/acme/my-worker --manifest deploy/worker.yaml --diff
+
+# 4. Dev mode (from dir with wrangler.* + index.js): apply via SSA, wait Ready, tunnel :8787:
+kworkerd deploy --inline --apply --wait --port-forward -n dev
+
+# 5. Live status &amp; unified log/event/status tail (text or NDJSON):
+kworkerd status my-worker -n staging
+kworkerd tail my-worker -n staging --json</code></pre>
+            </div>
+          </div>
+          <aside class="marginalia">
+            <p class="marginalia-label">NOTES &middot; SECURITY INVARIANTS</p>
+            <p><strong>No silent secret leaks:</strong> local <code>.env*</code>, <code>.dev.vars*</code>, <code>.npmrc</code>, <code>.netrc</code>, <code>.ssh/</code>, <code>.aws/</code>, keys/certs, and <code>credentials.json</code> are excluded from bundles; parse errors never echo raw lines.</p>
+            <p><strong>Push = pull security:</strong> reuses <code>originGuardTransport</code>, fail-closed <code>WWW-Authenticate</code> Bearer realm checks, TLS 1.2+, and bounded non-symlink <code>--ca-file</code> reads from <code>internal/stager</code>.</p>
+            <p><strong>GitOps-safe SSA:</strong> uses <code>fieldManager=kworkerd-cli</code> without forced ownership, omits <code>spec.runtime.replicas</code> unless <code>--replicas</code> is passed, and scales existing Workers via <code>/scale</code>.</p>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <div class="expansion-joint" aria-hidden="true"></div>
+
+    <!-- §05 QUICKSTART -->
+    <section id="quickstart" class="section section-alt" aria-labelledby="quickstart-heading">
+      <div class="container">
+        <header class="section-head">
+          <p class="section-index">&sect;05 // QUICKSTART &amp; SUPPLY CHAIN</p>
           <h2 id="quickstart-heading">Install, Deploy &amp; Verify</h2>
           <p class="section-lead">
             Render digest-pinned manifests with server-side apply, start from a 12-line inline Worker, promote <code>FROM scratch</code> OCI bundles from CI with zero bucket credentials, or spin up TTL-purged previews.
@@ -876,7 +953,7 @@
           <div class="code-listing code-listing--k8s">
             <div class="code-header">
               <div class="code-meta">
-                <span class="code-filename">LISTING 04.1 &middot; dist/install.yaml</span>
+                <span class="code-filename">LISTING 05.1 &middot; dist/install.yaml</span>
                 <span class="code-mode">SH</span>
               </div>
               <button class="copy-btn" type="button" data-copy-target="code-install">[copy]</button>
@@ -908,7 +985,7 @@ kubectl -n kworkerd-controller rollout status deployment/kworkerd-controller --t
           <div class="code-listing code-listing--app">
             <div class="code-header">
               <div class="code-meta">
-                <span class="code-filename">LISTING 04.2 &middot; worker-hello.yaml</span>
+                <span class="code-filename">LISTING 05.2 &middot; worker-hello.yaml</span>
                 <span class="code-mode">YAML</span>
               </div>
               <button class="copy-btn" type="button" data-copy-target="code-inline">[copy]</button>
@@ -941,7 +1018,7 @@ spec:
           <div class="code-listing code-listing--app">
             <div class="code-header">
               <div class="code-meta">
-                <span class="code-filename">LISTING 04.3 &middot; .github/workflows/release.yml</span>
+                <span class="code-filename">LISTING 05.3 &middot; .github/workflows/release.yml</span>
                 <span class="code-mode">YAML</span>
               </div>
               <button class="copy-btn" type="button" data-copy-target="code-oci">[copy]</button>
@@ -973,7 +1050,7 @@ jobs:
           <div class="code-listing code-listing--sec">
             <div class="code-header">
               <div class="code-meta">
-                <span class="code-filename">LISTING 04.4 &middot; cosign verify-blob</span>
+                <span class="code-filename">LISTING 05.4 &middot; cosign verify-blob</span>
                 <span class="code-mode">SH</span>
               </div>
               <button class="copy-btn" type="button" data-copy-target="code-verify">[copy]</button>
@@ -1000,7 +1077,7 @@ sha256sum -c SHA256SUMS.txt</code></pre>
           <div class="code-listing code-listing--k8s">
             <div class="code-header">
               <div class="code-meta">
-                <span class="code-filename">LISTING 04.5 &middot; examples/pr-previews/worker-preview.yaml</span>
+                <span class="code-filename">LISTING 05.5 &middot; examples/pr-previews/worker-preview.yaml</span>
                 <span class="code-mode">YAML</span>
               </div>
               <button class="copy-btn" type="button" data-copy-target="code-preview">[copy]</button>
@@ -1041,11 +1118,11 @@ spec:
 
     <div class="expansion-joint" aria-hidden="true"></div>
 
-    <!-- §05 COMPARISON & HONESTY PLAQUE -->
-    <section id="comparison" class="section section-alt" aria-labelledby="comparison-heading">
+    <!-- §06 COMPARISON & HONESTY PLAQUE -->
+    <section id="comparison" class="section" aria-labelledby="comparison-heading">
       <div class="container">
         <header class="section-head">
-          <p class="section-index">&sect;05 // COMPARISON &amp; SCOPE BOUNDARIES</p>
+          <p class="section-index">&sect;06 // COMPARISON &amp; SCOPE BOUNDARIES</p>
           <h2 id="comparison-heading">Raw <code>workerd</code> Manifests vs. <code>kworkerd</code></h2>
           <p class="section-lead">
             When plain manifests are enough, and when an operator earns its keep &mdash; plus explicit <code>v1alpha1</code> boundaries upfront.
@@ -1098,6 +1175,11 @@ spec:
                 <td><span class="glyph glyph--plus">[+]</span> Opt-in <code>spec.route &rarr; status.url</code> + <code>spec.lifecycle</code> TTL/expiry + <code>preview-worker.yml</code> (<code>v0.5.0-prep</code>)</td>
               </tr>
               <tr>
+                <th scope="row">Developer workflow CLI</th>
+                <td><span class="glyph glyph--minus">[&mdash;]</span> Manual <code>wrangler.toml</code> rewrite, Docker build, <code>kubectl logs</code>/<code>describe</code></td>
+                <td><span class="glyph glyph--plus">[+]</span> Single-binary <code>kworkerd</code> CLI (<code>init</code> / <code>check</code> / <code>deploy</code> / <code>status</code> / <code>tail</code>, zero Docker daemon, <code>v0.5.0-prep</code>)</td>
+              </tr>
+              <tr>
                 <th scope="row">Best fit</th>
                 <td><span class="glyph glyph--warn">[!]</span> 1&ndash;10 Workers in a single team (zero operator overhead)</td>
                 <td><span class="glyph glyph--plus">[+]</span> Multi-team GitOps platforms needing central governance</td>
@@ -1139,11 +1221,11 @@ spec:
 
     <div class="expansion-joint" aria-hidden="true"></div>
 
-    <!-- §06 DOCUMENTATION INDEX -->
-    <section id="docs" class="section" aria-labelledby="docs-heading">
+    <!-- §07 DOCUMENTATION INDEX -->
+    <section id="docs" class="section section-alt" aria-labelledby="docs-heading">
       <div class="container">
         <header class="section-head">
-          <p class="section-index">&sect;06 // DOCUMENTATION INDEX</p>
+          <p class="section-index">&sect;07 // DOCUMENTATION INDEX</p>
           <h2 id="docs-heading">Repository Specifications &amp; Runbooks</h2>
           <p class="section-lead">
             Every claim, field rule, alert runbook, and open post-<code>v0.1.0</code> engineering gap lives alongside the code in versioned Markdown.
@@ -1166,7 +1248,7 @@ spec:
               <span class="doc-file">install.md</span>
             </div>
             <h3>Installation Guide</h3>
-            <p>CRDs-first server-side apply, Cosign verification, <code>render-install.sh</code> overrides, metrics, and GitOps ownership.</p>
+            <p>CRDs-first server-side apply, Cosign verification, <code>render-install.sh</code> overrides, metrics, GitOps ownership, and <code>kworkerd</code> CLI RBAC.</p>
           </a>
 
           <a class="doc-card" href="https://github.com/av-elier/kworkerd/blob/main/docs/operations.md">

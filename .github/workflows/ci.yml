@@ -38,6 +38,8 @@ jobs:
       - run: make build
       # The images are built for Linux; catch build-tag problems before the image job.
       - run: GOOS=linux go build ./...
+      # Cross-compile cmd/kworkerd for all 6 CLI distribution targets (linux/darwin/windows amd64/arm64).
+      - run: bash hack/build-cli.sh --dist --version ci
 
   test:
     runs-on: ubuntu-latest
@@ -276,7 +278,7 @@ jobs:
             . "${E2E_ENV_OUT}"
             set +a
             set +e
-            PASS1_RE='^(TestE2EBaselineInlineHappyPath|TestE2EClusterNetworkPolicyAndAdmission|TestE2EOCIAndORASBundles|TestE2ESecretRotationAndEnvInspection|TestE2EHTTPIngressFromAndDefaultDenyEgress|TestE2EScaleSuspendHPAAndGitOps|TestE2EPurgeLifecycleAndErrors|TestE2EWorkerdCrashLoop|TestE2EV030FeaturesAndObservability|TestE2EValidatingAdmissionPolicy|TestE2ERouteFailClosedWithoutCRDs|TestE2EGCSRequiresCloudAccount)$'
+            PASS1_RE='^(TestE2EBaselineInlineHappyPath|TestE2EClusterNetworkPolicyAndAdmission|TestE2EOCIAndORASBundles|TestE2ESecretRotationAndEnvInspection|TestE2EHTTPIngressFromAndDefaultDenyEgress|TestE2EScaleSuspendHPAAndGitOps|TestE2EPurgeLifecycleAndErrors|TestE2EWorkerdCrashLoop|TestE2EV030FeaturesAndObservability|TestE2EValidatingAdmissionPolicy|TestE2ERouteFailClosedWithoutCRDs|TestE2ECLIDevLoop|TestE2EGCSRequiresCloudAccount)$'
             PASS2_TESTS=(
               TestE2ECustomCAAndOTEL
               TestE2ESilentStoreLatencyBound
