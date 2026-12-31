@@ -59,7 +59,7 @@
 
 ## 3. Rollback Procedure
 
-- **Controller rollback:** Re-apply the prior release's `install.yaml` (or revert `--workerd-image`/`--stager-image` digests). Keep CRDs at the newer version unless a breaking change occurred (all `v1alpha1` schema changes are additive).
+- **Controller rollback:** Re-apply the prior release's `install.yaml` (or revert `--workerd-image`/`--stager-image` digests). Keep CRDs at the newer version unless a breaking change occurred (all `v1alpha1` schema changes are additive; rolling the `Worker` CRD back to `v0.4.0` prunes `spec.route`, `spec.lifecycle`, `status.url`, and `status.expiresAt` from stored objects).
 - **`workerd` rollback:** Follow [operations.md §4](operations.md#4-workerd-upgrade--rollback-runbook-18-17-caveat).
 
 ## 4. Support & Versioning Policy (`v1alpha1`)
@@ -84,7 +84,7 @@ These items **cannot** be closed locally without a Git remote, cloud account, or
 
 | # | Item | Gate / Owner |
 | :--- | :--- | :--- |
-| **#3** | Real caller-repo GHCR push via `release-oci-bundle.yml` and real `gs://` GCS probe/e2e test (`TestE2EGCSRequiresCloudAccount` skipped per R2) | User (app repo + GCP account) |
+| **#3** | Real caller-repo GHCR push via `release-oci-bundle.yml` & `preview-worker.yml`, and real `gs://` GCS probe/e2e test (`TestE2EGCSRequiresCloudAccount` skipped per R2) | User (app repo + GCP account) |
 | **#5** | **Closed in `v0.1.0` (`73f193f`):** GitHub Actions CI `52094482553` passed `10/10` (`lint`, `security` incl. `gitleaks`/`govulncheck`/`actionlint`/`trivy`, `coverage`, `race`, `verify`, `build`, `image`, `test 1.28.3 & 1.35.0`, `kind-e2e`), `release.yml` `52094885635` published signed public multi-arch GHCR images + 9 release assets, `pages.yml` `52029688258` deployed `https://av-elier.github.io/kworkerd/`, and `@main` pinned to `73f193ffd9fe779693cdd3bf73b76f3ce9e0b52c` | Closed |
 | **R7** | Manual **EKS Pod Identity** and **GKE Workload Identity** verification (live bucket read/write + `Purge` `Job` under Worker `serviceAccountName`) | User (AWS/GCP cluster) |
 | **#21** | Published release-to-release manager upgrade matrix (`PREV_COMMIT` defaults to `b022f81` / `v0.3.0` [`CV 6`] and `STAGER_MISMATCH_COMMIT` stays pinned to `35b8903` / `v0.2.0` [`CV 5`] in `hack/e2e-kind.sh`; `v0.1.0 → v0.2.0` **PASS** in CI `52475691935` `92.77s`; `v0.2.0 → v0.3.0` **PASS** locally `114.99s` and in CI `52709285197`; `v0.3.0 → HEAD` **PASS** locally `117.98s` on `659c43e`) | `v0.1.0 → v0.2.0`, `v0.2.0 → v0.3.0`, & `v0.3.0 → HEAD` proven; multi-release matrix tracked in `14.2` |

@@ -124,7 +124,7 @@ spec:
 | Path | Purpose |
 | :--- | :--- |
 | [api/kworkerd.io/v1alpha1/kworkerd.io_clusterstores.yaml](api/kworkerd.io/v1alpha1/kworkerd.io_clusterstores.yaml) | Cluster-scoped `ClusterStore` (`cstore`) CRD (`s3://`, `gs://`) with OpenAPI v3 + CEL validation |
-| [api/kworkerd.io/v1alpha1/kworkerd.io_workers.yaml](api/kworkerd.io/v1alpha1/kworkerd.io_workers.yaml) | Slim namespaced `Worker` (`wk`) CRD (`source`, `storage`, `env`, `runtime`, `/scale`, `/status`) |
+| [api/kworkerd.io/v1alpha1/kworkerd.io_workers.yaml](api/kworkerd.io/v1alpha1/kworkerd.io_workers.yaml) | Slim namespaced `Worker` (`wk`) CRD (`source`, `storage`, `env`, `runtime`, optional `route`, `lifecycle`, `/scale`, `/status`) |
 | [api/v1alpha1/](api/v1alpha1/) | Go types of the `v1alpha1` API; their markers generate the two CRDs and their deepcopy code (`make manifests`, `make generate`) |
 | [cmd/manager/](cmd/manager/) | The controller manager: flags, `/healthz`, `/readyz`, `/metrics`, JSON logs, and the HMAC key (`internal/manager`, `internal/hmackey`) |
 | [charts/kworkerd/](charts/kworkerd/) | Official OCI Helm chart (all 31 manager flags — 25 in `v0.4.0`, +6 route flags in `v0.5.0-prep`, closed `values.schema.json`, `values-ha.yaml` / `values-small-cluster.yaml`, templated CRDs with `crds.keep: true`, parity-tested on Helm `v3.19.0`; `release.yml` publishes & Cosign-signs `oci://ghcr.io/<owner>/charts/kworkerd` starting with `v0.4.0`) |
@@ -148,7 +148,7 @@ spec:
 | [docs/walkthrough/](docs/walkthrough/) | Implementation walkthrough: the plan, review, and verification record of each `v0.1.0` roadmap step (Blocks 1–9) |
 | [docs/architecture.md](docs/architecture.md) | Top-down system design over `cloudflare/workerd` clusters, OCI staging, graceful DO handoff, security & trust boundaries |
 | [docs/api-reference.md](docs/api-reference.md) | Field contract, provider credentials, CEL rules, upstream `workerd` compatibility notes, and status conditions |
-| [docs/roadmap.md](docs/roadmap.md) | Active post-`v0.1.0` roadmap (`v0.2.0` → `v1.0.0` / `v1beta1`, Blocks 10–14) built from the completeness audit |
+| [docs/roadmap.md](docs/roadmap.md) | Active post-`v0.1.0` roadmap (`v0.2.0` → `v1.0.0` / `v1beta1`, Blocks 10–15) built from the completeness audit |
 | [docs/archive/roadmap-v0.1.0.md](docs/archive/roadmap-v0.1.0.md) | Archived `v0.1.0` implementation roadmap (completed Blocks 1–9 / Milestones M0–M6) |
 | [examples/](examples/) | Copy-pasteable manifests (`ClusterStore`, inline JS hello-world, inline JS Durable Object + Secrets Store + Cron, production OCI bundle), small-cluster kit in [examples/homelab/](examples/homelab/), ephemeral PR-preview kit in [examples/pr-previews/](examples/pr-previews/README.md), offline-validated migration fixtures in [examples/migrations/](examples/migrations/) (`hono-do-cron`, `astro-assets`, OTel `k8sattributes`), and app-repo template in [examples/oci-app/](examples/oci-app/) |
 | [.github/workflows/preview-worker.yml](.github/workflows/preview-worker.yml) | Fork-safe reusable PR-preview workflow (`pull_request` only — zero `pull_request_target`, zero bucket credentials, `cancel-in-progress: false`, SHA-pinned actions) pairing with `spec.route` + `spec.lifecycle` + `deletionPolicy: Purge` (`v0.5.0-prep`) |

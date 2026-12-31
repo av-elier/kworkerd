@@ -1,6 +1,6 @@
 # Block 14 — Built-in HTTP Routing & Ephemeral Stateful Previews (`v0.5.0`)
 
-> **Status:** Plan v3 (revised after focused 2nd plan review on `f600410`: **0 blockers**, all 3 majors + 5 minors folded in; implementing Batches 1–5). Branched from `v0.4.0` (`86b63b3`) on `feat/routes-and-ephemeral-previews`.
+> **Status:** **Closed / ready for `v0.5.0` merge** on `feat/routes-and-ephemeral-previews` (base `v0.4.0` / `86b63b3`; implementation + review fixes committed through `3b6e56c`, close-out commit follows). Plan v3 passed 3-reviewer gate + Neon r2; `12/12` mutations killed; focused live `kind` + `Calico v3.33.1` e2e `6/6 PASS`; Helium `xhigh` implementation review, Flash `kind` e2e review, and Neon PM review all closed.
 >
 > **Coordination with parallel `v0.5.0` branch (`feat/kworkerd-cli-dev-loop`, also based on `86b63b3`):**
 > - **Block numbering (collision-free):** Block **`14A`** = Built-in HTTP Routing & Ephemeral Stateful Previews (this branch, `docs/walkthrough/block-14-routes-and-previews.md`); Block **`14B`** = `wrangler`-style Dev-Loop CLI (parallel branch); Block **`15`** = `v1beta1` API stabilization & `v1.0.0` GA (shifted from former Block 14 at close-out).
@@ -227,7 +227,8 @@ Synced across `options.go`, `manager.go` (`logOptions`), `main.go`, `deployment.
 | `d375fcd` | Batch 2: `HTTPRoute` controller, leader-only `HTTPRouteCache`, `lifecycle.go`, RBAC, VAP, `gw-core-v1.7.1.yaml` | `1.28.3` & `1.35.0` controller/manifests suites, `TestVocabularyMatchesTheAPIReference`, `TestValidatingAdmissionPolicy` exit `0` |
 | `122c431` | Batch 3: Helm 31-flag parity, `render-install.sh`, `preview-worker.yml`, `test-preview-workflow.sh`, `examples/pr-previews/` | `TestHelmParity*` (`HELM_PARITY_REQUIRED=1`, `helm v3.19.0`), `TestRenderInstall*`, `TestExamplesApply`, `actionlint v1.7.9`, `test-preview-workflow.sh` exit `0` |
 | `d11aa15` | Batch 4: `test/e2e/v050_test.go`, `v040_test.go` VAP update, `PASS1_RE`/`PASS2_TESTS` sync, `role_test.go` `SkipNameValidation`, lint fixes, `M03` negative test | `1.28.3` & `1.35.0` full `hack/test.sh`, `coverage 81.9% >= 75.0%`, `lint 0 issues ×2`, `govulncheck` clean, `12/12` mutations killed |
-| *(pending commit)* | Batch 5 + Review Fixes: `docs/site/` §03 & 5th Quickstart tab, full doc sync, Helium `xhigh` `#1`–`#11` + Flash `#1`–`#5` fixes & tests | `1.28.3` & `1.35.0` full `hack/test.sh`, `lint 0 issues ×2`, `test-preview-workflow.sh`, `actionlint`, `TestVocabularyMatchesTheAPIReference` |
+| `3b6e56c` | Batch 5 + Review Fixes: `docs/site/` §03 & 5th Quickstart tab, full doc sync, Helium `xhigh` `#1`–`#11` + Flash `#1`–`#5` fixes & tests (`Reviewed commit: d11aa15`) | `1.28.3` & `1.35.0` full `hack/test.sh`, `lint 0 issues ×2`, `test-preview-workflow.sh`, `actionlint`, `TestVocabularyMatchesTheAPIReference` exit `0` |
+| *(this close-out commit)* | Close-out: PM review (`gemini-4-neon`) edits — `LISTING 04.1`–`04.4`, Block `15` refs, `preview-worker.yml` external gate, CRD-downgrade rollback note, PM table & `v0.5.0` handoff checklist (`Reviewed commit: 3b6e56c`) | Hygiene + doc-consistency check exit `0` |
 
 ### Mutation Testing (`<artifact-dir>/scratch/mutations/`, K8s `1.35.0`, outside worktree)
 
@@ -279,8 +280,27 @@ Verdict: **`sound with changes`** (preflight/isolation/teardown/VAP/logs sound; 
 | 5 | low | Subtest 2 comment vs assertion honesty | **Accepted & fixed** (same as Helium `#8`). |
 | 6 | low | `PASS1_RE`/`PASS2_TESTS` parity verified manually, no automated test guard | **Deferred** (existing shell check verified byte-exact). |
 
+### PM Close-Out Review (`gemini-4-neon`, `thought_level: high`, `86b63b3..3b6e56c`)
+
+Verdict: **`ready with minor edits`** (0 blockers, 0 major, 1 medium, 3 minor, 1 low, 1 info).
+
+| # | Severity | Area | Finding | Resolution |
+| :---: | :---: | :--- | :--- | :--- |
+| 1 | medium | Walkthrough close-out | Stale `implementing Batches 1–5`, `*(pending commit)*`, and `live kind e2e running` lines | **Accepted & fixed** in this close-out commit (`3b6e56c` + status banner + `docs/walkthrough/README.md`). |
+| 2 | minor | `docs/site/` numbering | `LISTING 03.1`–`03.4` conflicted with `§04` / `LISTING 04.5` | **Accepted & fixed:** renamed to `LISTING 04.1`–`04.4` in `docs/site/index.html`. |
+| 3 | minor | Cross-doc numbering | 5 residual `Block 14` / `Blocks 10–14` refs in `docs/roadmap.md` and `README.md` | **Accepted & fixed:** updated to `Blocks 13–15` / `Blocks 10–15` / `Block 15`. |
+| 4 | minor | Plan commitment & backlog | `docs/migration.md` untouched; `production-readiness.md #3` omitted `preview-worker.yml` | **Accepted & fixed:** added `preview-worker.yml` + CRD-downgrade rollback reminder to `docs/production-readiness.md`. `docs/migration.md` intentionally remains Cloudflare-Workers-to-`kworkerd` migration only (operator upgrade/downgrade pruning is documented in `CHANGELOG.md`, `docs/operations.md §7b`, and `docs/production-readiness.md §3`). |
+| 5 | low | Cross-doc polish | `README.md:127` omitted optional `route, lifecycle`; `docs/business-value.md:56` omitted `v0.5.0-prep` note | **Accepted & fixed** in both files. |
+| 6 | info | Process & `v0.5.0` handoff | Full-path vs sanitized-placeholder hygiene tension; automated `PASS1_RE`/`PASS2_TESTS` guard; `v0.5.0` joint release checklist | **Accepted & recorded** below for joint `v0.5.0` release / Block `14B`/`15`. |
+
+### Joint `v0.5.0` Release Handoff Checklist (for User Approval)
+
+- Merge `14A` (`feat/routes-and-ephemeral-previews`) + `14B` (`feat/kworkerd-cli-dev-loop`), verifying full CI `kind-e2e-core`, `kind-e2e-helm`, and `shellcheck` on the merged tree (plus pre-restore `kworkerd_worker_expired_total` check if desired).
+- Add a `v0.5.0` milestone row in `docs/roadmap.md` covering both `14A` and `14B`.
+- Keep `.github/workflows/release.yml` untouched until user approval; at tag time `release.yml` injects `Chart.yaml` version/appVersion (`0.5.0`), then post-release sync `charts/kworkerd/values.yaml` image digests and pin `<40-hex-sha>` in `examples/pr-previews/pr-preview.yml`.
+
 ### Block 14A Closing Checklist
 
-- **Block 14A commits:** `438d730`, `f600410`, `a953f0f`, `d88b204`, `d375fcd`, `122c431`, `d11aa15`, *(plus final Batch 5 + review-fix commit)*.
+- **Block 14A commits:** `438d730`, `f600410`, `a953f0f`, `d88b204`, `d375fcd`, `122c431`, `d11aa15`, `3b6e56c`, *(plus this final close-out commit)*.
 - **Scratch artifacts (outside repo):** `<artifact-dir>/scratch/probes/`, `<artifact-dir>/scratch/mutations/` (`summary.txt`, `M01`–`M12`, `M03-bypass-domain-allowlist-r2.log`), `<artifact-dir>/scratch/kind-e2e-run1/` (`preflight.log`, `run.out`, `pass1.log`, `pass2-*.log`, `metrics*.txt`, `manager-final*.log`, `teardown.log`).
 - **`docs/api-reference.md §7` check:** updated atomically with `internal/controller/conditions.go` in `d375fcd`; `TestVocabularyMatchesTheAPIReference` exit `0` after Batch 5 edits (`§3.5`, `§3.6`, `§4`, `§5`, `§6`, `§8` synced — 31 flags, 10 metrics).
