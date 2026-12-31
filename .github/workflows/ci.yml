@@ -226,7 +226,11 @@ jobs:
           trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --pkg-types os,library --scanners vuln kworkerd-manager:dev
           trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --pkg-types os,library --scanners vuln kworkerd-stager:dev
       - name: Scan migration and preview examples (trivy fs)
-        run: trivy fs --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --scanners vuln,misconfig,secret examples/migrations examples/pr-previews
+        shell: bash
+        run: |
+          set -euo pipefail
+          trivy fs --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --scanners vuln,misconfig,secret examples/migrations
+          trivy fs --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --scanners vuln,misconfig,secret examples/pr-previews
 
   kind-e2e-core:
     runs-on: ubuntu-latest
