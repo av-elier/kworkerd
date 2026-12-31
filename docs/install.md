@@ -40,7 +40,7 @@ cosign verify \
   "ghcr.io/${REPO}-stager@sha256:<STAGER_DIGEST>"
 ```
 
-Each release also publishes per-arch SPDX JSON SBOMs (`kworkerd-{manager,stager}-linux-{amd64,arm64}.spdx.json`), `crds.yaml`, `install.yaml`, opt-in `prometheusrule.yaml`, and (starting with `v0.4.0`) the packaged Helm chart tarball `kworkerd-<version>.tgz` plus Cosign-signed `oci://ghcr.io/${REPO}/charts/kworkerd`.
+Each release also publishes per-arch SPDX JSON SBOMs (`kworkerd-{manager,stager}-linux-{amd64,arm64}.spdx.json`), `crds.yaml`, `install.yaml`, opt-in `prometheusrule.yaml`, (starting with `v0.4.0`) the packaged Helm chart tarball `kworkerd-<version>.tgz` plus Cosign-signed `oci://ghcr.io/${REPO}/charts/kworkerd`, and (starting with `v0.5.0`) the 6 `CGO_ENABLED=0` developer CLI binaries (`kworkerd-{linux,darwin,windows}-{amd64,arm64}`, `.exe` on Windows) attested in `SHA256SUMS.txt`.
 
 ## 1b. Install via OCI Helm Chart (`v0.4.0+`, `charts/kworkerd/`)
 
@@ -192,9 +192,23 @@ See [`examples/clusterstore-s3.yaml`](../examples/clusterstore-s3.yaml), [`examp
 
 For app CI, call [`release-oci-bundle.yml`](../.github/workflows/release-oci-bundle.yml) pinned to `@8efcbcecff199c80741dd3af5d7a4496ab16e07e` (`v0.4.0`, no `secrets: inherit`). See [`examples/oci-app/`](../examples/oci-app/) for a complete copy-pasteable template. For ephemeral PR previews with `spec.route` + `spec.lifecycle` + `Purge`, see [`examples/pr-previews/`](../examples/pr-previews/README.md) and optional [`config/security/tenant-lifecycle-policy.yaml`](../config/security/tenant-lifecycle-policy.yaml).
 
-## 7. Developer CLI (`kworkerd` / `kubectl-kworkerd`, `v0.5.0` track)
+## 7. Developer CLI (`kworkerd` / `kubectl-kworkerd`, `v0.5.0+`)
 
-Build `bin/kworkerd` locally via `make cli` (or `make cli-dist` for `{linux,darwin,windows}/{amd64,arm64}` binaries + `SHA256SUMS.txt`). Placing a symlink/copy named `kubectl-kworkerd` on `PATH` enables `kubectl kworkerd <command> ...` (place kubectl global flags such as `-n`, `--kubeconfig`, `--context`, `-s`, `--token` **after** `kworkerd`).
+Download a release binary (`kworkerd-{linux,darwin,windows}-{amd64,arm64}`, `.exe` on Windows) from GitHub Releases and verify it against the Cosign-signed `SHA256SUMS.txt` before installing on `PATH` (or build locally via `make cli` / `make cli-dist`):
+
+```bash
+# Verify SHA256SUMS.txt with Cosign and check the downloaded CLI binary:
+cosign verify-blob \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "https://github.com/av-elier/kworkerd/.github/workflows/release.yml@refs/tags/${VERSION}" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  SHA256SUMS.txt
+
+sha256sum -c --ignore-missing SHA256SUMS.txt
+chmod 0755 kworkerd-linux-amd64 && mv kworkerd-linux-amd64 /usr/local/bin/kworkerd
+```
+
+Placing a symlink/copy named `kubectl-kworkerd` on `PATH` enables `kubectl kworkerd <command> ...` (place kubectl global flags such as `-n`, `--kubeconfig`, `--context`, `-s`, `--token` **after** `kworkerd`).
 
 Minimal RBAC required for developers using `kworkerd deploy --apply`, `status`, and `tail` in a namespace:
 

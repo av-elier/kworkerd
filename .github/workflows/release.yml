@@ -20,6 +20,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
       - name: Validate tag, repository owner, and pinned workerd image
         id: meta
         shell: bash
@@ -183,7 +186,7 @@ jobs:
           subject-name: ${{ steps.meta.outputs.stager_repo }}
           subject-digest: ${{ steps.build_stager.outputs.digest }}
           push-to-registry: true
-      - name: Generate per-arch SBOMs, render manifests, package/sign Helm chart, checksums, and signature
+      - name: Generate per-arch SBOMs, CLI binaries, render manifests, package/sign Helm chart, checksums, and signature
         shell: bash
         env:
           TAG: ${{ steps.meta.outputs.tag }}
@@ -198,6 +201,21 @@ jobs:
           assets="${RUNNER_TEMP}/release-assets"
           rm -rf "${assets}"
           mkdir -p "${assets}" && chmod 0755 "${assets}"
+
+          cli_dist="${RUNNER_TEMP}/cli-dist"
+          rm -rf "${cli_dist}"
+          bash hack/build-cli.sh --dist --version "${TAG}" --out "${cli_dist}"
+          for cli_bin in \
+            kworkerd-linux-amd64 \
+            kworkerd-linux-arm64 \
+            kworkerd-darwin-amd64 \
+            kworkerd-darwin-arm64 \
+            kworkerd-windows-amd64.exe \
+            kworkerd-windows-arm64.exe; do
+            [ -f "${cli_dist}/${cli_bin}" ] || { echo "FATAL: missing CLI binary ${cli_bin}" >&2; exit 1; }
+            cp "${cli_dist}/${cli_bin}" "${assets}/${cli_bin}"
+          done
+          rm -rf "${cli_dist}"
 
           syft scan "registry:${MANAGER_REF}" --platform linux/amd64 -o "spdx-json=${assets}/kworkerd-manager-linux-amd64.spdx.json"
           syft scan "registry:${MANAGER_REF}" --platform linux/arm64 -o "spdx-json=${assets}/kworkerd-manager-linux-arm64.spdx.json"
@@ -253,10 +271,16 @@ jobs:
               crds.yaml \
               install.yaml \
               "${chart_tgz}" \
+              kworkerd-darwin-amd64 \
+              kworkerd-darwin-arm64 \
+              kworkerd-linux-amd64 \
+              kworkerd-linux-arm64 \
               kworkerd-manager-linux-amd64.spdx.json \
               kworkerd-manager-linux-arm64.spdx.json \
               kworkerd-stager-linux-amd64.spdx.json \
               kworkerd-stager-linux-arm64.spdx.json \
+              kworkerd-windows-amd64.exe \
+              kworkerd-windows-arm64.exe \
               prometheusrule.yaml > SHA256SUMS.txt
             cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS.txt
           )
