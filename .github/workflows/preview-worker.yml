@@ -296,8 +296,13 @@ jobs:
           fi
           cp -r "${SRC_BUNDLE}/." "${STAGE_DIR}/dist/"
           cp "${SRC_DF}" "${STAGE_DIR}/Containerfile"
-          (cd "${STAGE_DIR}" && find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
-          (cd "${STAGE_DIR}" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort > FILES.list)
+          tmp_sums="${RUNNER_TEMP}/preview-stage.sha256sums"
+          tmp_files="${RUNNER_TEMP}/preview-stage.files.list"
+          rm -f "${tmp_sums}" "${tmp_files}"
+          (cd "${STAGE_DIR}" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > "${tmp_sums}"
+          (cd "${STAGE_DIR}" && find . -type f | LC_ALL=C sort) > "${tmp_files}"
+          mv "${tmp_sums}" "${STAGE_DIR}/SHA256SUMS"
+          mv "${tmp_files}" "${STAGE_DIR}/FILES.list"
           (cd "${STAGE_DIR}" && sha256sum -c SHA256SUMS)
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
