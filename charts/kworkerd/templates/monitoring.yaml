@@ -24,8 +24,8 @@ spec:
     app.kubernetes.io/component: manager
   ports:
     - name: metrics
-      port: 8080
-      targetPort: 8080
+      port: {{ include "kworkerd.bindPort" (include "kworkerd.metricsBindAddress" .) }}
+      targetPort: {{ include "kworkerd.bindPort" (include "kworkerd.metricsBindAddress" .) }}
       protocol: TCP
 {{- end }}
 {{- if .Values.monitoring.serviceMonitor.enabled }}
@@ -99,7 +99,7 @@ spec:
             severity: critical
           annotations:
             summary: "kworkerd manager Deployment has no available replicas"
-            description: "Deployment kworkerd-controller/kworkerd-controller has zero available replicas (requires kube-state-metrics)."
+            description: "Deployment {{ .Release.Namespace }}/kworkerd-controller has zero available replicas (requires kube-state-metrics)."
             runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-manager-down"
         - alert: KworkerdPurgeFailed
           expr: increase(kworkerd_purge_total{result="failed"}[15m]) > 0
@@ -135,6 +135,6 @@ spec:
             severity: warning
           annotations:
             summary: "kworkerd fleet rollout halted by circuit breaker on channel {{"{{ $labels.channel }}"}}"
-            description: "At least one Worker rollout on channel {{"{{ $labels.channel }}"}} is halted because another Worker running the target workerd image reported WorkerdCrashLoop, ContainerOOMKilled, or RolloutStalled. Inspect Workers on that channel, pause/scale-to-0/delete the crashing Worker, promote a new digest, or disable --halt-rollout-on-degraded."
+            description: "At least one Worker rollout on channel {{"{{ $labels.channel }}"}} is halted because another Worker running the target workerd image reported WorkerdCrashLoop, ContainerOOMKilled, or RolloutStalled. Inspect Workers on that channel, scale-to-0/delete the crashing Worker, promote a new digest, or disable --halt-rollout-on-degraded."
             runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-fleet-rollout-halted"
 {{- end }}

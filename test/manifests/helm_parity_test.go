@@ -143,6 +143,28 @@ func helmTemplateFails(t *testing.T, prefix []string, chartDir string, args ...s
 	return out
 }
 
+// helmTemplateFailsValues renders the chart with an extra values document on
+// stdin (-f -) and requires it to fail, returning the output that carries the
+// reason. Stdin survives the wsl HELM_CMD wrapper byte-exact, unlike --set
+// payloads holding quotes, backslashes, or commas, which the wrapper's shell
+// re-parses.
+func helmTemplateFailsValues(t *testing.T, prefix []string, chartDir, values string, args ...string) []byte {
+	t.Helper()
+	all := append(append([]string{}, prefix[1:]...), "template", "kw", chartDir, "-f", "-")
+	all = append(all, args...)
+	// #nosec G204,G702 -- test invokes the Helm named by HELM_CMD (default helm).
+	cmd := exec.Command(prefix[0], all...)
+	cmd.Stdin = strings.NewReader(values)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+	if err == nil {
+		t.Fatalf("helm template -f - %v succeeded, want a failure", args)
+	}
+	return out.Bytes()
+}
+
 // byKind returns the rendered documents of one kind.
 func byKind(docs []*unstructured.Unstructured, kind string) []*unstructured.Unstructured {
 	var out []*unstructured.Unstructured
@@ -684,7 +706,7 @@ func normalizeCRD(s string) string {
 		if trimmed == "" || trimmed == "---" || strings.HasPrefix(trimmed, "# Source:") {
 			continue
 		}
-		if strings.Contains(line, "helm.sh/resource-policy") {
+		if trimmed == `"helm.sh/resource-policy": keep` {
 			continue
 		}
 		lines = append(lines, line)
@@ -720,5 +742,649 @@ func TestHelmParitySchemaRejection(t *testing.T) {
 				t.Errorf("rejection of %q is not a schema violation:\n%s", tc.set, out)
 			}
 		})
+	}
+}
+
+// TestHelmParityMonitoringStack asserts the opt-in monitoring render: the
+// metrics Service, the ServiceMonitor, and the PrometheusRule with all eight
+// alerts and the release namespace templated into KworkerdManagerDown.
+func TestHelmParityMonitoringStack(t *testing.T) {
+	prefix := helmCmd(t)
+	chartDir := helmChartDir(t, prefix)
+	docs := helmTemplate(t, prefix, chartDir, "-n", "custom-ns",
+		"--set", "monitoring.service.enabled=true",
+		"--set", "monitoring.serviceMonitor.enabled=true",
+		"--set", "monitoring.prometheusRule.enabled=true",
+		"--set", "monitoring.allowUnrestrictedPlaintextMetrics=true",
+	)
+
+	svc := oneOfKind(t, docs, "Service")
+	if svc.GetName() != "kworkerd-controller-metrics" || svc.GetNamespace() != "custom-ns" {
+		t.Errorf("metrics Service = %s/%s, want custom-ns/kworkerd-controller-metrics", svc.GetNamespace(), svc.GetName())
+	}
+	ports := nestedSlice(t, svc, "spec", "ports")
+	if len(ports) != 1 {
+		t.Fatalf("metrics Service holds %d ports, want 1", len(ports))
+	}
+	port := ports[0].(map[string]any)
+	if port["name"] != "metrics" || fmt.Sprint(port["port"]) != "8080" || fmt.Sprint(port["targetPort"]) != "8080" {
+		t.Errorf("metrics Service port = %v, want name=metrics port=8080 targetPort=8080", port)
+	}
+
+	sm := oneOfKind(t, docs, "ServiceMonitor")
+	if sm.GetNamespace() != "custom-ns" {
+		t.Errorf("ServiceMonitor namespace = %q, want custom-ns", sm.GetNamespace())
+	}
+	selector := nestedMap(t, sm, "spec", "selector", "matchLabels")
+	if selector["app.kubernetes.io/name"] != "kworkerd" || selector["app.kubernetes.io/component"] != "manager" {
+		t.Errorf("ServiceMonitor selector = %v, want the manager labels", selector)
+	}
+	matchNames := nestedSlice(t, sm, "spec", "namespaceSelector", "matchNames")
+	if len(matchNames) != 1 || matchNames[0] != "custom-ns" {
+		t.Errorf("ServiceMonitor matchNames = %v, want [custom-ns]", matchNames)
+	}
+	endpoints := nestedSlice(t, sm, "spec", "endpoints")
+	if len(endpoints) != 1 {
+		t.Fatalf("ServiceMonitor holds %d endpoints, want 1", len(endpoints))
+	}
+	endpoint := endpoints[0].(map[string]any)
+	if endpoint["port"] != "metrics" || endpoint["path"] != "/metrics" || endpoint["interval"] != "30s" {
+		t.Errorf("ServiceMonitor endpoint = %v, want port=metrics path=/metrics interval=30s", endpoint)
+	}
+
+	rule := oneOfKind(t, docs, "PrometheusRule")
+	if rule.GetNamespace() != "custom-ns" {
+		t.Errorf("PrometheusRule namespace = %q, want custom-ns", rule.GetNamespace())
+	}
+	groups := nestedSlice(t, rule, "spec", "groups")
+	if len(groups) != 1 {
+		t.Fatalf("PrometheusRule holds %d groups, want 1", len(groups))
+	}
+	rules := nestedSlice(t, &unstructured.Unstructured{Object: groups[0].(map[string]any)}, "rules")
+	wantAlerts := []string{
+		"KworkerdReconcileErrors", "KworkerdReconcilePanics", "KworkerdLeaderLost",
+		"KworkerdManagerDown", "KworkerdPurgeFailed", "KworkerdWorkerDegraded",
+		"KworkerdStoreUnreachable", "KworkerdFleetRolloutHalted",
+	}
+	if len(rules) != len(wantAlerts) {
+		t.Fatalf("PrometheusRule holds %d rules, want %d", len(rules), len(wantAlerts))
+	}
+	byAlert := map[string]map[string]any{}
+	for _, r := range rules {
+		alert := r.(map[string]any)
+		name, _ := alert["alert"].(string)
+		byAlert[name] = alert
+	}
+	for _, want := range wantAlerts {
+		if _, ok := byAlert[want]; !ok {
+			t.Errorf("PrometheusRule misses alert %q", want)
+		}
+	}
+	managerDown := byAlert["KworkerdManagerDown"]
+	if expr, _ := managerDown["expr"].(string); !strings.Contains(expr, `namespace="custom-ns"`) {
+		t.Errorf("KworkerdManagerDown expr = %q, want the templated namespace", expr)
+	}
+	annotations, _ := managerDown["annotations"].(map[string]any)
+	if desc, _ := annotations["description"].(string); !strings.Contains(desc, "Deployment custom-ns/kworkerd-controller has zero available replicas") {
+		t.Errorf("KworkerdManagerDown description = %q, want the templated namespace", desc)
+	}
+}
+
+// TestHelmParityPrometheusPodSelector asserts the optional pod selector
+// merged into the metrics ingress rule of the NetworkPolicy.
+func TestHelmParityPrometheusPodSelector(t *testing.T) {
+	prefix := helmCmd(t)
+	chartDir := helmChartDir(t, prefix)
+	docs := helmTemplate(t, prefix, chartDir, "-n", "ns",
+		"--set", "monitoring.service.enabled=true",
+		"--set", "networkPolicy.enabled=true",
+		"--set-string", "networkPolicy.apiCidrs[0]=10.96.0.1/32",
+		"--set-string", "monitoring.networkPolicy.prometheusNamespace=monitoring",
+		"--set-string", "monitoring.networkPolicy.prometheusPodSelector.app=prometheus",
+	)
+	np := oneOfKind(t, docs, "NetworkPolicy")
+	ingress := nestedSlice(t, np, "spec", "ingress")
+	if len(ingress) != 1 {
+		t.Fatalf("gated NetworkPolicy holds %d ingress rules, want 1", len(ingress))
+	}
+	from := ingress[0].(map[string]any)["from"].([]any)
+	if len(from) != 1 {
+		t.Fatalf("gated ingress holds %d peers, want 1", len(from))
+	}
+	peer := &unstructured.Unstructured{Object: from[0].(map[string]any)}
+	podSelector := nestedMap(t, peer, "podSelector", "matchLabels")
+	if podSelector["app"] != "prometheus" {
+		t.Errorf("ingress podSelector = %v, want app=prometheus", podSelector)
+	}
+	nsSelector := nestedMap(t, peer, "namespaceSelector", "matchLabels")
+	if nsSelector["kubernetes.io/metadata.name"] != "monitoring" {
+		t.Errorf("ingress namespaceSelector = %v, want monitoring", nsSelector)
+	}
+}
+
+// TestHelmParityTenantAnnotationsPolicy asserts the tenant-annotation
+// guardrail: the admin groups embedded in the CEL expression, the v1beta1
+// apiVersion option, the empty-adminGroups refusal, and the schema refusal
+// of quote breakout out of the CEL string.
+func TestHelmParityTenantAnnotationsPolicy(t *testing.T) {
+	prefix := helmCmd(t)
+	chartDir := helmChartDir(t, prefix)
+
+	docs := helmTemplate(t, prefix, chartDir, "-n", "ns",
+		"--set", "security.tenantAnnotationsPolicy.enabled=true",
+		"--set-string", "security.tenantAnnotationsPolicy.adminGroups[0]=system:masters",
+		"--set-string", "security.tenantAnnotationsPolicy.adminGroups[1]=cluster-admins",
+		"--set-string", "security.validatingAdmissionPolicy.apiVersion=v1beta1",
+	)
+	var policy *unstructured.Unstructured
+	for _, doc := range byKind(docs, "ValidatingAdmissionPolicy") {
+		if doc.GetName() == "kworkerd-tenant-annotations" {
+			policy = doc
+		}
+	}
+	if policy == nil {
+		t.Fatal("kworkerd-tenant-annotations ValidatingAdmissionPolicy not rendered")
+	}
+	if policy.GetAPIVersion() != "admissionregistration.k8s.io/v1beta1" {
+		t.Errorf("tenant policy apiVersion = %q, want admissionregistration.k8s.io/v1beta1", policy.GetAPIVersion())
+	}
+	var notAdmin string
+	for _, c := range nestedSlice(t, policy, "spec", "matchConditions") {
+		cond := c.(map[string]any)
+		if cond["name"] == "not-cluster-admin" {
+			notAdmin, _ = cond["expression"].(string)
+		}
+	}
+	if !strings.Contains(notAdmin, "'system:masters', 'cluster-admins'") {
+		t.Errorf("not-cluster-admin expression = %q, want both admin groups", notAdmin)
+	}
+
+	// Empty adminGroups with the policy enabled fails closed.
+	out := helmTemplateFails(t, prefix, chartDir, "-n", "ns",
+		"--set", "security.tenantAnnotationsPolicy.enabled=true",
+	)
+	if !strings.Contains(string(out), "adminGroups") {
+		t.Errorf("empty adminGroups failure does not name adminGroups:\n%s", out)
+	}
+
+	// Quote and backslash breakout out of the CEL string is refused. The
+	// payloads ride a stdin values document (-f -): the wsl HELM_CMD wrapper
+	// re-parses --set payloads through a shell and mangles quotes.
+	for name, values := range map[string]string{
+		"double quote": "security:\n  tenantAnnotationsPolicy:\n    enabled: true\n    adminGroups:\n      - 'a\"b'\n",
+		"single quote": "security:\n  tenantAnnotationsPolicy:\n    enabled: true\n    adminGroups:\n      - \"a'b\"\n",
+		"backslash":    "security:\n  tenantAnnotationsPolicy:\n    enabled: true\n    adminGroups:\n      - 'a\\b'\n",
+	} {
+		out = helmTemplateFailsValues(t, prefix, chartDir, values, "-n", "ns")
+		if !strings.Contains(string(out), "adminGroups") {
+			t.Errorf("adminGroups %s breakout failure does not name adminGroups:\n%s", name, out)
+		}
+	}
+}
+
+// TestHelmParityNamespaceCreate asserts namespace.create renders the release
+// namespace with the restricted pod-security labels plus the credentials
+// namespace.
+func TestHelmParityNamespaceCreate(t *testing.T) {
+	prefix := helmCmd(t)
+	chartDir := helmChartDir(t, prefix)
+	docs := helmTemplate(t, prefix, chartDir, "-n", "custom-ns", "--set", "namespace.create=true")
+	namespaces := byKind(docs, "Namespace")
+	if len(namespaces) != 2 {
+		t.Fatalf("namespace.create renders %d Namespaces, want 2 (release + credentials)", len(namespaces))
+	}
+	labels := map[string]map[string]any{}
+	for _, ns := range namespaces {
+		labels[ns.GetName()] = nestedMap(t, ns, "metadata", "labels")
+	}
+	release, ok := labels["custom-ns"]
+	if !ok {
+		t.Fatalf("release namespace custom-ns not rendered: %v", labels)
+	}
+	if release["pod-security.kubernetes.io/enforce"] != "restricted" {
+		t.Errorf("release namespace labels = %v, want pod-security restricted", release)
+	}
+	if _, ok := labels["kworkerd-system"]; !ok {
+		t.Errorf("credentials namespace kworkerd-system not rendered: %v", labels)
+	}
+}
+
+// TestHelmParityFlags asserts the remaining manager flags render from their
+// values, the health containerPort follows healthProbeBindAddress, the pod
+// identity stays on the downward API, and the PDB lives in the release
+// namespace.
+func TestHelmParityFlags(t *testing.T) {
+	prefix := helmCmd(t)
+	chartDir := helmChartDir(t, prefix)
+	docs := helmTemplate(t, prefix, chartDir, "-n", "ns",
+		"--set-string", "credentialsSecretNamespace=tenant-creds",
+		"--set-string", "storeProbeInterval=30s",
+		"--set-string", "purgeDeadline=1m",
+		"--set-string", "leaderElection.leaseDuration=30s",
+		"--set-string", "leaderElection.renewDeadline=20s",
+		"--set-string", "leaderElection.retryPeriod=5s",
+		"--set-string", "pprofBindAddress=127.0.0.1:6060",
+		"--set-string", "registryCA.configMap=platform/registry-ca",
+		"--set-string", "registryCA.key=tls.crt",
+		"--set", "disableManagedNetworkPolicy=true",
+		"--set", "allowHttpBucketEndpoints=true",
+		"--set", "workerConcurrency=8",
+		"--set", "storeConcurrency=6",
+		"--set-string", "logLevel=debug",
+		"--set-string", "healthProbeBindAddress=:9091",
+		"--set-string", "podAnnotations.owner=platform",
+		"--set-string", "nodeSelector.disktype=ssd",
+		"--set-string", "imagePullSecrets[0]=ghcr-pull",
+	)
+	dep := oneOfKind(t, docs, "Deployment")
+	c, _ := container(t, dep)
+	args, _ := c["args"].([]any)
+	for _, want := range []string{
+		"--credentials-secret-namespace=tenant-creds",
+		"--store-probe-interval=30s",
+		"--purge-deadline=1m",
+		"--leader-lease-duration=30s",
+		"--leader-renew-deadline=20s",
+		"--leader-retry-period=5s",
+		"--pprof-bind-address=127.0.0.1:6060",
+		"--registry-ca-configmap=platform/registry-ca",
+		"--registry-ca-key=tls.crt",
+		"--disable-managed-network-policy=true",
+		"--allow-http-bucket-endpoints=true",
+		"--worker-concurrency=8",
+		"--store-concurrency=6",
+		"--log-level=debug",
+		"--health-probe-bind-address=:9091",
+	} {
+		if !argsContain(args, want) {
+			t.Errorf("args miss %q:\n%v", want, args)
+		}
+	}
+	var healthPort any
+	for _, p := range c["ports"].([]any) {
+		port := p.(map[string]any)
+		if port["name"] == "health" {
+			healthPort = port["containerPort"]
+		}
+	}
+	if fmt.Sprint(healthPort) != "9091" {
+		t.Errorf("health containerPort = %v, want 9091", healthPort)
+	}
+	podSpec := nestedMap(t, dep, "spec", "template", "spec")
+	if nodeSelector, _ := podSpec["nodeSelector"].(map[string]any); nodeSelector["disktype"] != "ssd" {
+		t.Errorf("nodeSelector = %v, want disktype=ssd", podSpec["nodeSelector"])
+	}
+	if secrets, _ := podSpec["imagePullSecrets"].([]any); len(secrets) != 1 || secrets[0].(map[string]any)["name"] != "ghcr-pull" {
+		t.Errorf("imagePullSecrets = %v, want [{name: ghcr-pull}]", podSpec["imagePullSecrets"])
+	}
+	annotations := nestedMap(t, dep, "spec", "template", "metadata", "annotations")
+	if annotations["owner"] != "platform" {
+		t.Errorf("pod annotations = %v, want owner=platform", annotations)
+	}
+	found := false
+	for _, e := range c["env"].([]any) {
+		entry := e.(map[string]any)
+		if entry["name"] == "SYSTEM_NAMESPACE" {
+			found = true
+			valueFrom, _ := entry["valueFrom"].(map[string]any)
+			fieldRef, _ := valueFrom["fieldRef"].(map[string]any)
+			if fieldRef["fieldPath"] != "metadata.namespace" {
+				t.Errorf("SYSTEM_NAMESPACE fieldPath = %v, want metadata.namespace", fieldRef["fieldPath"])
+			}
+		}
+	}
+	if !found {
+		t.Errorf("SYSTEM_NAMESPACE env var missing")
+	}
+	pdb := oneOfKind(t, docs, "PodDisruptionBudget")
+	if pdb.GetNamespace() != "ns" {
+		t.Errorf("PodDisruptionBudget namespace = %q, want ns", pdb.GetNamespace())
+	}
+}
+
+// TestHelmParityCIDRCanonical asserts the canonical-form rejections of
+// networkPolicy.apiCidrs: prefix 0, the all-zero address, non-canonical
+// RFC 5952 spellings, canonical duplicates, and more than four entries.
+func TestHelmParityCIDRCanonical(t *testing.T) {
+	prefix := helmCmd(t)
+	chartDir := helmChartDir(t, prefix)
+
+	for _, cidr := range []string{
+		"fd00::1/128",
+		"fd00:10:96::1/128",
+		"2001:db8::/32",
+		"2001:db8::1:0:0:1/128",
+		"2001:db8:0:1:1:1:1:1/128",
+		"::1/128",
+		"10.96.0.1/32",
+		"10.96.0.0/16",
+	} {
+		helmTemplate(t, prefix, chartDir, "-n", "ns",
+			"--set", "networkPolicy.enabled=true",
+			"--set-string", "networkPolicy.apiCidrs[0]="+cidr,
+		)
+	}
+	for _, cidr := range []string{
+		"0::/0",                    // prefix 0
+		"10.96.0.1/0",              // IPv4 prefix 0
+		"0::/128",                  // all-zero expanded address
+		"0000::/0",                 // prefix 0 over the all-zero address
+		"::0/128",                  // all-zero expanded address
+		"0000:0:0:0:0:0:0:0/128",   // all-zero, fully expanded
+		"fd00:0:0:0:0:0:0:1/128",   // expanded spelling of fd00::1/128
+		"fd00::0:1/128",            // :: not compressing the longest run
+		"2001:db8:0:0:1:0:0:1/128", // tie: the leftmost run must compress
+		"2001:db8::1:1:1:1:1/128",  // :: compressing a single zero group
+		"FD00::1/128",              // uppercase
+		"fd00::1/129",              // prefix out of range
+	} {
+		out := helmTemplateFails(t, prefix, chartDir, "-n", "ns",
+			"--set", "networkPolicy.enabled=true",
+			"--set-string", "networkPolicy.apiCidrs[0]="+cidr,
+		)
+		if !strings.Contains(string(out), "apiCidrs") {
+			t.Errorf("CIDR %q failure does not name apiCidrs:\n%s", cidr, out)
+		}
+	}
+	// Duplicates on the canonical form.
+	out := helmTemplateFails(t, prefix, chartDir, "-n", "ns",
+		"--set", "networkPolicy.enabled=true",
+		"--set-string", "networkPolicy.apiCidrs[0]=fd00::1/128",
+		"--set-string", "networkPolicy.apiCidrs[1]=fd00::1/128",
+	)
+	if !strings.Contains(string(out), "duplicate") {
+		t.Errorf("duplicate CIDR failure does not say duplicate:\n%s", out)
+	}
+	// The expanded spelling of an already-listed network is refused.
+	out = helmTemplateFails(t, prefix, chartDir, "-n", "ns",
+		"--set", "networkPolicy.enabled=true",
+		"--set-string", "networkPolicy.apiCidrs[0]=fd00::1/128",
+		"--set-string", "networkPolicy.apiCidrs[1]=fd00:0:0:0:0:0:0:1/128",
+	)
+	if !strings.Contains(string(out), "apiCidrs") {
+		t.Errorf("expanded duplicate failure does not name apiCidrs:\n%s", out)
+	}
+	// More than four entries.
+	out = helmTemplateFails(t, prefix, chartDir, "-n", "ns",
+		"--set", "networkPolicy.enabled=true",
+		"--set-string", "networkPolicy.apiCidrs[0]=10.0.0.1/32",
+		"--set-string", "networkPolicy.apiCidrs[1]=10.0.0.2/32",
+		"--set-string", "networkPolicy.apiCidrs[2]=10.0.0.3/32",
+		"--set-string", "networkPolicy.apiCidrs[3]=10.0.0.4/32",
+		"--set-string", "networkPolicy.apiCidrs[4]=10.0.0.5/32",
+	)
+	if !strings.Contains(string(out), "apiCidrs") {
+		t.Errorf("five-CIDR failure does not name apiCidrs:\n%s", out)
+	}
+}
+
+// TestHelmParityPodLabelsCollision asserts podLabels cannot override the
+// fixed selector labels the chart depends on.
+func TestHelmParityPodLabelsCollision(t *testing.T) {
+	prefix := helmCmd(t)
+	chartDir := helmChartDir(t, prefix)
+	for _, key := range []string{"app.kubernetes.io/name", "app.kubernetes.io/component"} {
+		values := "podLabels:\n  " + key + ": evil\n"
+		out := helmTemplateFailsValues(t, prefix, chartDir, values, "-n", "ns")
+		if !strings.Contains(string(out), "podLabels") {
+			t.Errorf("podLabels %q collision failure does not name podLabels:\n%s", key, out)
+		}
+	}
+	// A harmless extra label still renders next to the fixed ones.
+	docs := helmTemplate(t, prefix, chartDir, "-n", "ns",
+		"--set-string", "podLabels.team=platform",
+	)
+	dep := oneOfKind(t, docs, "Deployment")
+	labels := nestedMap(t, dep, "spec", "template", "metadata", "labels")
+	if labels["team"] != "platform" || labels["app.kubernetes.io/name"] != "kworkerd" || labels["app.kubernetes.io/component"] != "manager" {
+		t.Errorf("pod template labels = %v", labels)
+	}
+}
+
+// TestHelmParityAllowedBearerRealms asserts the strict origin shape of
+// allowedBearerRealms and its scheme cross-check with allowHttpRegistry
+// (matching stagercontract.ParseAllowedBearerRealms).
+func TestHelmParityAllowedBearerRealms(t *testing.T) {
+	prefix := helmCmd(t)
+	chartDir := helmChartDir(t, prefix)
+
+	// Valid entries render as the joined CSV flag.
+	docs := helmTemplate(t, prefix, chartDir, "-n", "ns",
+		"--set-string", "allowedBearerRealms[0]=https://auth.example.com/token",
+		"--set-string", "allowedBearerRealms[1]=https://auth2.example.com:8443/v2/token",
+	)
+	dep := oneOfKind(t, docs, "Deployment")
+	c, _ := container(t, dep)
+	args, _ := c["args"].([]any)
+	if !argsContain(args, "--allowed-bearer-realms=https://auth.example.com/token,https://auth2.example.com:8443/v2/token") {
+		t.Errorf("args miss the joined --allowed-bearer-realms flag: %v", args)
+	}
+
+	// http:// is accepted only with allowHttpRegistry, which then refuses https://.
+	docs = helmTemplate(t, prefix, chartDir, "-n", "ns",
+		"--set", "allowHttpRegistry=true",
+		"--set-string", "allowedBearerRealms[0]=http://auth.example.com:8080/token",
+	)
+	dep = oneOfKind(t, docs, "Deployment")
+	c, _ = container(t, dep)
+	args, _ = c["args"].([]any)
+	if !argsContain(args, "--allowed-bearer-realms=http://auth.example.com:8080/token") {
+		t.Errorf("args miss the http realm flag: %v", args)
+	}
+	out := helmTemplateFails(t, prefix, chartDir, "-n", "ns",
+		"--set", "allowHttpRegistry=true",
+		"--set-string", "allowedBearerRealms[0]=https://auth.example.com/token",
+	)
+	if !strings.Contains(string(out), "allowedBearerRealms") {
+		t.Errorf("https with allowHttpRegistry failure does not name allowedBearerRealms:\n%s", out)
+	}
+
+	// Everything else is refused. The payloads ride a stdin values document
+	// (-f -): the wsl HELM_CMD wrapper re-parses --set payloads through a
+	// shell and mangles quotes, backslashes, commas, and glob characters.
+	for _, realm := range []string{
+		"https://*.example.com/token",                 // wildcard
+		"https://user@auth.example.com/token",         // userinfo
+		"https://auth.example.com/a%2Fb",              // percent-encoded path
+		"https://auth.example.com:99999/token",        // port out of range
+		"https://auth.example.com:0/token",            // port zero
+		"https://auth.example.com/token?x=1",          // query
+		"https://auth.example.com/token#frag",         // fragment
+		"http://auth.example.com/token",               // http without allowHttpRegistry
+		"https://auth example.com/token",              // whitespace
+		"https://a.example.com,https://b.example.com", // comma breaking the joined CSV flag
+	} {
+		values := "allowedBearerRealms:\n  - '" + realm + "'\n"
+		out = helmTemplateFailsValues(t, prefix, chartDir, values, "-n", "ns")
+		if !strings.Contains(string(out), "allowedBearerRealms") {
+			t.Errorf("realm %q failure does not name allowedBearerRealms:\n%s", realm, out)
+		}
+	}
+}
+
+// TestHelmParityDurationValidation asserts the manager's duration bounds:
+// storeProbeInterval 0 or >=5s, purgeDeadline 15s..1h, and the leaderElection
+// ordering retryPeriod < renewDeadline < leaseDuration (all positive).
+func TestHelmParityDurationValidation(t *testing.T) {
+	prefix := helmCmd(t)
+	chartDir := helmChartDir(t, prefix)
+
+	out := helmTemplateFails(t, prefix, chartDir, "-n", "ns", "--set-string", "storeProbeInterval=1s")
+	if !strings.Contains(string(out), "storeProbeInterval") {
+		t.Errorf("storeProbeInterval=1s failure does not name the value:\n%s", out)
+	}
+	// An unquoted 0 is an integer and fails the string schema; the quoted
+	// string "0" disables the probe and renders the flag.
+	out = helmTemplateFails(t, prefix, chartDir, "-n", "ns", "--set", "storeProbeInterval=0")
+	if !strings.Contains(string(out), "storeProbeInterval") {
+		t.Errorf("unquoted storeProbeInterval=0 failure does not name the value:\n%s", out)
+	}
+	docs := helmTemplate(t, prefix, chartDir, "-n", "ns", "--set-string", "storeProbeInterval=0")
+	dep := oneOfKind(t, docs, "Deployment")
+	c, _ := container(t, dep)
+	args, _ := c["args"].([]any)
+	if !argsContain(args, "--store-probe-interval=0") {
+		t.Errorf("args miss --store-probe-interval=0: %v", args)
+	}
+	helmTemplate(t, prefix, chartDir, "-n", "ns", "--set-string", "storeProbeInterval=5s")
+
+	for _, bad := range []string{"5s", "14s", "2h", "1h1s", "1.5s", "300us"} {
+		out = helmTemplateFails(t, prefix, chartDir, "-n", "ns", "--set-string", "purgeDeadline="+bad)
+		if !strings.Contains(string(out), "purgeDeadline") && !strings.Contains(string(out), "duration") {
+			t.Errorf("purgeDeadline=%q failure names neither purgeDeadline nor duration:\n%s", bad, out)
+		}
+	}
+	for _, good := range []string{"15s", "1h", "4m30s", "3600s", "900000ms"} {
+		helmTemplate(t, prefix, chartDir, "-n", "ns", "--set-string", "purgeDeadline="+good)
+	}
+
+	out = helmTemplateFails(t, prefix, chartDir, "-n", "ns",
+		"--set-string", "leaderElection.leaseDuration=10s",
+		"--set-string", "leaderElection.renewDeadline=10s",
+	)
+	if !strings.Contains(string(out), "leaderElection") {
+		t.Errorf("renewDeadline >= leaseDuration failure does not name leaderElection:\n%s", out)
+	}
+	out = helmTemplateFails(t, prefix, chartDir, "-n", "ns",
+		"--set-string", "leaderElection.retryPeriod=10s",
+	)
+	if !strings.Contains(string(out), "leaderElection") {
+		t.Errorf("retryPeriod >= renewDeadline failure does not name leaderElection:\n%s", out)
+	}
+	out = helmTemplateFails(t, prefix, chartDir, "-n", "ns",
+		"--set-string", "leaderElection.retryPeriod=0s",
+	)
+	if !strings.Contains(string(out), "leaderElection") {
+		t.Errorf("zero retryPeriod failure does not name leaderElection:\n%s", out)
+	}
+	docs = helmTemplate(t, prefix, chartDir, "-n", "ns",
+		"--set-string", "leaderElection.leaseDuration=30s",
+		"--set-string", "leaderElection.renewDeadline=20s",
+		"--set-string", "leaderElection.retryPeriod=5s",
+	)
+	dep = oneOfKind(t, docs, "Deployment")
+	c, _ = container(t, dep)
+	args, _ = c["args"].([]any)
+	for _, want := range []string{"--leader-lease-duration=30s", "--leader-renew-deadline=20s", "--leader-retry-period=5s"} {
+		if !argsContain(args, want) {
+			t.Errorf("args miss %q: %v", want, args)
+		}
+	}
+}
+
+// TestHelmParityImageRepository asserts the digestImage repository requires
+// the registry host/path with no consecutive dots and a port in 1..65535
+// (matching hack/render-install.sh).
+func TestHelmParityImageRepository(t *testing.T) {
+	prefix := helmCmd(t)
+	chartDir := helmChartDir(t, prefix)
+	for _, repository := range []string{
+		"a..b/kworkerd-manager",                   // consecutive dots in the host
+		"kworkerd-manager",                        // no registry host/path
+		"ghcr.io:99999/av-elier/kworkerd-manager", // port out of range
+	} {
+		out := helmTemplateFails(t, prefix, chartDir, "-n", "ns",
+			"--set-string", "image.manager.repository="+repository,
+		)
+		if !strings.Contains(string(out), "repository") {
+			t.Errorf("repository %q failure does not name the repository:\n%s", repository, out)
+		}
+	}
+	helmTemplate(t, prefix, chartDir, "-n", "ns",
+		"--set-string", "image.manager.repository=ghcr.io:5443/av-elier/kworkerd-manager",
+	)
+}
+
+// TestHelmParityCustomPorts asserts the port parsed from the bind addresses
+// flows into the containerPort, the Service, and the NetworkPolicy ingress,
+// and that "0" cleanly disables the health probes.
+func TestHelmParityCustomPorts(t *testing.T) {
+	prefix := helmCmd(t)
+	chartDir := helmChartDir(t, prefix)
+
+	// A non-default metrics port with the unrestricted opt-in.
+	docs := helmTemplate(t, prefix, chartDir, "-n", "ns",
+		"--set-string", "metrics.bindAddress=:9090",
+		"--set", "monitoring.service.enabled=true",
+		"--set", "monitoring.allowUnrestrictedPlaintextMetrics=true",
+	)
+	dep := oneOfKind(t, docs, "Deployment")
+	c, _ := container(t, dep)
+	args, _ := c["args"].([]any)
+	if !argsContain(args, "--metrics-bind-address=:9090") {
+		t.Errorf("args miss --metrics-bind-address=:9090: %v", args)
+	}
+	var metricsPort any
+	for _, p := range c["ports"].([]any) {
+		port := p.(map[string]any)
+		if port["name"] == "metrics" {
+			metricsPort = port["containerPort"]
+		}
+	}
+	if fmt.Sprint(metricsPort) != "9090" {
+		t.Errorf("metrics containerPort = %v, want 9090", metricsPort)
+	}
+	svc := oneOfKind(t, docs, "Service")
+	servicePort := nestedSlice(t, svc, "spec", "ports")[0].(map[string]any)
+	if fmt.Sprint(servicePort["port"]) != "9090" || fmt.Sprint(servicePort["targetPort"]) != "9090" {
+		t.Errorf("Service ports = %v, want port=9090 targetPort=9090", servicePort)
+	}
+
+	// The same port in the NetworkPolicy ingress under the namespace gate.
+	docs = helmTemplate(t, prefix, chartDir, "-n", "ns",
+		"--set-string", "metrics.bindAddress=:9090",
+		"--set", "monitoring.service.enabled=true",
+		"--set", "networkPolicy.enabled=true",
+		"--set-string", "networkPolicy.apiCidrs[0]=10.96.0.1/32",
+		"--set-string", "monitoring.networkPolicy.prometheusNamespace=monitoring",
+	)
+	np := oneOfKind(t, docs, "NetworkPolicy")
+	ingress := nestedSlice(t, np, "spec", "ingress")[0].(map[string]any)
+	ingressPort := ingress["ports"].([]any)[0].(map[string]any)
+	if fmt.Sprint(ingressPort["port"]) != "9090" {
+		t.Errorf("NetworkPolicy ingress port = %v, want 9090", ingressPort["port"])
+	}
+
+	// metrics.bindAddress "0" with the Service enabled fails cleanly, with
+	// the same message from every template that resolves the address.
+	out := helmTemplateFails(t, prefix, chartDir, "-n", "ns",
+		"--set-string", "metrics.bindAddress=0",
+		"--set", "monitoring.service.enabled=true",
+		"--set", "monitoring.allowUnrestrictedPlaintextMetrics=true",
+	)
+	if !strings.Contains(string(out), "metrics.bindAddress") {
+		t.Errorf("metrics=0 with the Service failure does not name metrics.bindAddress:\n%s", out)
+	}
+
+	// A bind address without a port fails cleanly.
+	out = helmTemplateFails(t, prefix, chartDir, "-n", "ns",
+		"--set-string", "healthProbeBindAddress=localhost",
+	)
+	if !strings.Contains(string(out), "localhost") {
+		t.Errorf("portless healthProbeBindAddress failure does not name the address:\n%s", out)
+	}
+
+	// healthProbeBindAddress "0" omits the probes and the health port.
+	docs = helmTemplate(t, prefix, chartDir, "-n", "ns",
+		"--set-string", "healthProbeBindAddress=0",
+	)
+	dep = oneOfKind(t, docs, "Deployment")
+	c, _ = container(t, dep)
+	if _, ok := c["readinessProbe"]; ok {
+		t.Errorf("healthProbeBindAddress=0 still renders a readinessProbe")
+	}
+	if _, ok := c["livenessProbe"]; ok {
+		t.Errorf("healthProbeBindAddress=0 still renders a livenessProbe")
+	}
+	if ports, ok := c["ports"].([]any); ok {
+		for _, p := range ports {
+			if p.(map[string]any)["name"] == "health" {
+				t.Errorf("healthProbeBindAddress=0 still renders the health port")
+			}
+		}
+	}
+	args, _ = c["args"].([]any)
+	if !argsContain(args, "--health-probe-bind-address=0") {
+		t.Errorf("args miss --health-probe-bind-address=0: %v", args)
 	}
 }

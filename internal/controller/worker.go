@@ -354,7 +354,7 @@ func (r *WorkerReconciler) bind(ctx context.Context, worker *v1alpha1.Worker) (r
 					return reconcile.Result{}, err
 				}
 				return r.write(ctx, worker, failure(ReasonStoreMismatch,
-					fmt.Sprintf("ClusterStore %s has the UID %s, which does not match the %s annotation %s; verify the UID or remove the annotation", storeName, store.GetUID(), PinStoreUIDAnnotation, annotation)), "", "", 0)
+					fmt.Sprintf("ClusterStore %s has the UID %s, which does not match the %s annotation %s; verify the UID or remove the annotation", storeName, store.GetUID(), PinStoreUIDAnnotation, pinAnnForMessage(annotation))), "", "", 0)
 			default:
 				// The annotation names the live UID exactly: persist
 				// it as the pin before any further write to the

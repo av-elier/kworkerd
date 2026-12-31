@@ -185,6 +185,9 @@ func walkCheckBundle(ctx context.Context, root *os.Root, rel string, depth int, 
 	}
 	_ = f.Close()
 	for _, entry := range dirEntries {
+		if err := ctx.Err(); err != nil {
+			return &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "check timed out"}
+		}
 		child := entry.Name()
 		if rel != "." {
 			child = rel + "/" + child

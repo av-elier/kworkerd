@@ -33,9 +33,10 @@ image:
   # -- Image pull policy of the manager container.
   pullPolicy: IfNotPresent
 
-# -- Optional list of image pull Secret names (rendered as imagePullSecrets).
+# -- Optional list of image pull Secret name strings (rendered as
+# imagePullSecrets entries).
 imagePullSecrets: []
-#   - name: ghcr-pull
+#   - ghcr-pull
 
 # -- Optional map of runtime channel name to digest-pinned workerd image
 # reference (repository[:tag]@sha256:<64 hex>), rendered as the sorted,
@@ -52,7 +53,9 @@ workerdImageChannels: {}
 credentialsSecretNamespace: kworkerd-system
 
 # -- How often a ClusterStore with static credentials is probed again
-# (--store-probe-interval; 0 turns the periodic probe off, minimum 5s).
+# (--store-probe-interval; integer ms/s/m/h tokens like "60s" or "4m30s";
+# the quoted string "0" turns the periodic probe off, minimum 5s — an
+# unquoted 0 is an integer and fails the schema).
 storeProbeInterval: "60s"
 
 # -- Timeout passed to the purge Job stager (--purge-deadline; 15s..1h; the
@@ -219,10 +222,12 @@ security:
     # administrators may set, change, or remove kworkerd.io/skip-purge-on-delete,
     # kworkerd.io/rollout-paused, and kworkerd.io/pin-store-uid on Workers).
     enabled: false
-    # -- The cluster-admin groups (or users) excluded from the guardrail,
-    # for example ["system:masters"]. REQUIRED when the policy is enabled:
-    # the placeholder of config/security/ would lock out the very
-    # administrators the annotations exist for.
+    # -- The cluster-admin groups excluded from the guardrail, for example
+    # ["system:masters"] (groups only, not users; no quotes, backslashes, or
+    # control characters — entries are embedded in a CEL expression).
+    # REQUIRED when the policy is enabled: the placeholder of
+    # config/security/ would lock out the very administrators the
+    # annotations exist for.
     adminGroups: []
 #     - system:masters
 

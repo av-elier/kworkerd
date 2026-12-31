@@ -14,6 +14,7 @@ and kworkerd.io/pin-store-uid on Workers (CREATE and UPDATE).
 */}}
 {{- if .Values.security.validatingAdmissionPolicy.enabled }}
 {{- $sa := include "kworkerd.serviceAccountName" . }}
+{{- $controllerExpr := printf "request.userInfo.username == 'system:serviceaccount:%s:%s'" .Release.Namespace $sa }}
 apiVersion: admissionregistration.k8s.io/{{ .Values.security.validatingAdmissionPolicy.apiVersion }}
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -28,7 +29,7 @@ spec:
         resources: ["workers", "clusterstores"]
   matchConditions:
     - name: controller-serviceaccount
-      expression: "request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ $sa }}'"
+      expression: {{ $controllerExpr | quote }}
   validations:
     - expression: "object.spec == oldObject.spec"
       message: "the kworkerd controller must not change the spec of a Worker or ClusterStore"
@@ -50,6 +51,12 @@ spec:
 {{- if .Values.security.tenantAnnotationsPolicy.enabled }}
 {{- $sa := include "kworkerd.serviceAccountName" . }}
 {{- $groups := .Values.security.tenantAnnotationsPolicy.adminGroups }}
+{{- $groupList := "" }}
+{{- range $i, $g := $groups }}
+{{- $groupList = printf "%s%s'%s'" $groupList (ternary "" ", " (eq $i 0)) $g }}
+{{- end }}
+{{- $notControllerExpr := printf "request.userInfo.username != 'system:serviceaccount:%s:%s'" .Release.Namespace $sa }}
+{{- $notAdminExpr := printf "!(request.userInfo.groups.exists(g, g in [%s]))" $groupList }}
 apiVersion: admissionregistration.k8s.io/{{ .Values.security.validatingAdmissionPolicy.apiVersion }}
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -64,9 +71,9 @@ spec:
         resources: ["workers"]
   matchConditions:
     - name: not-controller
-      expression: "request.userInfo.username != 'system:serviceaccount:{{ .Release.Namespace }}:{{ $sa }}'"
+      expression: {{ $notControllerExpr | quote }}
     - name: not-cluster-admin
-      expression: "!(request.userInfo.groups.exists(g, g in [{{ range $i, $g := $groups }}{{ if $i }}, {{ end }}'{{ $g }}'{{ end }}]))"
+      expression: {{ $notAdminExpr | quote }}
   validations:
     - expression: "request.operation == 'CREATE' ? (has(object.metadata.annotations) ? !object.metadata.annotations.exists(k, k in ['kworkerd.io/skip-purge-on-delete', 'kworkerd.io/rollout-paused', 'kworkerd.io/pin-store-uid']) : true) : true"
       message: "kworkerd.io/skip-purge-on-delete, kworkerd.io/rollout-paused, and kworkerd.io/pin-store-uid may be set only by cluster administrators"

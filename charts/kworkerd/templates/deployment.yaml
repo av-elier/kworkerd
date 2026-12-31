@@ -1,4 +1,5 @@
 {{- include "kworkerd.validateValues" . -}}
+{{- $healthDisabled := eq .Values.healthProbeBindAddress "0" -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -138,15 +139,20 @@ spec:
               value: {{ include "kworkerd.workerdImage" . | quote }}
             - name: STAGER_IMAGE
               value: {{ include "kworkerd.stagerImage" . | quote }}
+{{- if or (not $healthDisabled) .Values.monitoring.service.enabled }}
           ports:
+{{- if not $healthDisabled }}
             - name: health
-              containerPort: 8081
-              protocol: TCP
-{{- if .Values.monitoring.service.enabled }}
-            - name: metrics
-              containerPort: 8080
+              containerPort: {{ include "kworkerd.bindPort" .Values.healthProbeBindAddress }}
               protocol: TCP
 {{- end }}
+{{- if .Values.monitoring.service.enabled }}
+            - name: metrics
+              containerPort: {{ include "kworkerd.bindPort" (include "kworkerd.metricsBindAddress" .) }}
+              protocol: TCP
+{{- end }}
+{{- end }}
+{{- if not $healthDisabled }}
           readinessProbe:
             httpGet:
               path: /readyz
@@ -159,6 +165,7 @@ spec:
               port: health
             periodSeconds: 10
             timeoutSeconds: 2
+{{- end }}
           resources:
 {{ toYaml .Values.resources | indent 12 }}
           securityContext:

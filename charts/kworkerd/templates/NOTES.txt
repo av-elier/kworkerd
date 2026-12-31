@@ -26,20 +26,28 @@ The controller ValidatingAdmissionPolicy "kworkerd-controller-immutable-spec" (a
 The tenant-annotation guardrail "kworkerd-tenant-annotations" restricts kworkerd.io/skip-purge-on-delete, kworkerd.io/rollout-paused, and kworkerd.io/pin-store-uid to the configured admin groups.
 {{- end }}
 {{- if .Values.monitoring.service.enabled }}
+{{- $metricsPort := include "kworkerd.bindPort" (include "kworkerd.metricsBindAddress" .) }}
 {{- if and (not .Values.networkPolicy.enabled) .Values.monitoring.allowUnrestrictedPlaintextMetrics }}
 WARNING: monitoring.allowUnrestrictedPlaintextMetrics is true and no
 NetworkPolicy restricts the metrics ingress. The manager binds plaintext
-:8080, so ANY pod in the cluster can scrape the metrics and read namespace,
-Worker name, store name, channel, phase, and purge counts from the metric
-labels. The endpoint does NOT expose environment variables or image digests.
-Prefer networkPolicy.enabled: true with
-monitoring.networkPolicy.prometheusNamespace to admit TCP 8080 strictly from
-the Prometheus namespace.
-{{- else if .Values.monitoring.allowUnrestrictedPlaintextMetrics }}
+:{{ $metricsPort }}, so ANY pod in the cluster can scrape the metrics and read
+namespace, Worker name, store name, channel, phase, provider, source_type, and
+purge counts from the metric labels. The endpoint does NOT expose environment
+variables or image digests. Prefer networkPolicy.enabled: true with
+monitoring.networkPolicy.prometheusNamespace to admit TCP {{ $metricsPort }}
+strictly from the Prometheus namespace.
+{{- else if and .Values.monitoring.allowUnrestrictedPlaintextMetrics (ne .Values.monitoring.networkPolicy.prometheusNamespace "") }}
 WARNING: monitoring.allowUnrestrictedPlaintextMetrics is true. The manager
-binds plaintext :8080; the NetworkPolicy admits TCP 8080 only from namespace
-"{{ .Values.monitoring.networkPolicy.prometheusNamespace }}"{{ if .Values.monitoring.networkPolicy.prometheusPodSelector }} (pods matching the configured selector){{ end }}, but any pod in that namespace can read namespace, Worker name, store name, channel, phase, and purge counts from the metric labels (NOT environment variables or image digests).
+binds plaintext :{{ $metricsPort }}; the NetworkPolicy admits TCP {{ $metricsPort }} only from namespace
+"{{ .Values.monitoring.networkPolicy.prometheusNamespace }}"{{ if .Values.monitoring.networkPolicy.prometheusPodSelector }} (pods matching the configured selector){{ end }}, but any pod in that namespace can read namespace, Worker name, store name, channel, phase, provider, source_type, and purge counts from the metric labels (NOT environment variables or image digests).
+{{- else if and .Values.networkPolicy.enabled (eq .Values.monitoring.networkPolicy.prometheusNamespace "") }}
+NOTE: monitoring.networkPolicy.prometheusNamespace is empty while
+networkPolicy.enabled is true, so the manager NetworkPolicy renders
+ingress: [] — NO ingress is admitted, including the metrics endpoint on
+:{{ $metricsPort }}. Set monitoring.networkPolicy.prometheusNamespace to your
+Prometheus namespace (or disable networkPolicy.enabled) so the metrics can be
+scraped.
 {{- else }}
-The metrics endpoint binds :8080 and the NetworkPolicy admits TCP 8080 strictly from namespace "{{ .Values.monitoring.networkPolicy.prometheusNamespace }}"{{ if .Values.monitoring.networkPolicy.prometheusPodSelector }} (pods matching the configured selector){{ end }}.
+The metrics endpoint binds :{{ $metricsPort }} and the NetworkPolicy admits TCP {{ $metricsPort }} strictly from namespace "{{ .Values.monitoring.networkPolicy.prometheusNamespace }}"{{ if .Values.monitoring.networkPolicy.prometheusPodSelector }} (pods matching the configured selector){{ end }}.
 {{- end }}
 {{- end }}

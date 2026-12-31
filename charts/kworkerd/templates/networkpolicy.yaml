@@ -53,7 +53,7 @@ spec:
 {{- end }}
       ports:
         - protocol: TCP
-          port: 8080
+          port: {{ include "kworkerd.bindPort" (include "kworkerd.metricsBindAddress" .) }}
 {{- else }}
   ingress: []
 {{- end }}

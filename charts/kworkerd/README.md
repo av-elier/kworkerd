@@ -146,15 +146,15 @@ See [`values.yaml`](values.yaml) for the annotated defaults and
 | `image.manager/stager/workerd.{repository,digest}` | published pins | digest-pinned images (`repository` rejects tags) |
 | `workerdImageChannels` | `{}` | channel → digest-pinned workerd image; rendered sorted; a `stable` entry must equal `image.workerd` |
 | `credentialsSecretNamespace` | `kworkerd-system` | `--credentials-secret-namespace` |
-| `storeProbeInterval` / `purgeDeadline` | `60s` / `4m30s` | probe interval / purge Job stager timeout (15s..1h) |
+| `storeProbeInterval` / `purgeDeadline` | `60s` / `4m30s` | probe interval (`"0"` quoted off, else ≥5s) / purge Job stager timeout (15s..1h); integer `ms`/`s`/`m`/`h` tokens like `4m30s` |
 | `workerConcurrency` / `storeConcurrency` | `4` / `4` | 1..64 |
 | `maxConcurrentFleetRollouts` | `0` | 0..1000, 0 = unbounded |
 | `haltRolloutOnDegraded` | `false` | circuit breaker for fleet rollouts |
 | `leaderElection.{enabled,leaseDuration,renewDeadline,retryPeriod}` | `true`, `15s`, `10s`, `2s` | leader election through the Lease |
-| `metrics.bindAddress` | `""` (auto) | empty = `127.0.0.1:8080`, or `:8080` when the metrics Service is enabled |
-| `healthProbeBindAddress` / `pprofBindAddress` / `logLevel` | `:8081` / `""` / `info` | probes, pprof (loopback only), log level |
+| `metrics.bindAddress` | `""` (auto) | empty = `127.0.0.1:8080`, or `:8080` when the metrics Service is enabled; the parsed port flows into the containerPort, Service, and NetworkPolicy ingress (`"0"` disables metrics and is refused with the Service enabled) |
+| `healthProbeBindAddress` / `pprofBindAddress` / `logLevel` | `:8081` / `""` / `info` | probes (`"0"` disables them and omits the probe + port), pprof (loopback only), log level |
 | `registryCA.{configMap,key}` | `""`, `ca.crt` | PEM CA bundle for OCI registry pulls |
-| `allowedBearerRealms` | `[]` | at most 32 `https://` Bearer token realms |
+| `allowedBearerRealms` | `[]` | at most 32 `https://` Bearer token realms (`http://` only with `allowHttpRegistry: true`, which then refuses `https://`); no wildcards, userinfo, commas, percent-encoding, query, or fragment |
 | `serviceAccount.name` | `kworkerd-controller` | templated into the Deployment, bindings, and VAP matchConditions |
 | `namespace.create` | `false` | render the release + credentials namespaces (else use `--create-namespace`) |
 | `crds.{install,keep}` | `true`, `true` | render the CRDs / stamp `helm.sh/resource-policy: keep` |
