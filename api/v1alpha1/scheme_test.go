@@ -266,6 +266,11 @@ func fullBases(t *testing.T) map[string]map[string]any {
 	inline["spec"].(map[string]any)["runtime"] = map[string]any{
 		"pdb": map[string]any{"maxUnavailable": "1"},
 	}
+	// The mutually exclusive lifecycle fields split across the bases like
+	// pdb: worker-full sets expiresAt, this variant sets ttlAfterCreated.
+	inline["spec"].(map[string]any)["lifecycle"] = map[string]any{
+		"ttlAfterCreated": "24h",
+	}
 	bases["worker-inline"] = inline
 	delete(bases, "worker-minimal")
 	return bases

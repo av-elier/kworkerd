@@ -30,6 +30,8 @@ import (
 // +kubebuilder:printcolumn:name="Available",type=integer,JSONPath=".status.readyReplicas"
 // +kubebuilder:printcolumn:name="Desired",type=integer,JSONPath=".status.desiredReplicas"
 // +kubebuilder:printcolumn:name="Service",type=string,JSONPath=".status.serviceName"
+// +kubebuilder:printcolumn:name="URL",type=string,JSONPath=".status.url"
+// +kubebuilder:printcolumn:name="Expires",type=date,JSONPath=".status.expiresAt",priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=".metadata.creationTimestamp"
 type Worker struct {
 	metav1.TypeMeta   `json:",inline"`
@@ -64,6 +66,16 @@ type WorkerSpec struct {
 	// +kubebuilder:default={}
 	// +kubebuilder:validation:XValidation:rule=`(!has(self.terminationGracePeriodSeconds) ? 45 : self.terminationGracePeriodSeconds) * 1000 >= ((has(self.workerd) && has(self.workerd.shutdownDelayMs)) ? self.workerd.shutdownDelayMs : 20000) + ((has(self.workerd) && has(self.workerd.clusterStopTimeoutMs)) ? self.workerd.clusterStopTimeoutMs : 8000) + 5000`,message=`terminationGracePeriodSeconds must exceed (workerd.shutdownDelayMs + workerd.clusterStopTimeoutMs) by at least 5 seconds so SIGKILL never interrupts Durable Object handoff`
 	Runtime *WorkerRuntime `json:"runtime,omitempty"`
+
+	// Optional HTTP routing via a managed Kubernetes Gateway API HTTPRoute
+	// targeting the Worker's ClusterIP Service (:80 -> :8787). When omitted,
+	// no HTTPRoute is created and v0.4.0 behavior is preserved.
+	Route *WorkerRoute `json:"route,omitempty"`
+
+	// Optional declarative expiration lifecycle for ephemeral Workers (CI
+	// integration tests, temporary demos, agent sandboxes, PR previews).
+	// Fully PR/VCS-agnostic. When omitted, the Worker never expires.
+	Lifecycle *WorkerLifecycle `json:"lifecycle,omitempty"`
 }
 
 // WorkerStatus is the observed state of a Worker.
@@ -118,6 +130,20 @@ type WorkerStatus struct {
 	// Name of the managed ClusterIP Service exposing the Worker's public HTTP
 	// listener (:80 -> :8787).
 	ServiceName *string `json:"serviceName,omitempty"`
+
+	// Canonical URL of the managed Gateway API HTTPRoute
+	// (<scheme>://<hostnames[0]>[<pathPrefix-if-not-root>], no trailing slash).
+	// Written when the HTTPRoute is applied (even while RouteReady=Unknown);
+	// wait for Ready=True (or RouteReady=True + FleetAvailable=True) before
+	// treating traffic as routable. Retained on subsequent route errors while
+	// spec.route stays set; cleared when spec.route is removed.
+	// +kubebuilder:validation:MaxLength=2048
+	URL *string `json:"url,omitempty"`
+
+	// Effective UTC RFC 3339 expiration timestamp derived from spec.lifecycle.
+	// Cleared when spec.lifecycle is removed.
+	// +kubebuilder:validation:Format=date-time
+	ExpiresAt *string `json:"expiresAt,omitempty"`
 
 	// Pinned object-storage bucket URI and prefix
 	// (<store.bucket>/<namespace>/<name>/) assigned to WORKERD_CLUSTER_BUCKET.
@@ -737,4 +763,91 @@ type ReconciledRevision struct {
 
 	// +kubebuilder:validation:Format=date-time
 	UpdatedAt *string `json:"updatedAt,omitempty"`
+}
+
+// WorkerRoute declares an optional Kubernetes Gateway API HTTPRoute targeting
+// the Worker's managed ClusterIP Service (<name>:80 -> :8787). An empty object
+// ({}) opts into cluster defaults (--default-gateway and
+// --default-route-domain).
+type WorkerRoute struct {
+	// Explicit lowercase RFC 1123 hostnames (no wildcards). When omitted, the
+	// controller generates
+	// <worker.name>-<sha256(namespace+"\x00"+name)[:12]>.<default-route-domain>
+	// from --default-route-domain, or fails closed with InvalidResources if
+	// unset.
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MaxLength=253
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$`
+	// +listType=set
+	Hostnames []string `json:"hostnames,omitempty"`
+
+	// Target Gateway parentRefs (group gateway.networking.k8s.io, kind
+	// Gateway). When omitted, uses --default-gateway (and optional
+	// --default-gateway-section-name), or fails closed with InvalidResources
+	// if unset.
+	// +kubebuilder:validation:MaxItems=16
+	ParentRefs []RouteParentRef `json:"parentRefs,omitempty"`
+
+	// Optional URL path prefix matched by the HTTPRoute and appended to
+	// status.url (when not "/"). Defaults to "/". Must start with "/", contain
+	// no "." or ".." segments, no "//", and no trailing "/" except "/".
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^/[A-Za-z0-9._~:@!$&'()*+,;=/-]*$`
+	// +kubebuilder:validation:XValidation:rule=`self == "/" || (!self.endsWith("/") && !self.matches("(^|/)[.][.]?($|/)") && !self.contains("//"))`,message=`route.pathPrefix must not contain "." or ".." segments, "//", or a trailing "/" (except "/")`
+	PathPrefix *string `json:"pathPrefix,omitempty"`
+
+	// URL scheme written into status.url ("http" or "https"). Defaults to
+	// --default-route-scheme (default "https"). Affects status.url only;
+	// workerd always listens on plain HTTP :8787 behind the Gateway.
+	// +kubebuilder:validation:Enum=http;https
+	Scheme *string `json:"scheme,omitempty"`
+}
+
+// RouteParentRef selects a Gateway (gateway.networking.k8s.io/v1) to attach
+// the managed HTTPRoute to.
+type RouteParentRef struct {
+	// Name of the target Gateway object.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	Name string `json:"name"`
+
+	// Optional namespace of the target Gateway. Defaults to the Worker's
+	// namespace when omitted. Cross-namespace attachment must be allowed by
+	// both --allowed-route-gateways (when set) and the Gateway's
+	// spec.listeners[].allowedRoutes.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Namespace *string `json:"namespace,omitempty"`
+
+	// Optional listener sectionName on the target Gateway.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	SectionName *string `json:"sectionName,omitempty"`
+}
+
+// WorkerLifecycle declares optional automatic expiration for ephemeral
+// Workers. Exactly one of ttlAfterCreated or expiresAt must be set.
+// +kubebuilder:validation:MinProperties=1
+// +kubebuilder:validation:XValidation:rule=`!(has(self.ttlAfterCreated) && has(self.expiresAt))`,message=`lifecycle.ttlAfterCreated and lifecycle.expiresAt are mutually exclusive`
+type WorkerLifecycle struct {
+	// Relative lifetime measured from metadata.creationTimestamp (s, m, and h
+	// units only, e.g. "30m", "24h", "2h30m"). Fractional values and ms/d
+	// units are rejected at admission; the controller enforces 1m <= d <= 8760h
+	// (out-of-range values surface as InputsReady=False/InvalidResources).
+	// Recommended for GitOps-managed Workers.
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^([0-9]+(s|m|h))+$`
+	TTLAfterCreated *string `json:"ttlAfterCreated,omitempty"`
+
+	// Absolute RFC 3339 expiration timestamp. Timezone offsets and fractional
+	// seconds are accepted and normalized to UTC in status.expiresAt.
+	// Recommended for CI workflows that extend previews on push; avoid leaving
+	// a past expiresAt in a GitOps repo with auto-sync enabled.
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Format=date-time
+	ExpiresAt *string `json:"expiresAt,omitempty"`
 }

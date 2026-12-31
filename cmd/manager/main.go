@@ -62,6 +62,18 @@ func parseFlags(args []string, stderr io.Writer) (manager.Options, bool, error) 
 		"maximum concurrent Worker fleet rollouts (0..1000; 0 = unbounded)")
 	fs.BoolVar(&opts.HaltRolloutOnDegraded, "halt-rollout-on-degraded", opts.HaltRolloutOnDegraded,
 		"halt remaining Worker rollouts targeting the same (channel, workerdImage) when a Worker on that image enters WorkerdCrashLoop, ContainerOOMKilled, or RolloutStalled")
+	fs.StringVar(&opts.DefaultGateway, "default-gateway", "",
+		"optional <namespace>/<name> of the default Gateway used when spec.route.parentRefs is omitted")
+	fs.StringVar(&opts.DefaultGatewaySectionName, "default-gateway-section-name", "",
+		"optional listener sectionName on --default-gateway (requires --default-gateway)")
+	fs.StringVar(&opts.DefaultRouteDomain, "default-route-domain", "",
+		"optional base domain (<= 189 chars, no leading *.) used to generate hostnames when spec.route.hostnames is omitted")
+	fs.StringVar(&opts.DefaultRouteScheme, "default-route-scheme", opts.DefaultRouteScheme,
+		"default URL scheme written into Worker.status.url when spec.route.scheme is omitted (http or https)")
+	fs.StringVar(&opts.AllowedRouteDomains, "allowed-route-domains", "",
+		"optional comma-separated allowlist (max 32) of route domains; exact apex allowed only when explicitly listed")
+	fs.StringVar(&opts.AllowedRouteGateways, "allowed-route-gateways", "",
+		"optional comma-separated allowlist (max 32) of <namespace>/<name> Gateways permitted in spec.route.parentRefs")
 	fs.DurationVar(&opts.StoreProbeInterval, "store-probe-interval", opts.StoreProbeInterval,
 		"how often a ClusterStore with static credentials is probed again; 0 turns the periodic probe off")
 	fs.DurationVar(&opts.PurgeDeadline, "purge-deadline", opts.PurgeDeadline,
@@ -120,6 +132,12 @@ func runtimeOptions(opts manager.Options) controller.RuntimeOptions {
 		StoreConcurrency:            opts.StoreConcurrency,
 		MaxConcurrentFleetRollouts:  opts.MaxConcurrentFleetRollouts,
 		HaltRolloutOnDegraded:       opts.HaltRolloutOnDegraded,
+		DefaultGateway:              opts.DefaultGateway,
+		DefaultGatewaySectionName:   opts.DefaultGatewaySectionName,
+		DefaultRouteDomain:          opts.DefaultRouteDomain,
+		DefaultRouteScheme:          opts.DefaultRouteScheme,
+		AllowedRouteDomains:         opts.AllowedRouteDomains,
+		AllowedRouteGateways:        opts.AllowedRouteGateways,
 	}
 }
 

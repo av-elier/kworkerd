@@ -67,6 +67,23 @@ type Options struct {
 	// reports WorkerdCrashLoop, ContainerOOMKilled, or RolloutStalled
 	// (default false, the v0.3.0 behavior).
 	HaltRolloutOnDegraded bool
+	// DefaultGateway optionally names "<namespace>/<name>" of the default
+	// Gateway used when spec.route.parentRefs is omitted.
+	DefaultGateway string
+	// DefaultGatewaySectionName optionally selects a listener sectionName on
+	// DefaultGateway (requires DefaultGateway).
+	DefaultGatewaySectionName string
+	// DefaultRouteDomain optionally sets the base domain (<= 189 chars) used
+	// to generate single-label hostnames when spec.route.hostnames is omitted.
+	DefaultRouteDomain string
+	// DefaultRouteScheme sets the default status.url scheme ("http" or
+	// "https", default "https").
+	DefaultRouteScheme string
+	// AllowedRouteDomains optionally restricts route hostnames (CSV, max 32).
+	AllowedRouteDomains string
+	// AllowedRouteGateways optionally restricts target Gateways (CSV, max 32
+	// of "<namespace>/<name>").
+	AllowedRouteGateways string
 	// LeaderElect elects a leader through a Lease in SystemNamespace.
 	LeaderElect            bool
 	LeaderLeaseDuration    time.Duration
@@ -89,6 +106,7 @@ func DefaultOptions() Options {
 		RegistryCAKey:              controller.CAKey,
 		WorkerConcurrency:          4,
 		StoreConcurrency:           4,
+		DefaultRouteScheme:         controller.DefaultRouteScheme,
 		LeaderElect:                true,
 		LeaderLeaseDuration:        15 * time.Second,
 		LeaderRenewDeadline:        10 * time.Second,
@@ -234,6 +252,33 @@ func (o Options) Validate() error {
 	}
 	if o.MaxConcurrentFleetRollouts < 0 || o.MaxConcurrentFleetRollouts > 1000 {
 		return fmt.Errorf("--max-concurrent-fleet-rollouts %d: must be between 0 and 1000 (0 = unbounded)", o.MaxConcurrentFleetRollouts)
+	}
+	if o.DefaultGateway != "" {
+		if _, err := controller.ParseGatewayRef(o.DefaultGateway); err != nil {
+			return fmt.Errorf("--default-gateway %q: %w", o.DefaultGateway, err)
+		}
+	}
+	if o.DefaultGatewaySectionName != "" {
+		if o.DefaultGateway == "" {
+			return fmt.Errorf("--default-gateway-section-name %q: requires --default-gateway", o.DefaultGatewaySectionName)
+		}
+		if err := controller.ValidateSectionName(o.DefaultGatewaySectionName); err != nil {
+			return fmt.Errorf("--default-gateway-section-name %q: %w", o.DefaultGatewaySectionName, err)
+		}
+	}
+	if o.DefaultRouteDomain != "" {
+		if err := controller.ValidateRouteDomain(o.DefaultRouteDomain, controller.MaxRouteDomainLength); err != nil {
+			return fmt.Errorf("--default-route-domain %q: %w", o.DefaultRouteDomain, err)
+		}
+	}
+	if err := controller.ValidateRouteScheme(o.DefaultRouteScheme); err != nil {
+		return fmt.Errorf("--default-route-scheme %q: %w", o.DefaultRouteScheme, err)
+	}
+	if _, err := controller.ParseAllowedRouteDomains(o.AllowedRouteDomains); err != nil {
+		return fmt.Errorf("--allowed-route-domains: %w", err)
+	}
+	if _, err := controller.ParseAllowedRouteGateways(o.AllowedRouteGateways); err != nil {
+		return fmt.Errorf("--allowed-route-gateways: %w", err)
 	}
 	if o.PprofBindAddress != "" {
 		host, port, err := net.SplitHostPort(o.PprofBindAddress)

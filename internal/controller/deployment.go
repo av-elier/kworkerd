@@ -130,6 +130,23 @@ type RuntimeOptions struct {
 	// same (channel, workerdImage) when a Worker already running that image
 	// reports WorkerdCrashLoop, ContainerOOMKilled, or RolloutStalled.
 	HaltRolloutOnDegraded bool
+	// DefaultGateway optionally names "<namespace>/<name>" of the default
+	// Gateway attached when spec.route.parentRefs is omitted.
+	DefaultGateway string
+	// DefaultGatewaySectionName optionally names the listener sectionName
+	// paired with DefaultGateway.
+	DefaultGatewaySectionName string
+	// DefaultRouteDomain optionally sets the base domain used to generate
+	// single-label hostnames when spec.route.hostnames is omitted.
+	DefaultRouteDomain string
+	// DefaultRouteScheme sets the URL scheme written into status.url when
+	// spec.route.scheme is omitted ("http" or "https", default "https").
+	DefaultRouteScheme string
+	// AllowedRouteDomains optionally restricts route hostnames (CSV, max 32).
+	AllowedRouteDomains string
+	// AllowedRouteGateways optionally restricts target Gateways (CSV, max 32
+	// of "<namespace>/<name>").
+	AllowedRouteGateways string
 }
 
 // DefaultWorkerdChannel is the channel a Worker tracks when

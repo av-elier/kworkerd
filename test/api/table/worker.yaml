@@ -2209,3 +2209,465 @@ set:
 expect: reject
 rule: schema:Worker:status.storeUID:maxLength
 field: status.storeUID
+---
+name: worker-status-url-too-long
+kind: Worker
+base: worker-minimal
+via: status
+set:
+  status:
+    url: ""
+repeat:
+  status.url:
+    count: 2041
+    char: a
+    prefix: https://
+expect: reject
+rule: schema:Worker:status.url:maxLength
+field: status.url
+---
+name: worker-route-empty-accepted
+kind: Worker
+base: worker-minimal
+set:
+  spec.route: {}
+expect: accept
+readback: true
+---
+name: worker-route-hostnames-too-many
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    hostnames:
+      - h01.example.com
+      - h02.example.com
+      - h03.example.com
+      - h04.example.com
+      - h05.example.com
+      - h06.example.com
+      - h07.example.com
+      - h08.example.com
+      - h09.example.com
+      - h10.example.com
+      - h11.example.com
+      - h12.example.com
+      - h13.example.com
+      - h14.example.com
+      - h15.example.com
+      - h16.example.com
+      - h17.example.com
+expect: reject
+rule: schema:Worker:spec.route.hostnames:maxItems
+field: spec.route.hostnames
+---
+name: worker-route-hostnames-duplicate
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    hostnames:
+      - dup.example.com
+      - dup.example.com
+expect: reject
+rule: schema:Worker:spec.route.hostnames:x-kubernetes-list-type
+field: spec.route.hostnames
+---
+name: worker-route-hostname-too-long
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    hostnames:
+      - a.example.com
+repeat:
+  spec.route.hostnames.0:
+    count: 242
+    char: a
+    suffix: ".example.com"
+expect: reject
+rule: schema:Worker:spec.route.hostnames[]:maxLength
+field: spec.route.hostnames.0
+---
+name: worker-route-hostname-wildcard-rejected
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    hostnames:
+      - "*.workers.example.com"
+expect: reject
+rule: schema:Worker:spec.route.hostnames[]:pattern
+field: spec.route.hostnames.0
+---
+name: worker-route-parent-refs-too-many
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    parentRefs: []
+repeat:
+  spec.route.parentRefs:
+    items: 17
+    template:
+      name: gw
+expect: reject
+rule: schema:Worker:spec.route.parentRefs:maxItems
+field: spec.route.parentRefs
+---
+name: worker-route-parent-ref-without-name
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    parentRefs:
+      - {}
+expect: reject
+rule: schema:Worker:spec.route.parentRefs[]:required
+field: spec.route.parentRefs.0.name
+---
+name: worker-route-parent-ref-empty-name
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    parentRefs:
+      - name: ""
+expect: reject
+rule: schema:Worker:spec.route.parentRefs[].name:minLength
+field: spec.route.parentRefs.0.name
+---
+name: worker-route-parent-ref-name-too-long
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    parentRefs:
+      - name: a
+repeat:
+  spec.route.parentRefs.0.name:
+    count: 254
+    char: a
+expect: reject
+rule: schema:Worker:spec.route.parentRefs[].name:maxLength
+field: spec.route.parentRefs.0.name
+---
+name: worker-route-parent-ref-name-invalid
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    parentRefs:
+      - name: Bad_GW
+expect: reject
+rule: schema:Worker:spec.route.parentRefs[].name:pattern
+field: spec.route.parentRefs.0.name
+---
+name: worker-route-parent-ref-namespace-empty
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    parentRefs:
+      - name: gw
+        namespace: ""
+expect: reject
+rule: schema:Worker:spec.route.parentRefs[].namespace:minLength
+field: spec.route.parentRefs.0.namespace
+---
+name: worker-route-parent-ref-namespace-too-long
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    parentRefs:
+      - name: gw
+        namespace: a
+repeat:
+  spec.route.parentRefs.0.namespace:
+    count: 64
+    char: a
+expect: reject
+rule: schema:Worker:spec.route.parentRefs[].namespace:maxLength
+field: spec.route.parentRefs.0.namespace
+---
+name: worker-route-parent-ref-namespace-invalid
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    parentRefs:
+      - name: gw
+        namespace: gw.ns
+expect: reject
+rule: schema:Worker:spec.route.parentRefs[].namespace:pattern
+field: spec.route.parentRefs.0.namespace
+---
+name: worker-route-parent-ref-section-empty
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    parentRefs:
+      - name: gw
+        sectionName: ""
+expect: reject
+rule: schema:Worker:spec.route.parentRefs[].sectionName:minLength
+field: spec.route.parentRefs.0.sectionName
+---
+name: worker-route-parent-ref-section-too-long
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    parentRefs:
+      - name: gw
+        sectionName: a
+repeat:
+  spec.route.parentRefs.0.sectionName:
+    count: 254
+    char: a
+expect: reject
+rule: schema:Worker:spec.route.parentRefs[].sectionName:maxLength
+field: spec.route.parentRefs.0.sectionName
+---
+name: worker-route-parent-ref-section-invalid
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    parentRefs:
+      - name: gw
+        sectionName: HTTPS_1
+expect: reject
+rule: schema:Worker:spec.route.parentRefs[].sectionName:pattern
+field: spec.route.parentRefs.0.sectionName
+---
+name: worker-route-path-prefix-root
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    pathPrefix: /
+expect: accept
+readback: true
+---
+name: worker-route-path-prefix-nested
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    pathPrefix: /api/v1
+expect: accept
+readback: true
+---
+name: worker-route-path-prefix-dot-in-name
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    pathPrefix: /api/v1.0/a..b
+expect: accept
+readback: true
+---
+name: worker-route-path-prefix-empty
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    pathPrefix: ""
+expect: reject
+rule: schema:Worker:spec.route.pathPrefix:minLength
+field: spec.route.pathPrefix
+---
+name: worker-route-path-prefix-too-long
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    pathPrefix: /a
+repeat:
+  spec.route.pathPrefix:
+    count: 256
+    char: a
+    prefix: /
+expect: reject
+rule: schema:Worker:spec.route.pathPrefix:maxLength
+field: spec.route.pathPrefix
+---
+name: worker-route-path-prefix-no-leading-slash
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    pathPrefix: api/v1
+expect: reject
+rule: schema:Worker:spec.route.pathPrefix:pattern
+field: spec.route.pathPrefix
+---
+name: worker-route-path-prefix-dot-segment
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    pathPrefix: /api/./v1
+expect: reject
+field: spec.route.pathPrefix
+message: 'route.pathPrefix must not contain "." or ".." segments, "//", or a trailing "/" (except "/")'
+---
+name: worker-route-path-prefix-parent-segment
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    pathPrefix: /api/../admin
+expect: reject
+field: spec.route.pathPrefix
+message: 'route.pathPrefix must not contain "." or ".." segments, "//", or a trailing "/" (except "/")'
+---
+name: worker-route-path-prefix-trailing-slash
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    pathPrefix: /api/
+expect: reject
+field: spec.route.pathPrefix
+message: 'route.pathPrefix must not contain "." or ".." segments, "//", or a trailing "/" (except "/")'
+---
+name: worker-route-path-prefix-double-slash
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    pathPrefix: //
+expect: reject
+field: spec.route.pathPrefix
+message: 'route.pathPrefix must not contain "." or ".." segments, "//", or a trailing "/" (except "/")'
+---
+name: worker-route-path-prefix-double-slash-middle
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    pathPrefix: /api//v1
+expect: reject
+field: spec.route.pathPrefix
+message: 'route.pathPrefix must not contain "." or ".." segments, "//", or a trailing "/" (except "/")'
+---
+name: worker-route-scheme-invalid
+kind: Worker
+base: worker-minimal
+set:
+  spec.route:
+    scheme: ws
+expect: reject
+rule: schema:Worker:spec.route.scheme:enum
+field: spec.route.scheme
+---
+name: worker-lifecycle-empty-rejected
+kind: Worker
+base: worker-minimal
+set:
+  spec.lifecycle: {}
+expect: reject
+rule: schema:Worker:spec.lifecycle:minProperties
+field: spec.lifecycle
+---
+name: worker-lifecycle-both-rejected
+kind: Worker
+base: worker-minimal
+set:
+  spec.lifecycle:
+    ttlAfterCreated: 1h
+    expiresAt: "2030-01-01T00:00:00Z"
+expect: reject
+field: spec.lifecycle
+message: lifecycle.ttlAfterCreated and lifecycle.expiresAt are mutually exclusive
+---
+name: worker-lifecycle-ttl-accepted
+kind: Worker
+base: worker-minimal
+set:
+  spec.lifecycle:
+    ttlAfterCreated: 2h30m
+expect: accept
+readback: true
+---
+name: worker-lifecycle-ttl-too-long
+kind: Worker
+base: worker-minimal
+set:
+  spec.lifecycle:
+    ttlAfterCreated: 1h
+repeat:
+  spec.lifecycle.ttlAfterCreated:
+    count: 32
+    char: "1"
+    suffix: h
+expect: reject
+rule: schema:Worker:spec.lifecycle.ttlAfterCreated:maxLength
+field: spec.lifecycle.ttlAfterCreated
+---
+name: worker-lifecycle-ttl-fractional-rejected
+kind: Worker
+base: worker-minimal
+set:
+  spec.lifecycle:
+    ttlAfterCreated: 1.5h
+expect: reject
+rule: schema:Worker:spec.lifecycle.ttlAfterCreated:pattern
+field: spec.lifecycle.ttlAfterCreated
+---
+name: worker-lifecycle-ttl-days-rejected
+kind: Worker
+base: worker-minimal
+set:
+  spec.lifecycle:
+    ttlAfterCreated: 1d
+expect: reject
+rule: schema:Worker:spec.lifecycle.ttlAfterCreated:pattern
+field: spec.lifecycle.ttlAfterCreated
+---
+name: worker-lifecycle-expires-offset-pos-accepted
+kind: Worker
+base: worker-minimal
+set:
+  spec.lifecycle:
+    expiresAt: "2030-01-01T12:00:00+05:00"
+expect: accept
+readback: true
+---
+name: worker-lifecycle-expires-offset-neg-accepted
+kind: Worker
+base: worker-minimal
+set:
+  spec.lifecycle:
+    expiresAt: "2030-01-01T12:00:00-08:00"
+expect: accept
+readback: true
+---
+name: worker-lifecycle-expires-fractional-lower-z-accepted
+kind: Worker
+base: worker-minimal
+set:
+  spec.lifecycle:
+    expiresAt: "2030-01-01T12:00:00.123z"
+expect: accept
+readback: true
+---
+name: worker-lifecycle-expires-too-long
+kind: Worker
+base: worker-minimal
+set:
+  spec.lifecycle:
+    expiresAt: "2030-01-01T00:00:00Z"
+repeat:
+  spec.lifecycle.expiresAt:
+    count: 45
+    char: "0"
+    prefix: "2030-01-01T00:00:00."
+    suffix: Z
+expect: reject
+rule: schema:Worker:spec.lifecycle.expiresAt:maxLength
+field: spec.lifecycle.expiresAt

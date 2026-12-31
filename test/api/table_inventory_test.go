@@ -114,7 +114,7 @@ var unreachableSchema = map[string]string{
 
 // schemaKeywords are the schema keywords that the table covers. A list
 // declared as a map rejects a duplicate key, so it is a constraint as well.
-var schemaKeywords = []string{"pattern", "enum", "required", "minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems", "maxProperties", "x-kubernetes-list-type"}
+var schemaKeywords = []string{"pattern", "enum", "required", "minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties", "x-kubernetes-list-type"}
 
 func (inv *inventory) defaultsOf(kind string) []defaultEntry {
 	var out []defaultEntry

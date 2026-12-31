@@ -58,6 +58,26 @@ func TestValidateNamesTheFlag(t *testing.T) {
 		{"--store-concurrency", func(o *Options) { o.StoreConcurrency = 65 }},
 		{"--max-concurrent-fleet-rollouts", func(o *Options) { o.MaxConcurrentFleetRollouts = -1 }},
 		{"--max-concurrent-fleet-rollouts", func(o *Options) { o.MaxConcurrentFleetRollouts = 1001 }},
+		{"--default-gateway", func(o *Options) { o.DefaultGateway = "no-slash" }},
+		{"--default-gateway", func(o *Options) { o.DefaultGateway = "BAD_NS/gw" }},
+		{"--default-gateway", func(o *Options) { o.DefaultGateway = "gw-ns/a/b" }},
+		{"--default-gateway-section-name", func(o *Options) { o.DefaultGatewaySectionName = "https" }},
+		{"--default-gateway-section-name", func(o *Options) { o.DefaultGateway = "gw/main"; o.DefaultGatewaySectionName = "HTTPS" }},
+		{"--default-route-domain", func(o *Options) { o.DefaultRouteDomain = "*.workers.example.com" }},
+		{"--default-route-domain", func(o *Options) { o.DefaultRouteDomain = "workers.example.com." }},
+		{"--default-route-domain", func(o *Options) { o.DefaultRouteDomain = "localhost" }},
+		{"--default-route-domain", func(o *Options) {
+			o.DefaultRouteDomain = strings.Repeat("a", 62) + "." + strings.Repeat("b", 62) + "." + strings.Repeat("c", 52) + ".example.com"
+		}}, // 190 chars
+		{"--default-route-scheme", func(o *Options) { o.DefaultRouteScheme = "ws" }},
+		{"--default-route-scheme", func(o *Options) { o.DefaultRouteScheme = "" }},
+		{"--allowed-route-domains", func(o *Options) { o.AllowedRouteDomains = "*.example.com" }},
+		{"--allowed-route-domains", func(o *Options) { o.AllowedRouteDomains = "a.example.com,a.example.com" }},
+		{"--allowed-route-domains", func(o *Options) { o.AllowedRouteDomains = "a.example.com, b.example.com" }},
+		{"--allowed-route-domains", func(o *Options) { o.AllowedRouteDomains = "a.example.com," }},
+		{"--allowed-route-gateways", func(o *Options) { o.AllowedRouteGateways = "onlyname" }},
+		{"--allowed-route-gateways", func(o *Options) { o.AllowedRouteGateways = "ns/gw,ns/gw" }},
+		{"--allowed-route-gateways", func(o *Options) { o.AllowedRouteGateways = "ns/gw, ns/gw2" }},
 		{"--pprof-bind-address", func(o *Options) { o.PprofBindAddress = "0.0.0.0:6060" }},
 		{"--pprof-bind-address", func(o *Options) { o.PprofBindAddress = "example.com:6060" }},
 		{"--pprof-bind-address", func(o *Options) { o.PprofBindAddress = ":6060" }},
@@ -160,6 +180,9 @@ func TestDefaultOptions(t *testing.T) {
 		t.Errorf("default fleet rollout gate = (%d, %v), want (0, false) — the v0.3.0 parity",
 			o.MaxConcurrentFleetRollouts, o.HaltRolloutOnDegraded)
 	}
+	if o.DefaultGateway != "" || o.DefaultGatewaySectionName != "" || o.DefaultRouteDomain != "" || o.DefaultRouteScheme != "https" || o.AllowedRouteDomains != "" || o.AllowedRouteGateways != "" {
+		t.Errorf("unexpected route defaults: %+v", o)
+	}
 	if o.LeaderElect != true || o.LeaderLeaseDuration != 15*time.Second || o.LeaderRenewDeadline != 10*time.Second || o.LeaderRetryPeriod != 2*time.Second {
 		t.Errorf("the defaults of the lease changed: %+v", o)
 	}
@@ -193,6 +216,45 @@ func TestValidateAcceptsFleetRolloutBounds(t *testing.T) {
 	options.HaltRolloutOnDegraded = true
 	if err := options.Validate(); err != nil {
 		t.Errorf("halt-rollout-on-degraded is refused: %v", err)
+	}
+}
+
+func TestValidateRouteOptionsBounds(t *testing.T) {
+	// Exactly 189 chars fits (63-char generated label + '.' + 189 = 253).
+	domain189 := strings.Repeat("a", 62) + "." + strings.Repeat("b", 62) + "." + strings.Repeat("c", 51) + ".example.com"
+	if len(domain189) != 189 {
+		t.Fatalf("expected len 189, got %d", len(domain189))
+	}
+	o := validOptions()
+	o.DefaultGateway = "gateway-system/shared"
+	o.DefaultGatewaySectionName = "https.wildcard"
+	o.DefaultRouteDomain = domain189
+	o.DefaultRouteScheme = "http"
+	o.AllowedRouteDomains = "example.com,workers.example.com"
+	o.AllowedRouteGateways = "gateway-system/shared,team-a/edge"
+	if err := o.Validate(); err != nil {
+		t.Fatalf("valid route options refused: %v", err)
+	}
+	// 32 entries accepted, 33 rejected for both allowlists.
+	var domains32, gateways32 []string
+	for i := range 32 {
+		domains32 = append(domains32, "d"+strconv.Itoa(i)+".example.com")
+		gateways32 = append(gateways32, "ns"+strconv.Itoa(i)+"/gw")
+	}
+	o = validOptions()
+	o.AllowedRouteDomains = strings.Join(domains32, ",")
+	o.AllowedRouteGateways = strings.Join(gateways32, ",")
+	if err := o.Validate(); err != nil {
+		t.Fatalf("32 allowlist entries refused: %v", err)
+	}
+	o.AllowedRouteDomains += ",extra.example.com"
+	if err := o.Validate(); err == nil || !strings.Contains(err.Error(), "--allowed-route-domains") {
+		t.Errorf("33 domains accepted: %v", err)
+	}
+	o = validOptions()
+	o.AllowedRouteGateways = strings.Join(append(gateways32, "ns32/gw"), ",")
+	if err := o.Validate(); err == nil || !strings.Contains(err.Error(), "--allowed-route-gateways") {
+		t.Errorf("33 gateways accepted: %v", err)
 	}
 }
 

@@ -37,6 +37,13 @@ spec:
     - jsonPath: .status.serviceName
       name: Service
       type: string
+    - jsonPath: .status.url
+      name: URL
+      type: string
+    - jsonPath: .status.expiresAt
+      name: Expires
+      priority: 1
+      type: date
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -235,6 +242,120 @@ spec:
                     - message: 'env.vars: every key must be a valid binding name (a
                         letter or an underscore, then letters, digits, or underscores)'
                       rule: self.all(key, key.matches("^[A-Za-z_][A-Za-z0-9_]*$"))
+                type: object
+              lifecycle:
+                description: |-
+                  Optional declarative expiration lifecycle for ephemeral Workers (CI
+                  integration tests, temporary demos, agent sandboxes, PR previews).
+                  Fully PR/VCS-agnostic. When omitted, the Worker never expires.
+                minProperties: 1
+                properties:
+                  expiresAt:
+                    description: |-
+                      Absolute RFC 3339 expiration timestamp. Timezone offsets and fractional
+                      seconds are accepted and normalized to UTC in status.expiresAt.
+                      Recommended for CI workflows that extend previews on push; avoid leaving
+                      a past expiresAt in a GitOps repo with auto-sync enabled.
+                    format: date-time
+                    maxLength: 64
+                    type: string
+                  ttlAfterCreated:
+                    description: |-
+                      Relative lifetime measured from metadata.creationTimestamp (s, m, and h
+                      units only, e.g. "30m", "24h", "2h30m"). Fractional values and ms/d
+                      units are rejected at admission; the controller enforces 1m <= d <= 8760h
+                      (out-of-range values surface as InputsReady=False/InvalidResources).
+                      Recommended for GitOps-managed Workers.
+                    maxLength: 32
+                    pattern: ^([0-9]+(s|m|h))+$
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: lifecycle.ttlAfterCreated and lifecycle.expiresAt are mutually
+                    exclusive
+                  rule: '!(has(self.ttlAfterCreated) && has(self.expiresAt))'
+              route:
+                description: |-
+                  Optional HTTP routing via a managed Kubernetes Gateway API HTTPRoute
+                  targeting the Worker's ClusterIP Service (:80 -> :8787). When omitted,
+                  no HTTPRoute is created and v0.4.0 behavior is preserved.
+                properties:
+                  hostnames:
+                    description: |-
+                      Explicit lowercase RFC 1123 hostnames (no wildcards). When omitted, the
+                      controller generates
+                      <worker.name>-<sha256(namespace+"\x00"+name)[:12]>.<default-route-domain>
+                      from --default-route-domain, or fails closed with InvalidResources if
+                      unset.
+                    items:
+                      maxLength: 253
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$
+                      type: string
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: set
+                  parentRefs:
+                    description: |-
+                      Target Gateway parentRefs (group gateway.networking.k8s.io, kind
+                      Gateway). When omitted, uses --default-gateway (and optional
+                      --default-gateway-section-name), or fails closed with InvalidResources
+                      if unset.
+                    items:
+                      description: |-
+                        RouteParentRef selects a Gateway (gateway.networking.k8s.io/v1) to attach
+                        the managed HTTPRoute to.
+                      properties:
+                        name:
+                          description: Name of the target Gateway object.
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                          type: string
+                        namespace:
+                          description: |-
+                            Optional namespace of the target Gateway. Defaults to the Worker's
+                            namespace when omitted. Cross-namespace attachment must be allowed by
+                            both --allowed-route-gateways (when set) and the Gateway's
+                            spec.listeners[].allowedRoutes.
+                          maxLength: 63
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        sectionName:
+                          description: Optional listener sectionName on the target
+                            Gateway.
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    maxItems: 16
+                    type: array
+                  pathPrefix:
+                    description: |-
+                      Optional URL path prefix matched by the HTTPRoute and appended to
+                      status.url (when not "/"). Defaults to "/". Must start with "/", contain
+                      no "." or ".." segments, no "//", and no trailing "/" except "/".
+                    maxLength: 256
+                    minLength: 1
+                    pattern: ^/[A-Za-z0-9._~:@!$&'()*+,;=/-]*$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: route.pathPrefix must not contain "." or ".." segments,
+                        "//", or a trailing "/" (except "/")
+                      rule: self == "/" || (!self.endsWith("/") && !self.matches("(^|/)[.][.]?($|/)")
+                        && !self.contains("//"))
+                  scheme:
+                    description: |-
+                      URL scheme written into status.url ("http" or "https"). Defaults to
+                      --default-route-scheme (default "https"). Affects status.url only;
+                      workerd always listens on plain HTTP :8787 behind the Gateway.
+                    enum:
+                    - http
+                    - https
+                    type: string
                 type: object
               runtime:
                 default: {}
@@ -2025,6 +2146,12 @@ spec:
                 format: int32
                 minimum: 0
                 type: integer
+              expiresAt:
+                description: |-
+                  Effective UTC RFC 3339 expiration timestamp derived from spec.lifecycle.
+                  Cleared when spec.lifecycle is removed.
+                format: date-time
+                type: string
               observedGeneration:
                 format: int64
                 type: integer
@@ -2103,6 +2230,16 @@ spec:
                 format: int32
                 minimum: 0
                 type: integer
+              url:
+                description: |-
+                  Canonical URL of the managed Gateway API HTTPRoute
+                  (<scheme>://<hostnames[0]>[<pathPrefix-if-not-root>], no trailing slash).
+                  Written when the HTTPRoute is applied (even while RouteReady=Unknown);
+                  wait for Ready=True (or RouteReady=True + FleetAvailable=True) before
+                  treating traffic as routable. Retained on subsequent route errors while
+                  spec.route stays set; cleared when spec.route is removed.
+                maxLength: 2048
+                type: string
             type: object
         required:
         - spec

@@ -234,6 +234,12 @@ func (m *Manager) logOptions(logger logr.Logger, plain *slog.Logger) {
 		"allowedBearerRealms", o.AllowedBearerRealms,
 		"workerConcurrency", o.WorkerConcurrency,
 		"storeConcurrency", o.StoreConcurrency,
+		"defaultGateway", o.DefaultGateway,
+		"defaultGatewaySectionName", o.DefaultGatewaySectionName,
+		"defaultRouteDomain", o.DefaultRouteDomain,
+		"defaultRouteScheme", o.DefaultRouteScheme,
+		"allowedRouteDomains", o.AllowedRouteDomains,
+		"allowedRouteGateways", o.AllowedRouteGateways,
 	)
 	if o.DisableManagedNetworkPolicy {
 		plain.Warn("--disable-managed-network-policy is set: managed NetworkPolicy isolation for cluster RPC port 7000 is disabled and left to the operator")

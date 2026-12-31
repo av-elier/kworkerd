@@ -191,7 +191,7 @@ func TestRunInvalidOptions(t *testing.T) {
 	}
 }
 
-// TestRunAllFlags passes all 25 flags and checks every one of them lands in
+// TestRunAllFlags passes all 31 flags and checks every one of them lands in
 // the options the build receives and in the controller settings derived from
 // them.
 func TestRunAllFlags(t *testing.T) {
@@ -211,6 +211,12 @@ func TestRunAllFlags(t *testing.T) {
 		"--store-concurrency=6",
 		"--max-concurrent-fleet-rollouts=3",
 		"--halt-rollout-on-degraded=true",
+		"--default-gateway=gateway-system/shared",
+		"--default-gateway-section-name=https",
+		"--default-route-domain=workers.example.com",
+		"--default-route-scheme=http",
+		"--allowed-route-domains=example.com,workers.example.com",
+		"--allowed-route-gateways=gateway-system/shared",
 		"--store-probe-interval=30s",
 		"--purge-deadline=5m",
 		"--leader-elect=true",
@@ -222,8 +228,8 @@ func TestRunAllFlags(t *testing.T) {
 		"--pprof-bind-address=127.0.0.1:6060",
 		"--log-level=debug",
 	}
-	if len(args) != 25 {
-		t.Fatalf("the test must pass all 25 flags, passes %d", len(args))
+	if len(args) != 31 {
+		t.Fatalf("the test must pass all 31 flags, passes %d", len(args))
 	}
 	var captured manager.Options
 	var capturedOut io.Writer
@@ -260,6 +266,12 @@ func TestRunAllFlags(t *testing.T) {
 		StoreConcurrency:            6,
 		MaxConcurrentFleetRollouts:  3,
 		HaltRolloutOnDegraded:       true,
+		DefaultGateway:              "gateway-system/shared",
+		DefaultGatewaySectionName:   "https",
+		DefaultRouteDomain:          "workers.example.com",
+		DefaultRouteScheme:          "http",
+		AllowedRouteDomains:         "example.com,workers.example.com",
+		AllowedRouteGateways:        "gateway-system/shared",
 		LeaderElect:                 true,
 		LeaderLeaseDuration:         20 * time.Second,
 		LeaderRenewDeadline:         10 * time.Second,
@@ -297,6 +309,12 @@ func TestRunAllFlags(t *testing.T) {
 		StoreConcurrency:            6,
 		MaxConcurrentFleetRollouts:  3,
 		HaltRolloutOnDegraded:       true,
+		DefaultGateway:              "gateway-system/shared",
+		DefaultGatewaySectionName:   "https",
+		DefaultRouteDomain:          "workers.example.com",
+		DefaultRouteScheme:          "http",
+		AllowedRouteDomains:         "example.com,workers.example.com",
+		AllowedRouteGateways:        "gateway-system/shared",
 	}
 	if got := runtimeOptions(captured); !reflect.DeepEqual(got, wantRuntime) {
 		t.Errorf("runtimeOptions = %+v, want %+v", got, wantRuntime)
