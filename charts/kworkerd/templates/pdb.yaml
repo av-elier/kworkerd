@@ -1,0 +1,23 @@
+{{- /*
+At least one manager pod stays up during voluntary disruptions (drains,
+upgrades): with two replicas and minAvailable: 1 a single eviction is always
+admitted, and the standby takes the Lease over (LeaderElectionReleaseOnCancel:
+true). A single replica cannot honour minAvailable: 1, so replicaCount: 1
+omits this budget (matching hack/render-install.sh --replicas 1).
+*/}}
+{{- if ne (int .Values.replicaCount) 1 }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kworkerd-controller
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: manager
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kworkerd
+      app.kubernetes.io/component: manager
+{{- end }}

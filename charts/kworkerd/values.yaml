@@ -1,0 +1,258 @@
+# Default values for the kworkerd Helm chart.
+#
+# The chart mirrors config/ structurally 1:1 and covers all 25 cmd/manager
+# flags through named values (there is deliberately NO raw extraArgs escape
+# hatch). Every image is pinned by digest; the manager refuses to start with
+# a mutable tag. The digests below are the published v0.3.0 pins; the release
+# pipeline updates them to the release being published.
+
+# -- Number of manager replicas (1..10). The default 2 runs behind a
+# RollingUpdate (maxSurge: 1, maxUnavailable: 0); the readiness probe is a
+# plain ping of /readyz and is NOT leader-gated, so the standby reports Ready
+# while it waits for the Lease. replicaCount: 1 automatically omits the
+# PodDisruptionBudget (minAvailable: 1 would block every eviction of the only
+# pod).
+replicaCount: 2
+
+image:
+  # -- Manager image, pinned by digest (repository WITHOUT a tag; the digest
+  # is appended as @sha256:...). Updated by the release pipeline.
+  manager:
+    repository: ghcr.io/av-elier/kworkerd-manager
+    digest: "sha256:2336b9c8adec3495d249c946147dfc2d3d0c76ee582d3f42bf48fe8b6ac14541"
+  # -- Stager image, pinned by digest. Passed to the manager as STAGER_IMAGE.
+  stager:
+    repository: ghcr.io/av-elier/kworkerd-stager
+    digest: "sha256:eb5398594963ea5a54b27603e9f1abc7c89d44e386b62566d98e318043bdd6e0"
+  # -- workerd image, pinned by digest. Passed to the manager as WORKERD_IMAGE
+  # and defaults the "stable" runtime channel. Matches
+  # config/release/workerd-image.txt.
+  workerd:
+    repository: docker.io/cloudflare/workerd
+    digest: "sha256:157a3e0a2cef88b7063c296d035cbdad28616ddd9451fe66656a89cfb1a9a112"
+  # -- Image pull policy of the manager container.
+  pullPolicy: IfNotPresent
+
+# -- Optional list of image pull Secret names (rendered as imagePullSecrets).
+imagePullSecrets: []
+#   - name: ghcr-pull
+
+# -- Optional map of runtime channel name to digest-pinned workerd image
+# reference (repository[:tag]@sha256:<64 hex>), rendered as the sorted,
+# comma-separated --workerd-image-channels flag (keys sorted alphabetically,
+# at most 16 entries). A "stable" entry must equal image.workerd (the chart
+# refuses a conflict, like the manager refuses two different stable images);
+# when absent, "stable" defaults to image.workerd.
+workerdImageChannels: {}
+#   canary: docker.io/cloudflare/workerd@sha256:<64 hex>
+
+# -- Namespace where tenant credentials may live (--credentials-secret-namespace).
+# Must differ from the release namespace (the controller namespace holds the
+# HMAC key).
+credentialsSecretNamespace: kworkerd-system
+
+# -- How often a ClusterStore with static credentials is probed again
+# (--store-probe-interval; 0 turns the periodic probe off, minimum 5s).
+storeProbeInterval: "60s"
+
+# -- Timeout passed to the purge Job stager (--purge-deadline; 15s..1h; the
+# Job activeDeadlineSeconds adds 30s headroom).
+purgeDeadline: "4m30s"
+
+# -- Opt out of the managed NetworkPolicy of each Worker
+# (--disable-managed-network-policy).
+disableManagedNetworkPolicy: false
+
+# -- Development only: permit http:// bucket endpoints
+# (--allow-http-bucket-endpoints).
+allowHttpBucketEndpoints: false
+
+# -- Development only: force plain http:// for all OCI registry pulls
+# (--allow-http-registry).
+allowHttpRegistry: false
+
+registryCA:
+  # -- Optional <namespace>/<name> of a ConfigMap holding a PEM CA bundle for
+  # OCI registry pulls (--registry-ca-configmap).
+  configMap: ""
+  # -- ConfigMap key holding the PEM CA bundle (--registry-ca-key). Requires
+  # registryCA.configMap when changed from the default.
+  key: ca.crt
+
+# -- Optional allowlist of cross-origin OCI Bearer token realms
+# (--allowed-bearer-realms; https:// origins with optional path, at most 32).
+allowedBearerRealms: []
+#   - https://auth.example.com/token
+
+# -- Concurrent Worker reconciles (--worker-concurrency; 1..64).
+workerConcurrency: 4
+
+# -- Concurrent ClusterStore reconciles (--store-concurrency; 1..64).
+storeConcurrency: 4
+
+# -- Maximum concurrent Worker fleet rollouts (--max-concurrent-fleet-rollouts;
+# 0..1000; 0 = unbounded, the v0.3.0 behavior).
+maxConcurrentFleetRollouts: 0
+
+# -- Halt remaining Worker rollouts targeting the same (channel, workerdImage)
+# when a Worker on that image enters WorkerdCrashLoop, ContainerOOMKilled, or
+# RolloutStalled (--halt-rollout-on-degraded).
+haltRolloutOnDegraded: false
+
+leaderElection:
+  # -- Elect a leader through a Lease before the controllers run
+  # (--leader-elect).
+  enabled: true
+  # -- The duration a non-leader waits before it acquires the Lease
+  # (--leader-lease-duration).
+  leaseDuration: "15s"
+  # -- The time the leader retries the Lease before it steps down
+  # (--leader-renew-deadline; must be shorter than leaseDuration).
+  renewDeadline: "10s"
+  # -- The time between two attempts to renew the Lease
+  # (--leader-retry-period; must be shorter than renewDeadline).
+  retryPeriod: "2s"
+
+# -- The address of /healthz and /readyz (--health-probe-bind-address; 0 turns
+# them off).
+healthProbeBindAddress: ":8081"
+
+# -- The address of the pprof endpoint, loopback only
+# (--pprof-bind-address; empty turns it off).
+pprofBindAddress: ""
+
+# -- Log level: debug, info, or error (--log-level).
+logLevel: info
+
+metrics:
+  # -- The address of the metrics endpoint (--metrics-bind-address; 0 turns it
+  # off). Empty selects the fail-closed default: 127.0.0.1:8080 (loopback, not
+  # scrapeable), or :8080 when monitoring.service.enabled is true.
+  bindAddress: ""
+
+serviceAccount:
+  # -- Name of the controller ServiceAccount. Templated into the Deployment,
+  # the RoleBinding and ClusterRoleBinding subjects, and the
+  # ValidatingAdmissionPolicy matchConditions.
+  name: kworkerd-controller
+
+namespace:
+  # -- Create the release namespace (with the restricted pod-security labels
+  # of config/manager/namespace.yaml) and, when different, the credentials
+  # namespace. Leave false when Helm --create-namespace manages the release
+  # namespace (the default).
+  create: false
+
+crds:
+  # -- Render the kworkerd.io CRDs from templates/crds/ (auto-synced from
+  # api/kworkerd.io/v1alpha1/ by hack/manifests.sh). Set false for GitOps
+  # setups that apply the CRDs out of band (kubectl apply --server-side -f
+  # crds.yaml), for example when migrating from install.yaml.
+  install: true
+  # -- Stamp "helm.sh/resource-policy": keep on the CRDs so helm uninstall
+  # does not delete them (and the Worker/ClusterStore custom resources with
+  # them). Set false only when the CRDs are managed out of band.
+  keep: true
+
+networkPolicy:
+  # -- Render the manager NetworkPolicy (egress lockdown). The default config/
+  # install omits it because its base holds the RFC 5737 placeholder
+  # 192.0.2.0/24, which routes nowhere; the chart requires real CIDRs instead.
+  enabled: false
+  # -- 1..4 canonical IPv4/IPv6 CIDRs of the API server (--api-cidr of
+  # hack/render-install.sh): the service network or the API server endpoint
+  # address as a /32 (or /128). No 0.0.0.0/0, no ::/0, no 192.0.2.0/24, no
+  # host bits, no duplicates. Any IPv6 CIDR also appends the IPv6 public
+  # bucket egress rule (TCP 443 to ::/0 with the loopback, private,
+  # link-local, and translation blocks excepted).
+  apiCidrs: []
+#   - 10.96.0.1/32
+#   - fd00:10:96::1/128
+
+monitoring:
+  service:
+    # -- Render the metrics Service and bind the manager metrics to :8080 with
+    # a declared metrics containerPort (the metrics-overlay.yaml of config/
+    # monitoring). FAIL-CLOSED: enabling this requires either
+    # networkPolicy.enabled with monitoring.networkPolicy.prometheusNamespace
+    # (TCP 8080 ingress strictly from the Prometheus namespace) or an explicit
+    # monitoring.allowUnrestrictedPlaintextMetrics: true.
+    enabled: false
+  serviceMonitor:
+    # -- Render the ServiceMonitor (requires the monitoring.coreos.com/v1 CRD
+    # of the Prometheus Operator and monitoring.service.enabled).
+    enabled: false
+  prometheusRule:
+    # -- Render the PrometheusRule alerting rules (requires the
+    # monitoring.coreos.com/v1 CRD and monitoring.service.enabled).
+    enabled: false
+  networkPolicy:
+    # -- Namespace your Prometheus runs in; the NetworkPolicy ingress admits
+    # TCP 8080 strictly from this namespace (kubernetes.io/metadata.name
+    # label). Required when monitoring.service.enabled is true, unless
+    # allowUnrestrictedPlaintextMetrics is true.
+    prometheusNamespace: ""
+    # -- Optional pod selector merged into the metrics ingress rule (matched
+    # inside prometheusNamespace).
+    prometheusPodSelector: {}
+  # -- Explicitly accept plaintext metrics on :8080 reachable by any pod in
+  # the cluster. The metrics expose namespace, Worker name, store name,
+  # channel, phase, and purge counts as labels (NOT environment variables or
+  # image digests). The chart emits a warning in NOTES.txt when this is set.
+  allowUnrestrictedPlaintextMetrics: false
+
+security:
+  validatingAdmissionPolicy:
+    # -- Render the controller ValidatingAdmissionPolicy + Binding of
+    # config/security/validatingadmissionpolicy.yaml (denies the controller
+    # service account changes to spec, labels, annotations, and
+    # ownerReferences of Workers and ClusterStores). Defense in depth, not a
+    # security boundary.
+    enabled: false
+    # -- admissionregistration.k8s.io API version: "v1" requires Kubernetes
+    # 1.30+; use "v1beta1" on 1.28-1.29 (removed in 1.33+). Explicit, never
+    # auto-detected. Applies to both security policies.
+    apiVersion: v1
+  tenantAnnotationsPolicy:
+    # -- Render the tenant-annotation guardrail of
+    # config/security/tenant-annotations-policy.yaml (only cluster
+    # administrators may set, change, or remove kworkerd.io/skip-purge-on-delete,
+    # kworkerd.io/rollout-paused, and kworkerd.io/pin-store-uid on Workers).
+    enabled: false
+    # -- The cluster-admin groups (or users) excluded from the guardrail,
+    # for example ["system:masters"]. REQUIRED when the policy is enabled:
+    # the placeholder of config/security/ would lock out the very
+    # administrators the annotations exist for.
+    adminGroups: []
+#     - system:masters
+
+# -- Extra annotations merged onto the manager pod template.
+podAnnotations: {}
+
+# -- Extra labels merged onto the manager pod template.
+podLabels: {}
+
+# -- Node selector of the manager pod.
+nodeSelector: {}
+
+# -- Resources of the manager container (matches config/manager/deployment.yaml).
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+# -- Pod-level security context. runAsNonRoot: true and seccompProfile:
+# RuntimeDefault are fixed by the chart and cannot be disabled; only the IDs
+# below are configurable.
+podSecurityContext:
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+
+# -- Container-level security context. Fixed by the chart
+# (allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
+# capabilities.drop: [ALL]); the schema accepts no overrides.
+securityContext: {}

@@ -1,0 +1,169 @@
+{{- include "kworkerd.validateValues" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kworkerd-controller
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: manager
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kworkerd
+      app.kubernetes.io/component: manager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kworkerd
+        app.kubernetes.io/component: manager
+{{- range $k, $v := .Values.podLabels }}
+        {{ $k | quote }}: {{ $v | quote }}
+{{- end }}
+{{- if .Values.podAnnotations }}
+      annotations:
+{{- range $k, $v := .Values.podAnnotations }}
+        {{ $k | quote }}: {{ $v | quote }}
+{{- end }}
+{{- end }}
+    spec:
+      serviceAccountName: {{ include "kworkerd.serviceAccountName" . | quote }}
+      automountServiceAccountToken: true
+{{- if .Values.imagePullSecrets }}
+      imagePullSecrets:
+{{- range .Values.imagePullSecrets }}
+        - name: {{ . | quote }}
+{{- end }}
+{{- end }}
+{{- if .Values.nodeSelector }}
+      nodeSelector:
+{{- range $k, $v := .Values.nodeSelector }}
+        {{ $k | quote }}: {{ $v | quote }}
+{{- end }}
+{{- end }}
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: kworkerd
+              app.kubernetes.io/component: manager
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.podSecurityContext.runAsUser }}
+        runAsGroup: {{ .Values.podSecurityContext.runAsGroup }}
+        fsGroup: {{ .Values.podSecurityContext.fsGroup }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manager
+          image: {{ include "kworkerd.managerImage" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --system-namespace=$(SYSTEM_NAMESPACE)
+            - --workerd-image=$(WORKERD_IMAGE)
+            - --stager-image=$(STAGER_IMAGE)
+            - {{ printf "--leader-elect=%v" .Values.leaderElection.enabled | quote }}
+            - {{ printf "--metrics-bind-address=%s" (include "kworkerd.metricsBindAddress" .) | quote }}
+            - {{ printf "--health-probe-bind-address=%s" .Values.healthProbeBindAddress | quote }}
+            - {{ printf "--log-level=%s" .Values.logLevel | quote }}
+{{- if ne .Values.credentialsSecretNamespace "kworkerd-system" }}
+            - {{ printf "--credentials-secret-namespace=%s" .Values.credentialsSecretNamespace | quote }}
+{{- end }}
+{{- if .Values.workerdImageChannels }}
+            - {{ printf "--workerd-image-channels=%s" (include "kworkerd.workerdImageChannelsFlag" .) | quote }}
+{{- end }}
+{{- if .Values.disableManagedNetworkPolicy }}
+            - "--disable-managed-network-policy=true"
+{{- end }}
+{{- if .Values.allowHttpBucketEndpoints }}
+            - "--allow-http-bucket-endpoints=true"
+{{- end }}
+{{- if .Values.allowHttpRegistry }}
+            - "--allow-http-registry=true"
+{{- end }}
+{{- if ne .Values.registryCA.configMap "" }}
+            - {{ printf "--registry-ca-configmap=%s" .Values.registryCA.configMap | quote }}
+{{- end }}
+{{- if ne .Values.registryCA.key "ca.crt" }}
+            - {{ printf "--registry-ca-key=%s" .Values.registryCA.key | quote }}
+{{- end }}
+{{- if .Values.allowedBearerRealms }}
+            - {{ printf "--allowed-bearer-realms=%s" (join "," .Values.allowedBearerRealms) | quote }}
+{{- end }}
+{{- if ne (int .Values.workerConcurrency) 4 }}
+            - {{ printf "--worker-concurrency=%d" (int .Values.workerConcurrency) | quote }}
+{{- end }}
+{{- if ne (int .Values.storeConcurrency) 4 }}
+            - {{ printf "--store-concurrency=%d" (int .Values.storeConcurrency) | quote }}
+{{- end }}
+{{- if ne (int .Values.maxConcurrentFleetRollouts) 0 }}
+            - {{ printf "--max-concurrent-fleet-rollouts=%d" (int .Values.maxConcurrentFleetRollouts) | quote }}
+{{- end }}
+{{- if .Values.haltRolloutOnDegraded }}
+            - "--halt-rollout-on-degraded=true"
+{{- end }}
+{{- if ne .Values.storeProbeInterval "60s" }}
+            - {{ printf "--store-probe-interval=%s" .Values.storeProbeInterval | quote }}
+{{- end }}
+{{- if ne .Values.purgeDeadline "4m30s" }}
+            - {{ printf "--purge-deadline=%s" .Values.purgeDeadline | quote }}
+{{- end }}
+{{- if ne .Values.leaderElection.leaseDuration "15s" }}
+            - {{ printf "--leader-lease-duration=%s" .Values.leaderElection.leaseDuration | quote }}
+{{- end }}
+{{- if ne .Values.leaderElection.renewDeadline "10s" }}
+            - {{ printf "--leader-renew-deadline=%s" .Values.leaderElection.renewDeadline | quote }}
+{{- end }}
+{{- if ne .Values.leaderElection.retryPeriod "2s" }}
+            - {{ printf "--leader-retry-period=%s" .Values.leaderElection.retryPeriod | quote }}
+{{- end }}
+{{- if ne .Values.pprofBindAddress "" }}
+            - {{ printf "--pprof-bind-address=%s" .Values.pprofBindAddress | quote }}
+{{- end }}
+          env:
+            - name: SYSTEM_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: WORKERD_IMAGE
+              value: {{ include "kworkerd.workerdImage" . | quote }}
+            - name: STAGER_IMAGE
+              value: {{ include "kworkerd.stagerImage" . | quote }}
+          ports:
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+{{- if .Values.monitoring.service.enabled }}
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+{{- end }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 10
+            timeoutSeconds: 2
+          resources:
+{{ toYaml .Values.resources | indent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL

@@ -1,0 +1,112 @@
+{{- /*
+The manager NetworkPolicy of config/networkpolicy/networkpolicy.yaml, with
+the RFC 5737 placeholder of the base replaced by networkPolicy.apiCidrs
+(exactly what hack/render-install.sh --api-cidr does): the API-server rule
+admits the named CIDRs on TCP 443 and 6443, DNS stays on the kube-dns pods of
+kube-system, and the public-bucket egress rules admit every address outside
+the private, link-local, and shared blocks on TCP 443. Any IPv6 CIDR also
+appends the IPv6 public-bucket rule (::/0 with the loopback, private,
+link-local, and translation blocks excepted), matching render-install.sh.
+
+The base is deliberately NOT part of the default install: the chart requires
+real CIDRs instead of the routing-nowhere placeholder, so the policy renders
+only when networkPolicy.enabled is true.
+*/}}
+{{- if and (not .Values.networkPolicy.enabled) .Values.networkPolicy.apiCidrs }}
+{{- fail "networkPolicy.apiCidrs requires networkPolicy.enabled: true" }}
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+{{- include "kworkerd.validateApiCidrs" .Values.networkPolicy.apiCidrs -}}
+{{- $hasIPv6 := false }}
+{{- range $c := .Values.networkPolicy.apiCidrs }}
+{{- if contains ":" $c }}{{ $hasIPv6 = true }}{{ end }}
+{{- end }}
+{{- $metricsIngress := and .Values.monitoring.service.enabled (ne .Values.monitoring.networkPolicy.prometheusNamespace "") }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kworkerd-controller
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: manager
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kworkerd
+      app.kubernetes.io/component: manager
+  policyTypes:
+    - Ingress
+    - Egress
+{{- if $metricsIngress }}
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.monitoring.networkPolicy.prometheusNamespace | quote }}
+{{- if .Values.monitoring.networkPolicy.prometheusPodSelector }}
+          podSelector:
+            matchLabels:
+{{- range $k, $v := .Values.monitoring.networkPolicy.prometheusPodSelector }}
+              {{ $k | quote }}: {{ $v | quote }}
+{{- end }}
+{{- end }}
+      ports:
+        - protocol: TCP
+          port: 8080
+{{- else }}
+  ingress: []
+{{- end }}
+  egress:
+    - to:
+{{- range $c := .Values.networkPolicy.apiCidrs }}
+        - ipBlock:
+            cidr: {{ $c | quote }}
+{{- end }}
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 6443
+    - to:
+        - podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+          namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 100.64.0.0/10
+      ports:
+        - protocol: TCP
+          port: 443
+{{- if $hasIPv6 }}
+    - to:
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - ::/128
+              - ::1/128
+              - fc00::/7
+              - fe80::/10
+              - ff00::/8
+              - ::ffff:0:0/96
+              - 64:ff9b::/96
+              - 64:ff9b:1::/48
+      ports:
+        - protocol: TCP
+          port: 443
+{{- end }}
+{{- end }}

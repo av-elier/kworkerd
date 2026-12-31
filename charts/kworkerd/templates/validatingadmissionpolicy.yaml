@@ -1,0 +1,83 @@
+{{- /*
+The opt-in admission guardrails of config/security/, with the controller
+service account templated as system:serviceaccount:<release namespace>:<sa>.
+
+validatingAdmissionPolicy: denies the controller service account updates that
+change spec, metadata.labels, metadata.annotations, or metadata.ownerReferences
+of Workers and ClusterStores (accidental-patch and audit guardrail, defense in
+depth, NOT a security boundary). admissionregistration.k8s.io/v1 requires
+Kubernetes 1.30+; v1beta1 serves 1.28-1.29 and is removed in 1.33+.
+
+tenantAnnotationsPolicy: only the adminGroups may set, change, or remove the
+operator annotations kworkerd.io/skip-purge-on-delete, kworkerd.io/rollout-paused,
+and kworkerd.io/pin-store-uid on Workers (CREATE and UPDATE).
+*/}}
+{{- if .Values.security.validatingAdmissionPolicy.enabled }}
+{{- $sa := include "kworkerd.serviceAccountName" . }}
+apiVersion: admissionregistration.k8s.io/{{ .Values.security.validatingAdmissionPolicy.apiVersion }}
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kworkerd-controller-immutable-spec
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["kworkerd.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["UPDATE"]
+        resources: ["workers", "clusterstores"]
+  matchConditions:
+    - name: controller-serviceaccount
+      expression: "request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ $sa }}'"
+  validations:
+    - expression: "object.spec == oldObject.spec"
+      message: "the kworkerd controller must not change the spec of a Worker or ClusterStore"
+    - expression: "(has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {})"
+      message: "the kworkerd controller must not change the labels of a Worker or ClusterStore"
+    - expression: "(has(object.metadata.annotations) ? object.metadata.annotations : {}) == (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {})"
+      message: "the kworkerd controller must not change the annotations of a Worker or ClusterStore"
+    - expression: "(has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) == (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : [])"
+      message: "the kworkerd controller must not change the ownerReferences of a Worker or ClusterStore"
+---
+apiVersion: admissionregistration.k8s.io/{{ .Values.security.validatingAdmissionPolicy.apiVersion }}
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kworkerd-controller-immutable-spec
+spec:
+  policyName: kworkerd-controller-immutable-spec
+  validationActions: [Deny]
+{{- end }}
+{{- if .Values.security.tenantAnnotationsPolicy.enabled }}
+{{- $sa := include "kworkerd.serviceAccountName" . }}
+{{- $groups := .Values.security.tenantAnnotationsPolicy.adminGroups }}
+apiVersion: admissionregistration.k8s.io/{{ .Values.security.validatingAdmissionPolicy.apiVersion }}
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kworkerd-tenant-annotations
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["kworkerd.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["workers"]
+  matchConditions:
+    - name: not-controller
+      expression: "request.userInfo.username != 'system:serviceaccount:{{ .Release.Namespace }}:{{ $sa }}'"
+    - name: not-cluster-admin
+      expression: "!(request.userInfo.groups.exists(g, g in [{{ range $i, $g := $groups }}{{ if $i }}, {{ end }}'{{ $g }}'{{ end }}]))"
+  validations:
+    - expression: "request.operation == 'CREATE' ? (has(object.metadata.annotations) ? !object.metadata.annotations.exists(k, k in ['kworkerd.io/skip-purge-on-delete', 'kworkerd.io/rollout-paused', 'kworkerd.io/pin-store-uid']) : true) : true"
+      message: "kworkerd.io/skip-purge-on-delete, kworkerd.io/rollout-paused, and kworkerd.io/pin-store-uid may be set only by cluster administrators"
+    - expression: "request.operation == 'UPDATE' ? ((has(object.metadata.annotations) && object.metadata.annotations.exists(k, k == 'kworkerd.io/skip-purge-on-delete') ? object.metadata.annotations['kworkerd.io/skip-purge-on-delete'] : null) == (has(oldObject.metadata.annotations) && oldObject.metadata.annotations.exists(k, k == 'kworkerd.io/skip-purge-on-delete') ? oldObject.metadata.annotations['kworkerd.io/skip-purge-on-delete'] : null)) && ((has(object.metadata.annotations) && object.metadata.annotations.exists(k, k == 'kworkerd.io/rollout-paused') ? object.metadata.annotations['kworkerd.io/rollout-paused'] : null) == (has(oldObject.metadata.annotations) && oldObject.metadata.annotations.exists(k, k == 'kworkerd.io/rollout-paused') ? oldObject.metadata.annotations['kworkerd.io/rollout-paused'] : null)) && ((has(object.metadata.annotations) && object.metadata.annotations.exists(k, k == 'kworkerd.io/pin-store-uid') ? object.metadata.annotations['kworkerd.io/pin-store-uid'] : null) == (has(oldObject.metadata.annotations) && oldObject.metadata.annotations.exists(k, k == 'kworkerd.io/pin-store-uid') ? oldObject.metadata.annotations['kworkerd.io/pin-store-uid'] : null)) : true"
+      message: "kworkerd.io/skip-purge-on-delete, kworkerd.io/rollout-paused, and kworkerd.io/pin-store-uid may be changed or removed only by cluster administrators"
+---
+apiVersion: admissionregistration.k8s.io/{{ .Values.security.validatingAdmissionPolicy.apiVersion }}
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kworkerd-tenant-annotations
+spec:
+  policyName: kworkerd-tenant-annotations
+  validationActions: [Deny]
+{{- end }}

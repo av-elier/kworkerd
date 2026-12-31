@@ -1,0 +1,17 @@
+apiVersion: v2
+name: kworkerd
+description: A Helm chart for kworkerd, the Kubernetes controller that runs Cloudflare workerd fleets on Worker custom resources
+type: application
+version: 0.4.0
+appVersion: "v0.4.0"
+kubeVersion: ">=1.28.0-0"
+keywords:
+  - kworkerd
+  - workerd
+  - cloudflare
+home: https://github.com/av-elier/kworkerd
+sources:
+  - https://github.com/av-elier/kworkerd
+maintainers:
+  - name: av-elier
+    url: https://github.com/av-elier

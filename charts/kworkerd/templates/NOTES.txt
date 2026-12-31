@@ -1,0 +1,45 @@
+{{- $sa := include "kworkerd.serviceAccountName" . -}}
+Thank you for installing kworkerd {{ .Chart.AppVersion }} (chart {{ .Chart.Version }}).
+
+Release "{{ .Release.Name }}" runs in namespace "{{ .Release.Namespace }}" with
+{{ .Values.replicaCount }} replica(s) of the manager (ServiceAccount "{{ $sa }}").
+The manager watches Workers and ClusterStores cluster-wide; tenant credentials
+live in namespace "{{ .Values.credentialsSecretNamespace }}".
+
+Images (all pinned by digest):
+  manager: {{ include "kworkerd.managerImage" . }}
+  stager:  {{ include "kworkerd.stagerImage" . }}
+  workerd: {{ include "kworkerd.workerdImage" . }}
+
+{{- if .Values.crds.install }}
+The kworkerd.io CRDs are installed{{ if .Values.crds.keep }} with "helm.sh/resource-policy: keep" (helm uninstall preserves them and their custom resources){{ else }} WITHOUT the keep annotation (helm uninstall deletes them and their custom resources){{ end }}.
+{{- else }}
+The kworkerd.io CRDs are NOT installed by this chart (crds.install: false).
+Apply them out of band before the controller starts, for example:
+  kubectl apply --server-side -f crds.yaml
+{{- end }}
+
+{{- if .Values.security.validatingAdmissionPolicy.enabled }}
+The controller ValidatingAdmissionPolicy "kworkerd-controller-immutable-spec" (admissionregistration.k8s.io/{{ .Values.security.validatingAdmissionPolicy.apiVersion }}) denies the controller service account changes to the spec, labels, annotations, and ownerReferences of Workers and ClusterStores.
+{{- end }}
+{{- if .Values.security.tenantAnnotationsPolicy.enabled }}
+The tenant-annotation guardrail "kworkerd-tenant-annotations" restricts kworkerd.io/skip-purge-on-delete, kworkerd.io/rollout-paused, and kworkerd.io/pin-store-uid to the configured admin groups.
+{{- end }}
+{{- if .Values.monitoring.service.enabled }}
+{{- if and (not .Values.networkPolicy.enabled) .Values.monitoring.allowUnrestrictedPlaintextMetrics }}
+WARNING: monitoring.allowUnrestrictedPlaintextMetrics is true and no
+NetworkPolicy restricts the metrics ingress. The manager binds plaintext
+:8080, so ANY pod in the cluster can scrape the metrics and read namespace,
+Worker name, store name, channel, phase, and purge counts from the metric
+labels. The endpoint does NOT expose environment variables or image digests.
+Prefer networkPolicy.enabled: true with
+monitoring.networkPolicy.prometheusNamespace to admit TCP 8080 strictly from
+the Prometheus namespace.
+{{- else if .Values.monitoring.allowUnrestrictedPlaintextMetrics }}
+WARNING: monitoring.allowUnrestrictedPlaintextMetrics is true. The manager
+binds plaintext :8080; the NetworkPolicy admits TCP 8080 only from namespace
+"{{ .Values.monitoring.networkPolicy.prometheusNamespace }}"{{ if .Values.monitoring.networkPolicy.prometheusPodSelector }} (pods matching the configured selector){{ end }}, but any pod in that namespace can read namespace, Worker name, store name, channel, phase, and purge counts from the metric labels (NOT environment variables or image digests).
+{{- else }}
+The metrics endpoint binds :8080 and the NetworkPolicy admits TCP 8080 strictly from namespace "{{ .Values.monitoring.networkPolicy.prometheusNamespace }}"{{ if .Values.monitoring.networkPolicy.prometheusPodSelector }} (pods matching the configured selector){{ end }}.
+{{- end }}
+{{- end }}

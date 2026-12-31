@@ -1,0 +1,11 @@
+# Small-cluster profile for the kworkerd chart: a single manager replica (the
+# PodDisruptionBudget is omitted automatically: minAvailable: 1 would block
+# every eviction of the only pod) and unbounded, non-halting fleet rollouts
+# (the v0.3.0 behavior).
+#
+# Usage: helm install kw oci://ghcr.io/av-elier/charts/kworkerd \
+#          --namespace kworkerd-controller --create-namespace \
+#          -f values-small-cluster.yaml
+replicaCount: 1
+maxConcurrentFleetRollouts: 0
+haltRolloutOnDegraded: false

@@ -1,0 +1,140 @@
+{{- /*
+The opt-in metrics exposure of config/monitoring/: the metrics Service, the
+ServiceMonitor, and the PrometheusRule. The manager binds :8080 and declares
+the metrics containerPort only when monitoring.service.enabled is true (the
+metrics-overlay.yaml of config/monitoring); the fail-closed gate on that flag
+lives in kworkerd.validateValues (deployment.yaml).
+
+The PrometheusRule annotations hold literal {{ $labels.* }} expressions of
+Prometheus, escaped here as {{"{{ ... }}"}} so they render unchanged.
+*/}}
+{{- if .Values.monitoring.service.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: kworkerd-controller-metrics
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: manager
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: manager
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: 8080
+      protocol: TCP
+{{- end }}
+{{- if .Values.monitoring.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: kworkerd-controller
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: manager
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kworkerd
+      app.kubernetes.io/component: manager
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace | quote }}
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+{{- end }}
+{{- if .Values.monitoring.prometheusRule.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: kworkerd-controller
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: manager
+spec:
+  groups:
+    - name: kworkerd.controller
+      rules:
+        - alert: KworkerdReconcileErrors
+          expr: sum by (controller) (increase(controller_runtime_reconcile_errors_total{controller=~"worker|clusterstore"}[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "kworkerd {{"{{ $labels.controller }}"}} controller reconcile errors"
+            description: "The {{"{{ $labels.controller }}"}} controller recorded reconcile errors over the last 5 minutes."
+            runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-reconcile-errors"
+        - alert: KworkerdReconcilePanics
+          expr: sum by (controller) (increase(controller_runtime_reconcile_panics_total{controller=~"worker|clusterstore"}[5m])) > 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "kworkerd {{"{{ $labels.controller }}"}} controller reconcile panic"
+            description: "The {{"{{ $labels.controller }}"}} controller panicked during reconciliation."
+            runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-reconcile-panics"
+        - alert: KworkerdLeaderLost
+          expr: max(leader_election_master_status{name="kworkerd-controller"}) == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "kworkerd controller has no elected leader"
+            description: "No replica reports leader_election_master_status=1 for Lease kworkerd-controller (note: scrape-down is covered by KworkerdManagerDown/up; see docs/operations.md)."
+            runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-leader-lost"
+        - alert: KworkerdManagerDown
+          expr: kube_deployment_status_replicas_available{namespace="{{ .Release.Namespace }}",deployment="kworkerd-controller"} < 1
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            summary: "kworkerd manager Deployment has no available replicas"
+            description: "Deployment kworkerd-controller/kworkerd-controller has zero available replicas (requires kube-state-metrics)."
+            runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-manager-down"
+        - alert: KworkerdPurgeFailed
+          expr: increase(kworkerd_purge_total{result="failed"}[15m]) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "kworkerd bucket purge failed"
+            description: "The kworkerd controller recorded a failed bucket purge in the last 15 minutes (kworkerd_purge_total{result=\"failed\"}; emitted by the manager itself, no kube-state-metrics needed). Inspect the Worker conditions and the purge Job logs, fix the cause, and delete the failed Job to retry."
+            runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-purge-failed"
+        - alert: KworkerdWorkerDegraded
+          expr: kworkerd_worker_phase{phase="Degraded"} == 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "kworkerd Worker {{"{{ $labels.namespace }}"}}/{{"{{ $labels.worker }}"}} is Degraded"
+            description: "A Worker has been in the Degraded phase for 5 minutes (kworkerd_worker_phase{phase=\"Degraded\"} == 1). Read its Ready condition reason for the cause."
+            runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-worker-degraded"
+        - alert: KworkerdStoreUnreachable
+          expr: kworkerd_clusterstore_bucket_reachable == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "kworkerd ClusterStore {{"{{ $labels.store }}"}} bucket is unreachable"
+            description: "The bucket probe of a ClusterStore with static credentials has failed for 5 minutes (kworkerd_clusterstore_bucket_reachable == 0). Check the bucket, the endpoint, and the credentials of the store."
+            runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-store-unreachable"
+        - alert: KworkerdFleetRolloutHalted
+          expr: kworkerd_fleet_rollout_blocked{reason="circuit_breaker"} > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "kworkerd fleet rollout halted by circuit breaker on channel {{"{{ $labels.channel }}"}}"
+            description: "At least one Worker rollout on channel {{"{{ $labels.channel }}"}} is halted because another Worker running the target workerd image reported WorkerdCrashLoop, ContainerOOMKilled, or RolloutStalled. Inspect Workers on that channel, pause/scale-to-0/delete the crashing Worker, promote a new digest, or disable --halt-rollout-on-degraded."
+            runbook_url: "https://github.com/av-elier/kworkerd/blob/main/docs/operations.md#alert-fleet-rollout-halted"
+{{- end }}

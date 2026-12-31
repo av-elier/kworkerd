@@ -1,0 +1,29 @@
+{{- /*
+The namespaces of config/manager/namespace.yaml. Helm --create-namespace
+manages the release namespace by default (namespace.create: false); set
+namespace.create: true to have the chart render the release namespace with
+the restricted pod-security labels, plus the credentials namespace when it
+differs from the release namespace.
+*/}}
+{{- if .Values.namespace.create }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Release.Namespace | quote }}
+  labels:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: manager
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+{{- if ne .Values.credentialsSecretNamespace .Release.Namespace }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.credentialsSecretNamespace | quote }}
+  labels:
+    app.kubernetes.io/name: kworkerd
+    app.kubernetes.io/component: credentials
+{{- end }}
+{{- end }}

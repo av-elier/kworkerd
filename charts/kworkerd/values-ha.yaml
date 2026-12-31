@@ -1,0 +1,16 @@
+# HA profile for the kworkerd chart: two replicas behind the
+# PodDisruptionBudget, bounded concurrent fleet rollouts with the circuit
+# breaker halting rollouts of a degraded workerd image, and the controller
+# ValidatingAdmissionPolicy guardrail enabled (Kubernetes 1.30+ for
+# admissionregistration.k8s.io/v1; use apiVersion: v1beta1 on 1.28-1.29).
+#
+# Usage: helm install kw oci://ghcr.io/av-elier/charts/kworkerd \
+#          --namespace kworkerd-controller --create-namespace \
+#          -f values-ha.yaml
+replicaCount: 2
+maxConcurrentFleetRollouts: 5
+haltRolloutOnDegraded: true
+security:
+  validatingAdmissionPolicy:
+    enabled: true
+    apiVersion: v1

@@ -1,0 +1,21 @@
+# Patterns ignored when packaging the chart (helm package).
+.DS_Store
+.git/
+.gitignore
+.bzr/
+.bzrignore
+.hg/
+.hgignore
+.svn/
+*.tmp
+*.orig
+*~
+*.swp
+*.swo
+.*~
+ProjectFiles/
+*.iml
+.idea/
+.vscode/
+*.tmproj
+*.lock
