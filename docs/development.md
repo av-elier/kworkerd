@@ -9,6 +9,8 @@
 | `make` target | Script | What it does |
 | :--- | :--- | :--- |
 | `build` | `hack/build.sh` | `go build ./...` |
+| `cli` | `hack/build-cli.sh` | builds local `bin/kworkerd[.exe]` developer-loop CLI (`CGO_ENABLED=0`) |
+| `cli-dist` | `hack/build-cli.sh --dist` | cross-compiles 6 `CGO_ENABLED=0` CLI binaries (`{linux,darwin,windows}/{amd64,arm64}`) + `SHA256SUMS.txt` |
 | `lint` | `hack/lint.sh` | `go vet` and `golangci-lint` (including `gosec`, `--build-tags=e2e ./test/e2e/...`, and `go vet ./hack/e2e/stub.go`) |
 | `test` | `hack/test.sh` | downloads the envtest control plane, sets `KUBEBUILDER_ASSETS`, and runs `go test ./...` |
 | `coverage` | `hack/coverage.sh` | runs `hack/test.sh` with `-covermode=atomic`, pins `GOTOOLCHAIN`, and enforces `MIN_COVERAGE` (default `75.0%`; `cmd/manager` has carried unit tests since Block 12.6, `92.1%`) |

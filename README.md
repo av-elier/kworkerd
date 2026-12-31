@@ -155,6 +155,22 @@ spec:
 | [.github/workflows/release.yml](.github/workflows/release.yml) | Tag-only (`v*`) operator release workflow: multi-arch build/push, keyless Cosign signing (images + OCI Helm chart), SPDX SBOMs, attested provenance, rendered `install.yaml`, packaged `.tgz` chart, signed `SHA256SUMS.txt` |
 | [.github/workflows/pages.yml](.github/workflows/pages.yml) | GitHub Pages deployment workflow publishing `docs/site/` via uncompressed `artifact.tar` and SHA-pinned actions |
 
+## Developer CLI (`kworkerd`, `v0.5.0` track)
+
+Build the unified `wrangler`-style CLI locally (`CGO_ENABLED=0`, also works as a `kubectl kworkerd` plugin when symlinked/renamed to `kubectl-kworkerd`):
+
+```bash
+make cli                                  # -> bin/kworkerd[.exe] (or make cli-dist for 6 targets)
+kworkerd init --containerfile --workflow  # scaffold deploy/worker.yaml + optional CI/Containerfile
+kworkerd check --env staging --strict     # validate wrangler.toml/.json/.jsonc against stager rules
+kworkerd deploy --env staging --registry ghcr.io/acme/app --manifest deploy/worker.yaml --diff
+kworkerd deploy --inline --apply --wait --port-forward -n dev
+kworkerd status app -n staging            # shows status.url automatically when present
+kworkerd tail app -n staging --json       # multiplexed workerd logs, stage logs, Events & status
+```
+
+`kworkerd deploy` builds deterministic `FROM scratch` OCI images purely in Go (zero local Docker daemon), reuses `internal/stager`'s registry auth/Bearer realm/CA guards, excludes local secret files (`.env*`, `.dev.vars*`, `.npmrc`, `.netrc`, `.ssh/`, `.aws/`, keys/certs), pins `spec.source.oci.reference` byte-surgically (preserving comments and blank lines), and applies via Server-Side Apply (`fieldManager=kworkerd-cli`, no forced ownership, `/scale` for replica changes).
+
 ## Demo
 
 One command runs the manager in an isolated k3d cluster, under its own service account and RBAC role, and exercises it on the repository examples. It needs `k3d`, `kubectl`, and Podman (or Docker via `PODMAN=docker`), and never touches `~/.kube/config` or the current context:

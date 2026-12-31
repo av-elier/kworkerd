@@ -1,0 +1,168 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/av-elier/kworkerd/api/v1alpha1"
+	"github.com/av-elier/kworkerd/internal/cli"
+)
+
+// TestE2ECLIDevLoop verifies the real developer-loop CLI workflow on live kind:
+// init -> check -> deploy (pure-Go push via port-forward + --pin-registry +
+// byte-surgical YAML pin + SSA --apply --wait) -> HTTP 200 -> status -> tail.
+func TestE2ECLIDevLoop(t *testing.T) {
+	e := loadEnv(t)
+	if e.cfg.RegistryHost == "" || e.cfg.RegistryNamespace == "" {
+		t.Skip("E2E_REGISTRY_HOST / E2E_REGISTRY_NAMESPACE not set")
+	}
+
+	createS3Store(t, e, "e2e-s3", true)
+	ns := e.newNamespace(t, "e2e-cli", true)
+	localRegPort := openServicePortForward(t, e, e.cfg.RegistryNamespace, "registry", 5000)
+
+	projDir := t.TempDir()
+	wranglerTOML := `name = "cli-loop"
+main = "index.js"
+no_bundle = true
+compatibility_date = "2026-12-17"
+rules = [{ type = "Text", globs = ["**/*.txt"] }]
+`
+	indexJS := `export default {
+  fetch(req) {
+    console.log("cli-loop-request:" + new URL(req.url).pathname);
+    return new Response("cli-dev-loop-ok\n");
+  },
+};
+`
+	if err := os.WriteFile(filepath.Join(projDir, "wrangler.toml"), []byte(wranglerTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, "index.js"), []byte(indexJS), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. kworkerd init
+	var stdout, stderr bytes.Buffer
+	if rc := cli.Run([]string{"kworkerd", "init", "--dir", projDir, "-n", ns, "--store-ref", "e2e-s3", "--registry", e.cfg.RegistryHost + "/kcelld/cli-loop"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("kworkerd init rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
+	}
+	manifestPath := filepath.Join(projDir, "deploy", "worker.yaml")
+	// #nosec G304 -- e2e test reads generated manifest from t.TempDir().
+	beforeYAML, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. kworkerd check (non-strict warns on build key `rules` and exits 0; --strict exits 10)
+	stdout.Reset()
+	stderr.Reset()
+	if rc := cli.Run([]string{"kworkerd", "check", "--dir", projDir}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("kworkerd check rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), `"rules"`) {
+		t.Fatalf("expected warning mentioning rules, got stderr=%s", stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if rc := cli.Run([]string{"kworkerd", "check", "--dir", projDir, "--strict"}, &stdout, &stderr); rc != 10 {
+		t.Fatalf("kworkerd check --strict rc=%d, want 10 (stderr=%s)", rc, stderr.String())
+	}
+
+	// 3. kworkerd deploy: push to 127.0.0.1:<port>, pin e.cfg.RegistryHost, byte-surgical YAML diff, SSA --apply --wait
+	stdout.Reset()
+	stderr.Reset()
+	rc := cli.Run([]string{
+		"kworkerd", "deploy",
+		"--dir", projDir,
+		"--kubeconfig", e.cfg.Kubeconfig,
+		"-n", ns,
+		"--registry", fmt.Sprintf("127.0.0.1:%d/kcelld/cli-loop", localRegPort),
+		"--pin-registry", e.cfg.RegistryHost,
+		"--plain-http",
+		"--manifest", manifestPath,
+		"--diff",
+		"--apply",
+		"--wait",
+		"--timeout", "3m",
+	}, &stdout, &stderr)
+	if rc != 0 {
+		t.Fatalf("kworkerd deploy rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
+	}
+	t.Cleanup(func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		_ = e.client.Delete(bgCtx, &v1alpha1.Worker{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "cli-loop"}})
+	})
+
+	// #nosec G304 -- e2e test reads generated manifest from t.TempDir().
+	afterYAML, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPrefix := e.cfg.RegistryHost + "/kcelld/cli-loop@sha256:"
+	if !strings.Contains(string(afterYAML), wantPrefix) || bytes.Equal(beforeYAML, afterYAML) {
+		t.Fatalf("manifest not pinned cleanly:\n%s", string(afterYAML))
+	}
+	// Verify byte-surgical edit preserved line count and placeholder comment.
+	if bytes.Count(beforeYAML, []byte("\n")) != bytes.Count(afterYAML, []byte("\n")) || !strings.Contains(string(afterYAML), "Placeholder digest") {
+		t.Fatalf("manifest formatting/comments altered:\n%s", string(afterYAML))
+	}
+
+	// 4. Verify live HTTP 200 over port-forward to managed Service.
+	svcPort := openServicePortForward(t, e, ns, "cli-loop", 80)
+	code, body, err := httpGetLocal(t.Context(), fmt.Sprintf("http://127.0.0.1:%d/ping", svcPort), 10*time.Second)
+	if err != nil || code != 200 || !strings.Contains(body, "cli-dev-loop-ok") {
+		t.Fatalf("HTTP check failed: code=%d body=%q err=%v", code, body, err)
+	}
+	t.Logf("cli_deploy_http=200 ns=%s", ns)
+
+	// 5. kworkerd status --json
+	stdout.Reset()
+	stderr.Reset()
+	if rc := cli.Run([]string{"kworkerd", "status", "cli-loop", "--kubeconfig", e.cfg.Kubeconfig, "-n", ns, "--json"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("kworkerd status rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
+	}
+	var sum cli.WorkerStatusSummary
+	if err := json.Unmarshal(stdout.Bytes(), &sum); err != nil || sum.Ready != "True" || sum.Phase != "Ready" {
+		t.Fatalf("unexpected status JSON: err=%v out=%s", err, stdout.String())
+	}
+
+	// 6. kworkerd tail --follow=false --json captures workerd log line + status + events.
+	stdout.Reset()
+	stderr.Reset()
+	if rc := cli.Run([]string{"kworkerd", "tail", "cli-loop", "--kubeconfig", e.cfg.Kubeconfig, "-n", ns, "--follow=false", "--json"}, &stdout, &stderr); rc != 0 {
+		t.Fatalf("kworkerd tail rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
+	}
+	var gotStatus, gotWorkerd bool
+	for _, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var ev cli.TailEvent
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("invalid tail NDJSON %q: %v", line, err)
+		}
+		if ev.Source == "status" {
+			gotStatus = true
+		}
+		if ev.Source == "workerd" && strings.Contains(ev.Message, "cli-loop-request:/ping") {
+			gotWorkerd = true
+		}
+	}
+	if !gotStatus || !gotWorkerd {
+		t.Fatalf("tail missing expected entries (status=%v workerd=%v): %s", gotStatus, gotWorkerd, stdout.String())
+	}
+	t.Logf("cli_dev_loop_e2e=ok")
+}

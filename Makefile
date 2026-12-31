@@ -10,10 +10,16 @@ export ENVTEST_K8S_VERSION
 # controller-runtime version that go.mod must resolve to.
 CONTROLLER_RUNTIME_VERSION ?= v0.25.3
 
-.PHONY: build lint test coverage e2e verify-crds verify-deps generate manifests image demo install-yaml
+.PHONY: build cli cli-dist lint test coverage e2e verify-crds verify-deps generate manifests image demo install-yaml
 
 build:
 	./hack/build.sh
+
+cli:
+	./hack/build-cli.sh
+
+cli-dist:
+	./hack/build-cli.sh --dist $(if $(VERSION),--version "$(VERSION)") $(if $(OUTPUT_DIR),--out "$(OUTPUT_DIR)")
 
 lint:
 	./hack/lint.sh

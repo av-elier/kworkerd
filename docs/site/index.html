@@ -931,6 +931,82 @@ sha256sum -c SHA256SUMS.txt</code></pre>
 
     <div class="expansion-joint" aria-hidden="true"></div>
 
+    <!-- §03B DEVELOPER WORKFLOW CLI (isolated additive section for merge safety) -->
+    <section id="cli" class="section" aria-labelledby="cli-heading">
+      <div class="container">
+        <header class="section-head">
+          <p class="section-index">&sect;03B // DEVELOPER WORKFLOW CLI</p>
+          <h2 id="cli-heading"><code>kworkerd</code> CLI: Wrangler-Style Dev Loop on Kubernetes</h2>
+          <p class="section-lead">
+            One static Go binary (also runnable as <code>kubectl kworkerd</code>) takes a Cloudflare Workers project from <code>wrangler.toml</code> / <code>wrangler.jsonc</code> to a digest-pinned <code>FROM scratch</code> OCI bundle and live logs &mdash; zero local Docker daemon, zero bucket secrets, zero drift from <code>kworkerd-stager</code>.
+          </p>
+        </header>
+
+        <div class="cli-flow-grid">
+          <article class="cli-step cli-step--app">
+            <span class="cli-step-num">01 // INIT</span>
+            <h3><code>kworkerd init</code></h3>
+            <p>Inspects <code>wrangler.*</code> and <code>package.json</code> (Hono, Astro, TS, assets, Secrets Store) and emits a clean <code>deploy/worker.yaml</code> (plus optional <code>Containerfile</code> and pinned CI workflow) without overwriting files.</p>
+          </article>
+          <article class="cli-step cli-step--k8s">
+            <span class="cli-step-num">02 // CHECK</span>
+            <h3><code>kworkerd check</code></h3>
+            <p>Parses <code>wrangler.toml</code>, <code>.json</code>, and <code>.jsonc</code> with <code>--env</code> inheritance rules, reuses <code>internal/stager</code> validation directly, flags build/CLI keys and <code>secrets</code>, and never echoes secret values.</p>
+          </article>
+          <article class="cli-step cli-step--store">
+            <span class="cli-step-num">03 // DEPLOY</span>
+            <h3><code>kworkerd deploy</code></h3>
+            <p>Builds a deterministic <code>FROM scratch</code> OCI image in pure Go (no Docker daemon), pushes by <code>@sha256:</code> digest, then either byte-surgically pins <code>deploy/worker.yaml</code> or SSA-applies (<code>--apply --wait --port-forward</code>).</p>
+          </article>
+          <article class="cli-step cli-step--sec">
+            <span class="cli-step-num">04 // TAIL</span>
+            <h3><code>kworkerd tail</code></h3>
+            <p>Streams <code>workerd</code> pod logs dynamically across rollouts, failed <code>stage</code> init logs, dual <code>events.k8s.io/v1</code> + <code>core/v1</code> Events, and <code>Worker.status</code> transitions (incl. <code>status.url</code>) in text or <code>--json</code> NDJSON.</p>
+          </article>
+        </div>
+
+        <div class="code-layout cli-code-layout">
+          <div class="code-listing code-listing--app">
+            <div class="code-header">
+              <div class="code-meta">
+                <span class="code-filename">LISTING 03B.1 &middot; dev-loop session</span>
+                <span class="code-mode">SH</span>
+              </div>
+              <button class="copy-btn" type="button" data-copy-target="code-cli">[copy]</button>
+            </div>
+            <div class="code-body">
+              <pre id="code-cli"><code># Build locally (or install as kubectl-kworkerd on PATH):
+make cli
+
+# 1. Scaffold minimal manifests from an existing Workers project:
+kworkerd init --containerfile --workflow
+
+# 2. Validate wrangler.toml / .jsonc + --env against stager rules offline:
+kworkerd check --env staging --strict
+
+# 3. GitOps mode: pure-Go FROM scratch push + byte-surgical @sha256: YAML pin:
+kworkerd deploy --env staging --registry ghcr.io/acme/my-worker --manifest deploy/worker.yaml --diff
+
+# 4. Dev mode: apply via SSA (fieldManager=kworkerd-cli), wait Ready, tunnel :8787:
+kworkerd deploy --inline --apply --wait --port-forward -n dev
+
+# 5. Live status &amp; unified log/event/status tail (text or NDJSON):
+kworkerd status my-worker -n staging
+kworkerd tail my-worker -n staging --json</code></pre>
+            </div>
+          </div>
+          <aside class="marginalia">
+            <p class="marginalia-label">NOTES &middot; SECURITY INVARIANTS</p>
+            <p><strong>No silent secret leaks:</strong> local <code>.env*</code>, <code>.dev.vars*</code>, <code>.npmrc</code>, <code>.netrc</code>, <code>.ssh/</code>, <code>.aws/</code>, keys/certs, and <code>credentials.json</code> are excluded from bundles; parse errors never echo raw lines.</p>
+            <p><strong>Push = pull security:</strong> reuses <code>originGuardTransport</code>, fail-closed <code>WWW-Authenticate</code> Bearer realm checks, TLS 1.2+, and bounded non-symlink <code>--ca-file</code> reads from <code>internal/stager</code>.</p>
+            <p><strong>GitOps-safe SSA:</strong> uses <code>fieldManager=kworkerd-cli</code> without forced ownership, omits <code>spec.runtime.replicas</code> unless <code>--replicas</code> is passed, and scales existing Workers via <code>/scale</code>.</p>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <div class="expansion-joint" aria-hidden="true"></div>
+
     <!-- §04 COMPARISON & HONESTY PLAQUE -->
     <section id="comparison" class="section" aria-labelledby="comparison-heading">
       <div class="container">

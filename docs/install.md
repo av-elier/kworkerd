@@ -191,7 +191,18 @@ See [`examples/clusterstore-s3.yaml`](../examples/clusterstore-s3.yaml), [`examp
 
 For app CI, call [`release-oci-bundle.yml`](../.github/workflows/release-oci-bundle.yml) pinned to `@8efcbcecff199c80741dd3af5d7a4496ab16e07e` (`v0.4.0`, no `secrets: inherit`). See [`examples/oci-app/`](../examples/oci-app/) for a complete copy-pasteable template.
 
-## 7. Quick Local Demo
+## 7. Developer CLI (`kworkerd` / `kubectl-kworkerd`, `v0.5.0` track)
+
+Build `bin/kworkerd` locally via `make cli` (or `make cli-dist` for `{linux,darwin,windows}/{amd64,arm64}` binaries + `SHA256SUMS.txt`). Placing a symlink/copy named `kubectl-kworkerd` on `PATH` enables `kubectl kworkerd <command> ...` (place kubectl global flags such as `-n`, `--kubeconfig`, `--context`, `-s`, `--token` **after** `kworkerd`).
+
+Minimal RBAC required for developers using `kworkerd deploy --apply`, `status`, and `tail` in a namespace:
+
+- `kworkerd.io` `workers`: `get`, `list`, `watch`, `create`, `patch` (`create` is required for Server-Side Apply on a new Worker CR)
+- `kworkerd.io` `workers/scale`: `patch` (used when `--replicas` updates an existing Worker)
+- core `""` `pods`: `get`, `list`, `watch`; `pods/log`: `get`; `pods/portforward`: `create`
+- `""` `events` and `events.k8s.io` `events`: `get`, `list`, `watch` (`kworkerd tail` merges kubelet/scheduler and controller Events)
+
+## 8. Quick Local Demo
 
 ```bash
 hack/demo.sh            # builds images, boots isolated k3d cluster, installs & runs examples

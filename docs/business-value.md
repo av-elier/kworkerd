@@ -12,7 +12,7 @@
 | **Secret handling** | Manual Secret mounting & env-var naming discipline | Native bare-`<NAME>` Secrets Store injection + RAM-only `emptyDir` (`medium: Memory`) `/app` overlays; zero secrets written to disk or the bucket |
 | **Security defaults** | Hand-rolled per-app `NetworkPolicy`, `PDB`, `ClusterKey`, PSS | Auto-generated 32-byte `WORKERD_CLUSTER_KEY`, auto-`NetworkPolicy` isolating unencrypted `:7000`, auto-`PDB` (`replicas >= 2`), `restricted` PSS (`UID 65532`), optional `runtimeClassName` (gVisor/Kata) |
 | **Bucket isolation & cleanup** | Manual prefix discipline and manual deletion | Namespace-jailed `<bucket>/<namespace>/<name>/` prefixes + opt-in paginated `Purge` `Job` with `foregroundDeletion` guard |
-| **Developer ergonomics** | Copy-paste `Deployment`/`Service`/`Secret`/`NetworkPolicy`/`PDB` YAML | Production digest-pinned OCI `Worker`, or 12-line inline ESM JS `Worker` for glue services |
+| **Developer ergonomics** | Copy-paste `Deployment`/`Service`/`Secret`/`NetworkPolicy`/`PDB` YAML | Unified `kworkerd` CLI (`init` / `check` / `deploy` / `status` / `tail`, zero Docker daemon), digest-pinned OCI `Worker`, or 12-line inline ESM JS `Worker` |
 
 ## Architecture at a Glance
 

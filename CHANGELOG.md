@@ -2,6 +2,18 @@
 
 All notable changes to `kworkerd` are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### CLI (`kworkerd`)
+- Added unified `wrangler`-style developer-loop Go CLI (`cmd/kworkerd/`, `internal/cli/`, `CGO_ENABLED=0`, also runnable as `kubectl-kworkerd` plugin) targeting `v0.5.0`:
+  - `kworkerd init`: inspects `wrangler.*` and `package.json` (Hono/Astro/TS/JS/assets/`secrets_store_secrets`) and writes minimal `deploy/worker.yaml` (omitting `spec.runtime.replicas` unless `--replicas` is passed), optional `Containerfile`, and pinned `v0.4.0` workflow without overwriting existing files unless `--force`.
+  - `kworkerd check`: parses `wrangler.toml` (`BurntSushi/toml v1.6.0`), `wrangler.json`, and `wrangler.jsonc` with `--env` inheritance resolution, reuses `internal/stager` via read-only `InspectConfig` seam (zero rule drift, zero secret/unknown-key leaks), reports build/CLI-only keys as warnings (`--strict` escalates to exit `10`), refuses `secrets`/`jurisdiction`/`compatibility_flag`/`node_compat`/`main_module`/unsupported runtime bindings, and optionally checks bundle dirs via `stager.CheckBundle`.
+  - `kworkerd deploy`: opt-in `--auto-build` / `--build-cmd` / `--dist-dir` / JS passthrough with extended local secret-file exclusion, deterministic pure-Go `FROM scratch` OCI image builder & pusher (reusing `stager.NewOCIRepositoryWithOptions` transport/Bearer realm guards, static-first Docker/Podman creds, `--plain-http` loopback cred guard, `--tag`, `--pin-registry`), byte-surgical YAML pinning via `yaml.Node` coordinates, GitOps-safe SSA (`--apply`, `fieldManager=kworkerd-cli`, no forced ownership, `/scale` subresource for existing replicas, `--inline` mode, `--wait`, forward-compatible `status.url`, loopback `127.0.0.1` `--port-forward` with Ready pod re-resolution).
+  - `kworkerd status` & `kworkerd tail`: compact table/detail/`--json` status (forward-compatible `status.url`, `-A` support) and live multiplexed tail streaming `workerd` pod logs across rollouts, failed `stage` init logs, deduplicated `events.k8s.io/v1` + `core/v1` Events, and `Worker.status` transitions (text or `--json` NDJSON).
+  - Added `hack/build-cli.sh` and `Makefile` targets (`cli`, `cli-dist` for 6-target `{linux,darwin,windows}/{amd64,arm64}` builds); `ci.yml` cross-compiles all 6 targets (protected `release.yml` left untouched pending approval).
+- Added read-only exported seams in `internal/stager/inspect.go` and `internal/stager/oci_client.go` with zero behavior change to `cmd/stager` (`ContractVersion` stays `6`).
+- Added `github.com/BurntSushi/toml v1.6.0` (direct, stdlib-only) and promoted 3 indirect `client-go` deps (`k8s.io/streaming`, `github.com/gorilla/websocket`, `github.com/moby/spdystream`) for pure-Go `port-forward`.
+
 ## [v0.4.0] — 2026-12-31 (`8efcbce`)
 
 Block 13 (`M10`) delivers GitOps-safe fleet operations, defense-in-depth admission & purge pinning, a Cosign-signed OCI Helm chart, offline bundle validation, and an isolated 3-job multi-registry release workflow — across Kubernetes `1.28–1.35` with **`ContractVersion` staying `6`** and **`config/rbac/role.yaml` unchanged**. **Published on GitHub Releases & GHCR (`release.yml` `52958826697`, `ci.yml` `52952777739` 11/11, `pages.yml` `52952777830` 2/2).**

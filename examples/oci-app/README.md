@@ -29,6 +29,15 @@ The staging init container copies the OCI root into a RAM-backed `/app` volume a
 
 ## Test Locally
 
+With the `kworkerd` CLI (`make cli` from the repo root):
+
+```bash
+kworkerd check --dir . --strict
+kworkerd deploy --dir . --auto-build --registry ghcr.io/acme/agents-app --manifest deploy/worker.yaml --diff
+```
+
+Or manually:
+
 1. Bundle `src/index.ts` and copy `wrangler.json` into `dist/`:
 
    ```bash
