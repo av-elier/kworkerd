@@ -67,11 +67,12 @@ jobs:
           fi
           {
             printf 'tag=%s\n' "${tag}"
+            printf 'owner_lc=%s\n' "${owner_lc}"
             printf 'manager_repo=ghcr.io/%s/kworkerd-manager\n' "${owner_lc}"
             printf 'stager_repo=ghcr.io/%s/kworkerd-stager\n' "${owner_lc}"
             printf 'workerd_image=%s\n' "${wkd_img}"
           } >> "${GITHUB_OUTPUT}"
-      - name: Install SHA-256 verified cosign, syft, and kustomize
+      - name: Install SHA-256 verified cosign, syft, kustomize, and helm
         shell: bash
         run: |
           set -euo pipefail
@@ -96,9 +97,17 @@ jobs:
           rm -f "${kust_tgz}"
           chmod 0755 "${bin_dir}/kustomize"
 
+          helm_tgz="${RUNNER_TEMP}/helm.tar.gz"
+          curl -fsSL --retry 3 https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz -o "${helm_tgz}"
+          echo "a7f81ce08007091b86d8bd696eb4d86b8d0f2e1b9f6c714be62f82f96a594496  ${helm_tgz}" | sha256sum -c -
+          tar -xzf "${helm_tgz}" -C "${bin_dir}" --strip-components=1 linux-amd64/helm
+          rm -f "${helm_tgz}"
+          chmod 0755 "${bin_dir}/helm"
+
           "${bin_dir}/cosign" version
           "${bin_dir}/syft" version
           "${bin_dir}/kustomize" version
+          "${bin_dir}/helm" version --short
           echo "${bin_dir}" >> "${GITHUB_PATH}"
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
@@ -174,12 +183,16 @@ jobs:
           subject-name: ${{ steps.meta.outputs.stager_repo }}
           subject-digest: ${{ steps.build_stager.outputs.digest }}
           push-to-registry: true
-      - name: Generate per-arch SBOMs, render manifests, checksums, and signature
+      - name: Generate per-arch SBOMs, render manifests, package/sign Helm chart, checksums, and signature
         shell: bash
         env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          OWNER_LC: ${{ steps.meta.outputs.owner_lc }}
           MANAGER_REF: ${{ steps.refs.outputs.manager_ref }}
           STAGER_REF: ${{ steps.refs.outputs.stager_ref }}
           WORKERD_IMAGE: ${{ steps.meta.outputs.workerd_image }}
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           assets="${RUNNER_TEMP}/release-assets"
@@ -199,11 +212,43 @@ jobs:
             --output-dir "${assets}"
           cp config/monitoring/prometheusrule.yaml "${assets}/prometheusrule.yaml"
 
+          # Package, push, and Cosign-sign the OCI Helm chart with release digests injected.
+          chart_ver="${TAG#v}"
+          chart_src="${RUNNER_TEMP}/chart-src"
+          rm -rf "${chart_src}"
+          cp -r -- charts/kworkerd "${chart_src}"
+          python3 - "${chart_src}/values.yaml" "${MANAGER_REF#*@}" "${STAGER_REF#*@}" "${WORKERD_IMAGE#*@}" <<'PY'
+          import re, sys
+          path, mgr_d, stg_d, wkd_d = sys.argv[1:5]
+          text = open(path, encoding="utf-8").read()
+          for section, digest in [("manager", mgr_d), ("stager", stg_d), ("workerd", wkd_d)]:
+              pat = re.compile(rf"(^  {section}:\n(?:    .*\n)*?    digest: )\"[^\"]*\"", re.M)
+              text, n = pat.subn(rf'\1"{digest}"', text)
+              if n != 1:
+                  raise SystemExit(f"FATAL: expected 1 digest replacement for image.{section}, got {n}")
+          open(path, "w", encoding="utf-8").write(text)
+          PY
+          helm lint "${chart_src}"
+          helm package --version "${chart_ver}" --app-version "${TAG}" -d "${assets}" "${chart_src}"
+          chart_tgz="kworkerd-${chart_ver}.tgz"
+          [ -f "${assets}/${chart_tgz}" ] || { echo "FATAL: missing ${chart_tgz}" >&2; exit 1; }
+          printf '%s' "${GH_TOKEN}" | helm registry login ghcr.io -u "${GH_ACTOR}" --password-stdin
+          chart_push_log="${RUNNER_TEMP}/helm-push.log"
+          helm push "${assets}/${chart_tgz}" "oci://ghcr.io/${OWNER_LC}/charts" 2>&1 | tee "${chart_push_log}"
+          chart_digest="$(awk '/^Digest: sha256:[a-f0-9]{64}$/ {print $2}' "${chart_push_log}" | tail -n 1)"
+          if ! printf '%s' "${chart_digest}" | grep -Eq '^sha256:[a-f0-9]{64}$'; then
+            echo "FATAL: unexpected Helm chart digest: ${chart_digest}" >&2
+            exit 1
+          fi
+          cosign sign --yes "ghcr.io/${OWNER_LC}/charts/kworkerd@${chart_digest}"
+          rm -rf "${chart_src}" "${chart_push_log}"
+
           (
             cd "${assets}"
             LC_ALL=C sha256sum \
               crds.yaml \
               install.yaml \
+              "${chart_tgz}" \
               kworkerd-manager-linux-amd64.spdx.json \
               kworkerd-manager-linux-arm64.spdx.json \
               kworkerd-stager-linux-amd64.spdx.json \

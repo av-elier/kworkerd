@@ -28,6 +28,7 @@ type Config struct {
 	RegistryNamespace   string
 	WorkerdV2Image      string
 	ManagerPrevImage    string
+	StagerPrevImage     string
 	StagerMismatchImage string
 	StubImage           string
 }
@@ -187,6 +188,7 @@ func configFromEnv(getenv func(string) string) (Config, error) {
 		RegistryNamespace:   strings.TrimSpace(getenv("E2E_REGISTRY_NAMESPACE")),
 		WorkerdV2Image:      strings.TrimSpace(getenv("E2E_WORKERD_V2_IMAGE")),
 		ManagerPrevImage:    strings.TrimSpace(getenv("E2E_MANAGER_PREV_IMAGE")),
+		StagerPrevImage:     strings.TrimSpace(getenv("E2E_STAGER_PREV_IMAGE")),
 		StagerMismatchImage: strings.TrimSpace(getenv("E2E_STAGER_MISMATCH_IMAGE")),
 		StubImage:           strings.TrimSpace(getenv("E2E_STUB_IMAGE")),
 	}
@@ -221,10 +223,10 @@ func validateMatrixConfig(cfg Config) error {
 			return fmt.Errorf("%s must be set (boot cluster with E2E_ENABLE_MATRIX=1)", r.name)
 		}
 	}
-	prevSet := strings.TrimSpace(cfg.ManagerPrevImage) != ""
-	mismatchSet := strings.TrimSpace(cfg.StagerMismatchImage) != ""
-	if prevSet != mismatchSet {
-		return fmt.Errorf("E2E_MANAGER_PREV_IMAGE and E2E_STAGER_MISMATCH_IMAGE must either both be set or both be empty")
+	prevMgrSet := strings.TrimSpace(cfg.ManagerPrevImage) != ""
+	prevStgSet := strings.TrimSpace(cfg.StagerPrevImage) != ""
+	if prevMgrSet != prevStgSet {
+		return fmt.Errorf("E2E_MANAGER_PREV_IMAGE and E2E_STAGER_PREV_IMAGE must either both be set or both be empty")
 	}
 	return nil
 }

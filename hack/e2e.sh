@@ -12,6 +12,10 @@ KUBECONFIG_OUT="${KUBECONFIG_OUT:-${WORK_DIR}/kubeconfig}"
 E2E_ENV_OUT="${E2E_ENV_OUT:-${WORK_DIR}/e2e.env}"
 E2E_LOG_DIR="${E2E_LOG_DIR:-${WORK_DIR}-logs}"
 E2E_ENABLE_MATRIX="${E2E_ENABLE_MATRIX:-1}"
+E2E_MODE="${E2E_MODE:-core}"
+if [ "${1:-}" = "--helm" ]; then
+  E2E_MODE="helm"
+fi
 
 python3 - "${WORK_DIR}" "${E2E_LOG_DIR}" <<'PY'
 import os, sys
@@ -27,7 +31,7 @@ PY
 mkdir -p -m 0700 "${E2E_LOG_DIR}"
 export CLUSTER WORK_DIR KUBECONFIG_OUT E2E_ENV_OUT E2E_LOG_DIR E2E_ENABLE_MATRIX
 
-PASS1_RE='^(TestE2EBaselineInlineHappyPath|TestE2EClusterNetworkPolicyAndAdmission|TestE2EOCIAndORASBundles|TestE2ESecretRotationAndEnvInspection|TestE2EHTTPIngressFromAndDefaultDenyEgress|TestE2EScaleSuspendHPAAndGitOps|TestE2EPurgeLifecycleAndErrors|TestE2EWorkerdCrashLoop|TestE2EV030FeaturesAndObservability|TestE2EGCSRequiresCloudAccount)$'
+PASS1_RE='^(TestE2EBaselineInlineHappyPath|TestE2EClusterNetworkPolicyAndAdmission|TestE2EOCIAndORASBundles|TestE2ESecretRotationAndEnvInspection|TestE2EHTTPIngressFromAndDefaultDenyEgress|TestE2EScaleSuspendHPAAndGitOps|TestE2EPurgeLifecycleAndErrors|TestE2EWorkerdCrashLoop|TestE2EV030FeaturesAndObservability|TestE2EValidatingAdmissionPolicy|TestE2EGCSRequiresCloudAccount)$'
 PASS2_TESTS=(
   TestE2ECustomCAAndOTEL
   TestE2ESilentStoreLatencyBound
@@ -37,6 +41,8 @@ PASS2_TESTS=(
   TestE2EStagerMismatchAndImagePullBackOff
   TestE2EManagerUpgradeFromPrev
   TestE2EV030WorkerdChannels
+  TestE2EStoreUIDPinningAndUpgrade
+  TestE2EFleetRolloutGate
 )
 
 pf_pid=""
@@ -57,6 +63,27 @@ cleanup() {
   ./hack/e2e-kind.sh --down || true
 }
 trap cleanup EXIT INT TERM
+
+if [ "${E2E_MODE}" = "helm" ]; then
+  ./hack/e2e-kind.sh --up --skip-manager 2>&1 | tee "${E2E_LOG_DIR}/run.out"
+  suite_rc=0
+  (
+    set -a
+    # shellcheck disable=SC1090
+    . "${E2E_ENV_OUT}"
+    set +a
+    set +e
+    go test -tags=e2e -v -count=1 -timeout 20m -run '^TestE2EHelmInstallAndUpgrade$' ./test/e2e 2>&1 | tee "${E2E_LOG_DIR}/helm.log" | tee -a "${E2E_LOG_DIR}/run.out"
+    hrc="${PIPESTATUS[0]}"
+    echo "helm_rc=${hrc}" | tee -a "${E2E_LOG_DIR}/run.out"
+    exit "${hrc}"
+  ) || suite_rc=1
+  if [ "${suite_rc}" -ne 0 ]; then
+    echo "FATAL: helm e2e failed (see ${E2E_LOG_DIR})" | tee -a "${E2E_LOG_DIR}/run.out" >&2
+    exit 1
+  fi
+  exit 0
+fi
 
 ./hack/e2e-kind.sh --up 2>&1 | tee "${E2E_LOG_DIR}/run.out"
 

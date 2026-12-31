@@ -2088,8 +2088,8 @@ func TestE2EStagerMismatchAndImagePullBackOff(t *testing.T) {
 
 func TestE2EManagerUpgradeFromPrev(t *testing.T) {
 	e := loadMatrixEnv(t)
-	if e.cfg.ManagerPrevImage == "" || e.cfg.StagerMismatchImage == "" {
-		t.Skip("E2E_MANAGER_PREV_IMAGE/E2E_STAGER_MISMATCH_IMAGE unset (PREV_COMMIT absent in git history; ensure fetch-depth: 0 or set PREV_COMMIT)")
+	if e.cfg.ManagerPrevImage == "" || e.cfg.StagerPrevImage == "" {
+		t.Skip("E2E_MANAGER_PREV_IMAGE/E2E_STAGER_PREV_IMAGE unset (PREV_COMMIT absent in git history; ensure fetch-depth: 0 or set PREV_COMMIT)")
 	}
 	ctx := t.Context()
 
@@ -2107,20 +2107,20 @@ func TestE2EManagerUpgradeFromPrev(t *testing.T) {
 	updateManagerDeployment(t, e, func(dep *appsv1.Deployment) {
 		c := &dep.Spec.Template.Spec.Containers[0]
 		c.Image = e.cfg.ManagerPrevImage
-		setContainerEnv(c, "STAGER_IMAGE", e.cfg.StagerMismatchImage)
+		setContainerEnv(c, "STAGER_IMAGE", e.cfg.StagerPrevImage)
 	})
 	if err := waitManagerRolloutReady(ctx, e, 2); err != nil {
 		t.Fatal(err)
 	}
 	resA1 := runProbeJob(t, e, ns, "probe-upg-a1", fmt.Sprintf("wget -q -T 5 -O - %q", workerHTTPProbeURL(ns, "upg-a", "/prev")), probeOptions{})
 	if !resA1.Succeeded || !strings.Contains(resA1.Logs, "hello from kworkerd: /prev") {
-		t.Fatalf("upg-a failed under v0.2.0 (35b8903) manager: ok=%v logs=%q", resA1.Succeeded, resA1.Logs)
+		t.Fatalf("upg-a failed under v0.3.0 (b022f81) manager: ok=%v logs=%q", resA1.Succeeded, resA1.Logs)
 	}
 	upgB := inlineWorker(ns, "upg-b", "", 1, helloInlineCode)
 	createWorker(t, e, upgB)
 	waitWorkerReady(t, e, ns, "upg-b", 3*time.Minute)
 
-	// Upgrade manager + stager back to HEAD (ContractVersion 5 -> 6).
+	// Upgrade manager + stager back to HEAD (ContractVersion 6 -> 6; storeUID pinning).
 	dumpManagerLogs(t, e, "upgrade-before-head-swap")
 	updateManagerDeployment(t, e, func(dep *appsv1.Deployment) {
 		c := &dep.Spec.Template.Spec.Containers[0]

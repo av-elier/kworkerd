@@ -5,7 +5,7 @@
 # ~/.kube/config, /root/.kube/config, or the user's current context.
 #
 # Usage:
-#   hack/e2e-kind.sh --up
+#   hack/e2e-kind.sh --up [--skip-manager]
 #   hack/e2e-kind.sh --down
 #
 # Environment variables:
@@ -16,6 +16,9 @@
 #   CONTAINER_TOOL        podman or docker (auto-detected)
 #   E2E_REQUIRE_DIGEST    set to 1 in CI to forbid non-digest image overrides
 #   E2E_ENABLE_MATRIX     set to 1 to deploy registry:2 and build Step 8.2 images
+#   E2E_SKIP_MANAGER      set to 1 (or pass --skip-manager) to leave CRDs/manager uninstalled (for Helm e2e)
+#   PREV_COMMIT           previous release commit for upgrade tests (default: b022f81 / v0.3.0, CV 6)
+#   STAGER_MISMATCH_COMMIT prior ContractVersion commit for mismatch test (default: 35b8903 / v0.2.0, CV 5)
 #   RUSTFS_IMAGE          digest-pinned RustFS image
 #   WORKERD_IMAGE         digest-pinned cloudflare/workerd image
 #   BUSYBOX_IMAGE         digest-pinned busybox probe image
@@ -31,6 +34,10 @@ KUBECONFIG_OUT="${KUBECONFIG_OUT:-${WORK_DIR}/kubeconfig}"
 E2E_ENV_OUT="${E2E_ENV_OUT:-${WORK_DIR}/e2e.env}"
 E2E_REQUIRE_DIGEST="${E2E_REQUIRE_DIGEST:-0}"
 E2E_ENABLE_MATRIX="${E2E_ENABLE_MATRIX:-0}"
+E2E_SKIP_MANAGER="${E2E_SKIP_MANAGER:-0}"
+if [ "${ACTION}" = "--up" ] && [ "${2:-}" = "--skip-manager" ]; then
+  E2E_SKIP_MANAGER=1
+fi
 
 CALICO_VERSION="v3.33.1"
 CALICO_URL="https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/calico.yaml"
@@ -44,7 +51,8 @@ WORKERD_IMAGE_FILE="${REPO_ROOT}/config/release/workerd-image.txt"
 DEFAULT_BUSYBOX_IMAGE="docker.io/library/busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028"
 DEFAULT_REGISTRY_IMAGE="docker.io/library/registry@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a"
 GO_BUILDER_IMAGE="golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3"
-PREV_COMMIT="${PREV_COMMIT:-35b8903}"
+PREV_COMMIT="${PREV_COMMIT:-b022f81}"
+STAGER_MISMATCH_COMMIT="${STAGER_MISMATCH_COMMIT:-35b8903}"
 
 RUSTFS_IMAGE="${RUSTFS_IMAGE:-${DEFAULT_RUSTFS_IMAGE}}"
 WORKERD_IMAGE="${WORKERD_IMAGE:-}"
@@ -275,6 +283,7 @@ do_up() {
   check_digest_ref "WORKERD_IMAGE" "${WORKERD_IMAGE}"
   check_digest_ref "BUSYBOX_IMAGE" "${BUSYBOX_IMAGE}"
   local prev_available=0
+  local mismatch_available=0
   if [ "${E2E_ENABLE_MATRIX}" = "1" ]; then
     require_cmd git
     require_cmd tar
@@ -282,7 +291,12 @@ do_up() {
     if git -C "${REPO_ROOT}" cat-file -e "${PREV_COMMIT}^{commit}" 2>/dev/null; then
       prev_available=1
     else
-      echo "prev_commit_absent=${PREV_COMMIT} (skipping previous-release upgrade/mismatch fixture build)"
+      echo "prev_commit_absent=${PREV_COMMIT} (skipping previous-release upgrade fixture build)"
+    fi
+    if git -C "${REPO_ROOT}" cat-file -e "${STAGER_MISMATCH_COMMIT}^{commit}" 2>/dev/null; then
+      mismatch_available=1
+    else
+      echo "stager_mismatch_commit_absent=${STAGER_MISMATCH_COMMIT} (skipping stager-mismatch fixture build)"
     fi
   fi
 
@@ -414,6 +428,7 @@ open(path, "w", encoding="utf-8").write(s)
   local reg_pinned=""
   local wkd_v2_pinned=""
   local mgr_prev_pinned=""
+  local stg_prev_pinned=""
   local stg_mismatch_pinned=""
   local stub_pinned=""
   if [ "${E2E_ENABLE_MATRIX}" = "1" ]; then
@@ -442,10 +457,18 @@ CF
       mkdir -p "${prev_src}"
       git -C "${REPO_ROOT}" archive "${PREV_COMMIT}" | tar -x -C "${prev_src}"
       "${CONTAINER_TOOL}" build -f "${prev_src}/Containerfile" --target manager -t ghcr.io/av-elier/kworkerd-manager-prev:e2e "${prev_src}" >/dev/null
-      "${CONTAINER_TOOL}" build -f "${prev_src}/Containerfile" --target stager -t ghcr.io/av-elier/kworkerd-stager-mismatch:e2e "${prev_src}" >/dev/null
+      "${CONTAINER_TOOL}" build -f "${prev_src}/Containerfile" --target stager -t ghcr.io/av-elier/kworkerd-stager-prev:e2e "${prev_src}" >/dev/null
       mgr_prev_pinned="$(load_and_pin_image ghcr.io/av-elier/kworkerd-manager-prev:e2e ghcr.io/av-elier/kworkerd-manager-prev)"
-      stg_mismatch_pinned="$(load_and_pin_image ghcr.io/av-elier/kworkerd-stager-mismatch:e2e ghcr.io/av-elier/kworkerd-stager-mismatch)"
+      stg_prev_pinned="$(load_and_pin_image ghcr.io/av-elier/kworkerd-stager-prev:e2e ghcr.io/av-elier/kworkerd-stager-prev)"
       rm -rf "${prev_src}"
+    fi
+    if [ "${mismatch_available}" = "1" ]; then
+      local mm_src="${TMP_DIR}/mismatch-src"
+      mkdir -p "${mm_src}"
+      git -C "${REPO_ROOT}" archive "${STAGER_MISMATCH_COMMIT}" | tar -x -C "${mm_src}"
+      "${CONTAINER_TOOL}" build -f "${mm_src}/Containerfile" --target stager -t ghcr.io/av-elier/kworkerd-stager-mismatch:e2e "${mm_src}" >/dev/null
+      stg_mismatch_pinned="$(load_and_pin_image ghcr.io/av-elier/kworkerd-stager-mismatch:e2e ghcr.io/av-elier/kworkerd-stager-mismatch)"
+      rm -rf "${mm_src}"
     fi
 
     local stub_ctx="${TMP_DIR}/stub-ctx"
@@ -469,13 +492,18 @@ CF
     echo "registry_image=${reg_pinned}"
     echo "workerd_v2_image=${wkd_v2_pinned}"
     echo "manager_prev_image=${mgr_prev_pinned}"
+    echo "stager_prev_image=${stg_prev_pinned}"
     echo "stager_mismatch_image=${stg_mismatch_pinned}"
     echo "stub_image=${stub_pinned}"
   fi
 
+  if [ "${E2E_SKIP_MANAGER}" = "1" ]; then
+    echo "=== skipping CRDs and manager overlay install (E2E_SKIP_MANAGER=1 for Helm e2e) ==="
+  else
   echo "=== installing CRDs ==="
   kubectl kustomize "${REPO_ROOT}/config/crd" | kubectl apply --server-side -f - >/dev/null
   kubectl wait --for=condition=Established crd/clusterstores.kworkerd.io crd/workers.kworkerd.io --timeout=120s
+  fi
 
   echo "=== deploying RustFS S3 emulator ==="
   local s3_access; s3_access="$(rand_hex)"
@@ -651,6 +679,27 @@ TOML
     echo "registry_hosts_toml_ok=yes cluster_ip=${reg_ip}"
   fi
 
+  if [ "${E2E_SKIP_MANAGER}" = "1" ]; then
+    echo "=== skipping kustomize manager install (E2E_SKIP_MANAGER=1) ==="
+    cat <<YAML | kubectl apply -f - >/dev/null
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${S3_CREDS_NS}
+  labels:
+    kubernetes.io/metadata.name: ${S3_CREDS_NS}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ${S3_CREDS_SECRET}
+  namespace: ${S3_CREDS_NS}
+type: Opaque
+stringData:
+  AWS_ACCESS_KEY_ID: "${s3_access}"
+  AWS_SECRET_ACCESS_KEY: "${s3_secret}"
+YAML
+  else
   echo "=== rendering and installing manager overlay ==="
   local overlay="${TMP_DIR}/overlay"
   mkdir -p "${overlay}"
@@ -788,6 +837,7 @@ stringData:
 YAML
 
   kubectl -n kworkerd-controller rollout status deployment/kworkerd-controller --timeout=180s
+  fi
 
   # Write non-secret metadata only (mode 0600).
   mkdir -p "$(dirname "${E2E_ENV_OUT}")"
@@ -811,6 +861,7 @@ E2E_REGISTRY_HOST=${REGISTRY_HOST}
 E2E_REGISTRY_NAMESPACE=${REGISTRY_NS}
 E2E_WORKERD_V2_IMAGE=${wkd_v2_pinned}
 E2E_MANAGER_PREV_IMAGE=${mgr_prev_pinned}
+E2E_STAGER_PREV_IMAGE=${stg_prev_pinned}
 E2E_STAGER_MISMATCH_IMAGE=${stg_mismatch_pinned}
 E2E_STUB_IMAGE=${stub_pinned}
 ENV
@@ -824,7 +875,7 @@ case "${ACTION}" in
   --up) do_up ;;
   --down) do_down ;;
   *)
-    echo "usage: $0 <--up|--down>" >&2
+    echo "usage: $0 <--up [--skip-manager]|--down>" >&2
     exit 2
     ;;
 esac

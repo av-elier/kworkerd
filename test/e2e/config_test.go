@@ -144,6 +144,7 @@ func TestConfigFromEnvRefusesDefaultEvenWithOverrideVar(t *testing.T) {
 	env["E2E_REGISTRY_NAMESPACE"] = "e2e-registry"
 	env["E2E_WORKERD_V2_IMAGE"] = "docker.io/cloudflare/workerd-v2@sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	env["E2E_MANAGER_PREV_IMAGE"] = "ghcr.io/av-elier/kworkerd-manager-prev@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	env["E2E_STAGER_PREV_IMAGE"] = "ghcr.io/av-elier/kworkerd-stager-prev@sha256:5555555555555555555555555555555555555555555555555555555555555555"
 	env["E2E_STAGER_MISMATCH_IMAGE"] = "ghcr.io/av-elier/kworkerd-stager-mismatch@sha256:3333333333333333333333333333333333333333333333333333333333333333"
 	env["E2E_STUB_IMAGE"] = "ghcr.io/av-elier/kworkerd-e2e-stub@sha256:4444444444444444444444444444444444444444444444444444444444444444"
 	mcfg, err := configFromEnv(func(k string) string { return env[k] })
@@ -163,6 +164,7 @@ func TestConfigFromEnvRefusesDefaultEvenWithOverrideVar(t *testing.T) {
 		noPrev[ek] = ev
 	}
 	noPrev["E2E_MANAGER_PREV_IMAGE"] = ""
+	noPrev["E2E_STAGER_PREV_IMAGE"] = ""
 	noPrev["E2E_STAGER_MISMATCH_IMAGE"] = ""
 	npCfg, err := configFromEnv(func(k string) string { return noPrev[k] })
 	if err != nil {
@@ -172,12 +174,26 @@ func TestConfigFromEnvRefusesDefaultEvenWithOverrideVar(t *testing.T) {
 		t.Fatalf("expected validateMatrixConfig to accept both prev/mismatch empty, got: %v", err)
 	}
 
+	// E2E_STAGER_MISMATCH_IMAGE is independently optional (e.g. when STAGER_MISMATCH_COMMIT is absent while PREV_COMMIT is present, or vice versa).
+	noMismatch := make(map[string]string, len(env))
+	for ek, ev := range env {
+		noMismatch[ek] = ev
+	}
+	noMismatch["E2E_STAGER_MISMATCH_IMAGE"] = ""
+	nmCfg, err := configFromEnv(func(k string) string { return noMismatch[k] })
+	if err != nil {
+		t.Fatalf("unexpected error with E2E_STAGER_MISMATCH_IMAGE empty: %v", err)
+	}
+	if err := validateMatrixConfig(nmCfg); err != nil {
+		t.Fatalf("expected validateMatrixConfig to allow empty E2E_STAGER_MISMATCH_IMAGE, got: %v", err)
+	}
+
 	matrixVars := []string{
 		"E2E_REGISTRY_HOST",
 		"E2E_REGISTRY_NAMESPACE",
 		"E2E_WORKERD_V2_IMAGE",
 		"E2E_MANAGER_PREV_IMAGE",
-		"E2E_STAGER_MISMATCH_IMAGE",
+		"E2E_STAGER_PREV_IMAGE",
 		"E2E_STUB_IMAGE",
 	}
 	for _, k := range matrixVars {
