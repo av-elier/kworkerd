@@ -121,8 +121,9 @@ rules = [{ type = "Text", globs = ["**/*.txt"] }]
 		t.Fatalf("manifest formatting/comments altered:\n%s", string(afterYAML))
 	}
 
-	// 4. Verify live HTTP 200 over port-forward to managed Service.
-	svcPort := openServicePortForward(t, e, ns, "cli-loop", 80)
+	// 4. Verify live HTTP 200 over port-forward to workerd pod port 8787 (Service maps 80 -> 8787;
+	// openServicePortForward targets the backing pod directly).
+	svcPort := openServicePortForward(t, e, ns, "cli-loop", 8787)
 	code, body, err := httpGetLocal(t.Context(), fmt.Sprintf("http://127.0.0.1:%d/ping", svcPort), 10*time.Second)
 	if err != nil || code != 200 || !strings.Contains(body, "cli-dev-loop-ok") {
 		t.Fatalf("HTTP check failed: code=%d body=%q err=%v", code, body, err)
