@@ -35,14 +35,16 @@ import (
 const (
 	controllerSAUsername       = "system:serviceaccount:kworkerd-controller:kworkerd-controller"
 	vapImmutableSpecPolicy     = "kworkerd-controller-immutable-spec"
+	vapLifecycleDeletePolicy   = "kworkerd-controller-lifecycle-delete"
 	vapTenantAnnotationsPolicy = "kworkerd-tenant-annotations"
 
-	vapMsgSpec         = "the kworkerd controller must not change the spec of a Worker or ClusterStore"
-	vapMsgLabels       = "the kworkerd controller must not change the labels of a Worker or ClusterStore"
-	vapMsgAnnotations  = "the kworkerd controller must not change the annotations of a Worker or ClusterStore"
-	vapMsgOwners       = "the kworkerd controller must not change the ownerReferences of a Worker or ClusterStore"
-	vapMsgTenantSet    = "may be set only by cluster administrators"
-	vapMsgTenantChange = "may be changed or removed only by cluster administrators"
+	vapMsgSpec            = "the kworkerd controller must not change the spec of a Worker or ClusterStore"
+	vapMsgLabels          = "the kworkerd controller must not change the labels of a Worker or ClusterStore"
+	vapMsgAnnotations     = "the kworkerd controller must not change the annotations of a Worker or ClusterStore"
+	vapMsgOwners          = "the kworkerd controller must not change the ownerReferences of a Worker or ClusterStore"
+	vapMsgLifecycleDelete = "the kworkerd controller may delete a Worker only when spec.lifecycle is set"
+	vapMsgTenantSet       = "may be set only by cluster administrators"
+	vapMsgTenantChange    = "may be changed or removed only by cluster administrators"
 
 	annotationSkipPurge    = "kworkerd.io/skip-purge-on-delete"
 	annotationRolloutPause = "kworkerd.io/rollout-paused"
@@ -103,7 +105,7 @@ func dropSecurityPolicies(t *testing.T, e *testEnv) {
 	t.Helper()
 	bgCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	for _, name := range []string{vapImmutableSpecPolicy, vapTenantAnnotationsPolicy} {
+	for _, name := range []string{vapImmutableSpecPolicy, vapLifecycleDeletePolicy, vapTenantAnnotationsPolicy} {
 		_ = e.kube.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Delete(bgCtx, name, metav1.DeleteOptions{})
 		_ = e.kube.AdmissionregistrationV1().ValidatingAdmissionPolicies().Delete(bgCtx, name, metav1.DeleteOptions{})
 	}
@@ -193,6 +195,22 @@ func waitForSAEnforcement(t *testing.T, sa ctrlclient.Client, ns, name string) {
 	})
 	if err != nil {
 		t.Fatalf("the immutable-spec policy was not enforced against the controller SA within 30s: %v", err)
+	}
+	// Independently poll the lifecycle-delete policy via DryRun: All DELETE
+	// so the two VAP informers cannot race before testing sa.Delete.
+	err = wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		var w v1alpha1.Worker
+		if err := sa.Get(ctx, key, &w); err != nil {
+			return false, err
+		}
+		err := sa.Delete(ctx, &w, ctrlclient.DryRunAll)
+		if err == nil {
+			return false, nil
+		}
+		return strings.Contains(err.Error(), vapMsgLifecycleDelete), nil
+	})
+	if err != nil {
+		t.Fatalf("the lifecycle-delete policy was not enforced against the controller SA within 30s: %v", err)
 	}
 }
 
@@ -412,6 +430,24 @@ func TestE2EValidatingAdmissionPolicy(t *testing.T) {
 		t.Fatalf("the controller SA update of the Worker /scale was refused: %v", err)
 	}
 	t.Log("vap_controller_sa_finalizers_status_scale_ok=yes")
+
+	// --- v0.5.0 lifecycle-delete guardrail: controller SA DELETE is denied
+	// without spec.lifecycle and allowed when spec.lifecycle is set. ---
+	var nonExpW v1alpha1.Worker
+	if err := sa.Get(ctx, workerKey, &nonExpW); err != nil {
+		t.Fatal(err)
+	}
+	expectVAPDenied(t, "the controller SA DELETE of a non-lifecycle Worker", vapMsgLifecycleDelete, sa.Delete(ctx, &nonExpW))
+
+	expW := inlineWorker(ns, "vap-expiring-w", "e2e-vap-store", 1, helloInlineCode)
+	expW.Spec.Lifecycle = &v1alpha1.WorkerLifecycle{TTLAfterCreated: ptr.To("1h")}
+	if err := e.client.Create(ctx, expW); err != nil {
+		t.Fatalf("creating expiring VAP Worker: %v", err)
+	}
+	if err := sa.Delete(ctx, expW); err != nil {
+		t.Fatalf("the controller SA DELETE of a lifecycle-bearing Worker was refused: %v", err)
+	}
+	t.Log("vap_lifecycle_delete_ok=yes")
 
 	// --- The tenant policy: a non-admin tenant cannot set the operator
 	// annotations on CREATE or UPDATE, but normal annotations stay writable. ---

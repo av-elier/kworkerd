@@ -276,7 +276,7 @@ jobs:
             . "${E2E_ENV_OUT}"
             set +a
             set +e
-            PASS1_RE='^(TestE2EBaselineInlineHappyPath|TestE2EClusterNetworkPolicyAndAdmission|TestE2EOCIAndORASBundles|TestE2ESecretRotationAndEnvInspection|TestE2EHTTPIngressFromAndDefaultDenyEgress|TestE2EScaleSuspendHPAAndGitOps|TestE2EPurgeLifecycleAndErrors|TestE2EWorkerdCrashLoop|TestE2EV030FeaturesAndObservability|TestE2EValidatingAdmissionPolicy|TestE2EGCSRequiresCloudAccount)$'
+            PASS1_RE='^(TestE2EBaselineInlineHappyPath|TestE2EClusterNetworkPolicyAndAdmission|TestE2EOCIAndORASBundles|TestE2ESecretRotationAndEnvInspection|TestE2EHTTPIngressFromAndDefaultDenyEgress|TestE2EScaleSuspendHPAAndGitOps|TestE2EPurgeLifecycleAndErrors|TestE2EWorkerdCrashLoop|TestE2EV030FeaturesAndObservability|TestE2EValidatingAdmissionPolicy|TestE2ERouteFailClosedWithoutCRDs|TestE2EGCSRequiresCloudAccount)$'
             PASS2_TESTS=(
               TestE2ECustomCAAndOTEL
               TestE2ESilentStoreLatencyBound
@@ -288,6 +288,8 @@ jobs:
               TestE2EV030WorkerdChannels
               TestE2EStoreUIDPinningAndUpgrade
               TestE2EFleetRolloutGate
+              TestE2ERouteHTTPRouteAndURL
+              TestE2ELifecycleTTLPurge
             )
             go test -tags=e2e -v -count=1 -timeout 25m -run "${PASS1_RE}" ./test/e2e 2>&1 | tee "${E2E_LOG_DIR}/pass1.log" | tee -a "${E2E_LOG_DIR}/run.out"
             p1="${PIPESTATUS[0]}"

@@ -211,12 +211,12 @@ func (c *rvBumpOnDeleteClient) Delete(ctx context.Context, obj ctrlclient.Object
 	if w, ok := obj.(*v1alpha1.Worker); ok && !c.bumped {
 		c.bumped = true
 		fresh := &v1alpha1.Worker{}
-		if err := c.Client.Get(ctx, apitypes.NamespacedName{Namespace: w.Namespace, Name: w.Name}, fresh); err != nil {
+		if err := c.Get(ctx, apitypes.NamespacedName{Namespace: w.Namespace, Name: w.Name}, fresh); err != nil {
 			c.t.Fatal(err)
 		}
 		patch := ctrlclient.MergeFrom(fresh.DeepCopy())
 		fresh.Spec.Lifecycle = &v1alpha1.WorkerLifecycle{ExpiresAt: ptr.To(c.newTime)}
-		if err := c.Client.Patch(ctx, fresh, patch); err != nil {
+		if err := c.Patch(ctx, fresh, patch); err != nil {
 			c.t.Fatal(err)
 		}
 	}

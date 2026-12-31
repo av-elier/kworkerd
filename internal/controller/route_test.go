@@ -83,6 +83,21 @@ func TestResolveRouteAllowlistsAndDefaults(t *testing.T) {
 	if _, cond := resolveRoute(worker, RuntimeOptions{DefaultGateway: "gw/main", AllowedRouteDomains: "example.com"}); cond != nil {
 		t.Fatalf("explicit apex rejected: %+v", cond)
 	}
+	// Hostnames outside --allowed-route-domains (including label-boundary suffix spoofs) fail closed.
+	for _, disallowed := range []string{"other.net", "evil-example.com"} {
+		worker.Spec.Route.Hostnames = []string{disallowed}
+		if _, cond := resolveRoute(worker, RuntimeOptions{DefaultGateway: "gw/main", AllowedRouteDomains: "example.com"}); cond == nil || cond.Reason != ReasonRouteDomainNotAllowed {
+			t.Fatalf("disallowed hostname %q = %+v, want RouteDomainNotAllowed", disallowed, cond)
+		}
+	}
+	worker.Spec.Route.Hostnames = []string{"example.com"}
+	if _, cond := resolveRoute(worker, RuntimeOptions{DefaultGateway: "gw/main", AllowedRouteDomains: "apps.example.com"}); cond == nil || cond.Reason != ReasonRouteDomainNotAllowed {
+		t.Fatalf("apex against subdomain allowlist = %+v, want RouteDomainNotAllowed", cond)
+	}
+	worker.Spec.Route.Hostnames = []string{"sub.apps.example.com"}
+	if _, cond := resolveRoute(worker, RuntimeOptions{DefaultGateway: "gw/main", AllowedRouteDomains: "apps.example.com"}); cond != nil {
+		t.Fatalf("subdomain of allowlist rejected: %+v", cond)
+	}
 	// Cross-namespace parentRef refused unless allowed or default gateway.
 	worker.Spec.Route.Hostnames = []string{"app.example.com"}
 	worker.Spec.Route.ParentRefs = []v1alpha1.RouteParentRef{{Name: "other", Namespace: ptr.To("team-b")}}

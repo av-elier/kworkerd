@@ -667,6 +667,11 @@ func TestManagerHTTPRouteAndLifecycleDeleteUnderRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := m.Configure(func(o *ctrl.Options) {
+		o.Controller.SkipNameValidation = ptr.To(true)
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.Register(func(ctx context.Context, mgr ctrl.Manager, m *manager.Manager) error {
 		direct, err := m.Direct()
 		if err != nil {
@@ -692,7 +697,10 @@ func TestManagerHTTPRouteAndLifecycleDeleteUnderRole(t *testing.T) {
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case <-done:
+		case err := <-done:
+			if err != nil {
+				t.Logf("manager stopped with error: %v", err)
+			}
 		case <-time.After(15 * time.Second):
 		}
 	})
