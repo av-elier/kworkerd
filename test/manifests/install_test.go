@@ -696,3 +696,60 @@ func networkPolicyOf(t *testing.T, docs []*unstructured.Unstructured) *unstructu
 	t.Fatal("install.yaml holds no NetworkPolicy")
 	return nil
 }
+
+func TestRenderInstallRouteFlags(t *testing.T) {
+	outDir := t.TempDir()
+	domain189 := strings.Repeat("a", 62) + "." + strings.Repeat("b", 62) + "." + strings.Repeat("c", 51) + ".example.com"
+	out, err := runRenderInstall(
+		t,
+		[]string{"ALLOW_AMBIENT_KUSTOMIZE=1"},
+		"--manager-image", testMgrImg,
+		"--stager-image", testStgImg,
+		"--workerd-image", testWkdImg,
+		"--default-gateway", "gateway-system/shared",
+		"--default-gateway-section-name", "https",
+		"--default-route-domain", domain189,
+		"--default-route-scheme", "http",
+		"--allowed-route-domains", "example.com,workers.example.com",
+		"--allowed-route-gateways", "gateway-system/shared",
+		"--output-dir", outDir,
+	)
+	docs := renderInstall(t, outDir, out, err)
+	var dep *unstructured.Unstructured
+	for _, d := range docs {
+		if d.GetKind() == "Deployment" {
+			dep = d
+		}
+	}
+	if dep == nil {
+		t.Fatal("missing Deployment in install.yaml")
+	}
+	c, _ := container(t, dep)
+	args, _, _ := unstructured.NestedStringSlice(c, "args")
+	for _, want := range []string{
+		"--default-gateway=gateway-system/shared",
+		"--default-gateway-section-name=https",
+		"--default-route-domain=" + domain189,
+		"--default-route-scheme=http",
+		"--allowed-route-domains=example.com,workers.example.com",
+		"--allowed-route-gateways=gateway-system/shared",
+	} {
+		if !slicesContains(args, want) {
+			t.Errorf("install.yaml missing arg %q in %v", want, args)
+		}
+	}
+	// Invalid route flags must fail.
+	domain190 := strings.Repeat("a", 62) + "." + strings.Repeat("b", 62) + "." + strings.Repeat("c", 52) + ".example.com"
+	for _, bad := range [][]string{
+		{"--default-route-domain", domain190},
+		{"--default-route-domain", "*.workers.example.com"},
+		{"--default-route-scheme", "ws"},
+		{"--default-gateway-section-name", "https"},
+		{"--allowed-route-gateways", "no-slash"},
+	} {
+		args := append([]string{"--manager-image", testMgrImg, "--stager-image", testStgImg, "--workerd-image", testWkdImg, "--output-dir", t.TempDir()}, bad...)
+		if _, err := runRenderInstall(t, []string{"ALLOW_AMBIENT_KUSTOMIZE=1"}, args...); err == nil {
+			t.Errorf("render-install.sh accepted invalid route args %v", bad)
+		}
+	}
+}

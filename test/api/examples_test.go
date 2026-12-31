@@ -36,4 +36,18 @@ func TestExamplesApply(t *testing.T) {
 		applied += result.Applied
 	}
 	t.Logf("%d documents applied from %d files", applied, len(files))
+	// Also validate nested PR-preview examples against the real API server.
+	for _, nested := range []string{
+		"examples/pr-previews/preview-rbac.yaml",
+		"examples/pr-previews/worker-preview.yaml",
+	} {
+		result, err := h.ApplyFile(t.Context(), nested)
+		if err != nil {
+			t.Fatalf("applying %s: %v", nested, err)
+		}
+		if result.Parsed == 0 {
+			t.Fatalf("%s holds no document", nested)
+		}
+		t.Logf("%s: %d documents applied", nested, result.Applied)
+	}
 }

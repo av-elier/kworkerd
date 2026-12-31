@@ -14,6 +14,11 @@
 #     [--purge-deadline <15s..1h>] \
 #     [--registry-ca-configmap <ns/name> [--registry-ca-key <key>]] \
 #     [--allowed-bearer-realms <csv>] \
+#     [--default-gateway <ns/name> [--default-gateway-section-name <name>]] \
+#     [--default-route-domain <fqdn>] \
+#     [--default-route-scheme <http|https>] \
+#     [--allowed-route-domains <csv>] \
+#     [--allowed-route-gateways <csv>] \
 #     [--replicas <1..10>] \
 #     [--output-dir <dir>]
 #
@@ -48,6 +53,12 @@ PURGE_DEADLINE=""
 REGISTRY_CA_CONFIGMAP=""
 REGISTRY_CA_KEY=""
 ALLOWED_BEARER_REALMS=""
+DEFAULT_GATEWAY=""
+DEFAULT_GATEWAY_SECTION=""
+DEFAULT_ROUTE_DOMAIN=""
+DEFAULT_ROUTE_SCHEME=""
+ALLOWED_ROUTE_DOMAINS=""
+ALLOWED_ROUTE_GATEWAYS=""
 REPLICAS=""
 OUTPUT_DIR="${REPO_ROOT}/dist"
 
@@ -61,6 +72,12 @@ SEEN_PURGE=0
 SEEN_REGCM=0
 SEEN_REGKEY=0
 SEEN_REALMS=0
+SEEN_DEF_GW=0
+SEEN_DEF_GW_SEC=0
+SEEN_DEF_DOMAIN=0
+SEEN_DEF_SCHEME=0
+SEEN_ALLOW_DOMAINS=0
+SEEN_ALLOW_GWS=0
 SEEN_REPLICAS=0
 SEEN_OUT=0
 
@@ -171,6 +188,60 @@ while [ $# -gt 0 ]; do
       ;;
     --allowed-bearer-realms=*)
       set_once SEEN_REALMS ALLOWED_BEARER_REALMS "--allowed-bearer-realms" "${1#*=}"
+      shift
+      ;;
+    --default-gateway)
+      [ $# -ge 2 ] || die "--default-gateway requires a value"
+      set_once SEEN_DEF_GW DEFAULT_GATEWAY "--default-gateway" "$2"
+      shift 2
+      ;;
+    --default-gateway=*)
+      set_once SEEN_DEF_GW DEFAULT_GATEWAY "--default-gateway" "${1#*=}"
+      shift
+      ;;
+    --default-gateway-section-name)
+      [ $# -ge 2 ] || die "--default-gateway-section-name requires a value"
+      set_once SEEN_DEF_GW_SEC DEFAULT_GATEWAY_SECTION "--default-gateway-section-name" "$2"
+      shift 2
+      ;;
+    --default-gateway-section-name=*)
+      set_once SEEN_DEF_GW_SEC DEFAULT_GATEWAY_SECTION "--default-gateway-section-name" "${1#*=}"
+      shift
+      ;;
+    --default-route-domain)
+      [ $# -ge 2 ] || die "--default-route-domain requires a value"
+      set_once SEEN_DEF_DOMAIN DEFAULT_ROUTE_DOMAIN "--default-route-domain" "$2"
+      shift 2
+      ;;
+    --default-route-domain=*)
+      set_once SEEN_DEF_DOMAIN DEFAULT_ROUTE_DOMAIN "--default-route-domain" "${1#*=}"
+      shift
+      ;;
+    --default-route-scheme)
+      [ $# -ge 2 ] || die "--default-route-scheme requires a value"
+      set_once SEEN_DEF_SCHEME DEFAULT_ROUTE_SCHEME "--default-route-scheme" "$2"
+      shift 2
+      ;;
+    --default-route-scheme=*)
+      set_once SEEN_DEF_SCHEME DEFAULT_ROUTE_SCHEME "--default-route-scheme" "${1#*=}"
+      shift
+      ;;
+    --allowed-route-domains)
+      [ $# -ge 2 ] || die "--allowed-route-domains requires a value"
+      set_once SEEN_ALLOW_DOMAINS ALLOWED_ROUTE_DOMAINS "--allowed-route-domains" "$2"
+      shift 2
+      ;;
+    --allowed-route-domains=*)
+      set_once SEEN_ALLOW_DOMAINS ALLOWED_ROUTE_DOMAINS "--allowed-route-domains" "${1#*=}"
+      shift
+      ;;
+    --allowed-route-gateways)
+      [ $# -ge 2 ] || die "--allowed-route-gateways requires a value"
+      set_once SEEN_ALLOW_GWS ALLOWED_ROUTE_GATEWAYS "--allowed-route-gateways" "$2"
+      shift 2
+      ;;
+    --allowed-route-gateways=*)
+      set_once SEEN_ALLOW_GWS ALLOWED_ROUTE_GATEWAYS "--allowed-route-gateways" "${1#*=}"
       shift
       ;;
     --replicas)
@@ -454,6 +525,82 @@ if [ "${SEEN_REPLICAS}" -eq 1 ]; then
   fi
 fi
 
+# Validate the 6 additive v0.5.0 route flags identically to internal/manager/options.go.
+if [ "${SEEN_DEF_GW}" -eq 1 ]; then
+  check_single_line "--default-gateway" "${DEFAULT_GATEWAY}"
+fi
+if [ "${SEEN_DEF_GW_SEC}" -eq 1 ]; then
+  check_single_line "--default-gateway-section-name" "${DEFAULT_GATEWAY_SECTION}"
+  if [ "${SEEN_DEF_GW}" -ne 1 ] || [ -z "${DEFAULT_GATEWAY}" ]; then
+    die "--default-gateway-section-name requires --default-gateway"
+  fi
+fi
+if [ "${SEEN_DEF_DOMAIN}" -eq 1 ]; then
+  check_single_line "--default-route-domain" "${DEFAULT_ROUTE_DOMAIN}"
+fi
+if [ "${SEEN_DEF_SCHEME}" -eq 1 ]; then
+  check_single_line "--default-route-scheme" "${DEFAULT_ROUTE_SCHEME}"
+fi
+if [ "${SEEN_ALLOW_DOMAINS}" -eq 1 ]; then
+  check_single_line "--allowed-route-domains" "${ALLOWED_ROUTE_DOMAINS}"
+fi
+if [ "${SEEN_ALLOW_GWS}" -eq 1 ]; then
+  check_single_line "--allowed-route-gateways" "${ALLOWED_ROUTE_GATEWAYS}"
+fi
+python3 - "${DEFAULT_GATEWAY}" "${DEFAULT_GATEWAY_SECTION}" "${DEFAULT_ROUTE_DOMAIN}" "${DEFAULT_ROUTE_SCHEME}" "${ALLOWED_ROUTE_DOMAINS}" "${ALLOWED_ROUTE_GATEWAYS}" <<'PY'
+import re, sys
+def_gw, def_sec, def_dom, def_scheme, allow_doms, allow_gws = sys.argv[1:7]
+label_re = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
+sub_re = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$")
+def check_gw(flag, val):
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in val):
+        raise SystemExit(f"FATAL: {flag} contains whitespace or control characters: {val!r}")
+    if val.count("/") != 1:
+        raise SystemExit(f"FATAL: {flag} must be <namespace>/<name> (got {val!r})")
+    ns, name = val.split("/")
+    if not label_re.fullmatch(ns) or len(ns) > 63:
+        raise SystemExit(f"FATAL: {flag} namespace {ns!r} is not a DNS-1123 label")
+    if not sub_re.fullmatch(name) or len(name) > 253:
+        raise SystemExit(f"FATAL: {flag} name {name!r} is not a DNS-1123 subdomain")
+def check_dom(flag, val, max_len):
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in val):
+        raise SystemExit(f"FATAL: {flag} contains whitespace or control characters: {val!r}")
+    if val.startswith("*.") or val.endswith(".") or "." not in val:
+        raise SystemExit(f"FATAL: {flag} must be a lowercase FQDN without leading *. or trailing .: {val!r}")
+    if len(val) > max_len:
+        raise SystemExit(f"FATAL: {flag} length {len(val)} exceeds maximum {max_len}")
+    if not sub_re.fullmatch(val):
+        raise SystemExit(f"FATAL: {flag} is not a valid lowercase DNS-1123 subdomain: {val!r}")
+    for lbl in val.split("."):
+        if len(lbl) > 63 or not label_re.fullmatch(lbl):
+            raise SystemExit(f"FATAL: {flag} label {lbl!r} invalid")
+if def_gw:
+    check_gw("--default-gateway", def_gw)
+if def_sec:
+    if not sub_re.fullmatch(def_sec) or len(def_sec) > 253:
+        raise SystemExit(f"FATAL: --default-gateway-section-name invalid: {def_sec!r}")
+if def_dom:
+    check_dom("--default-route-domain", def_dom, 189)
+if def_scheme and def_scheme not in ("http", "https"):
+    raise SystemExit(f"FATAL: --default-route-scheme must be http or https (got {def_scheme!r})")
+if allow_doms:
+    items = allow_doms.split(",")
+    if len(items) > 32 or len(set(items)) != len(items):
+        raise SystemExit("FATAL: --allowed-route-domains max 32 unique entries")
+    for item in items:
+        if not item:
+            raise SystemExit("FATAL: --allowed-route-domains has an empty entry")
+        check_dom("--allowed-route-domains", item, 253)
+if allow_gws:
+    items = allow_gws.split(",")
+    if len(items) > 32 or len(set(items)) != len(items):
+        raise SystemExit("FATAL: --allowed-route-gateways max 32 unique entries")
+    for item in items:
+        if not item:
+            raise SystemExit("FATAL: --allowed-route-gateways has an empty entry")
+        check_gw("--allowed-route-gateways", item)
+PY
+
 REQUIRE_PINNED="${REQUIRE_PINNED_KUSTOMIZE:-0}"
 KUST_MODE=""
 KUST_BIN=""
@@ -502,10 +649,11 @@ cp -R "${REPO_ROOT}/config" "${TMP_DIR}/config"
 # is located by its cidr (192.0.2.0/24), never by list index, with a
 # stdlib-only indentation scan so no PyYAML dependency is assumed.
 mkdir -p "${TMP_DIR}/overlay"
-python3 - "${TMP_DIR}/config" "${TMP_DIR}/overlay" "${MANAGER_IMAGE}" "${STAGER_IMAGE}" "${WORKERD_IMAGE}" "${CREDENTIALS_NS}" "${API_CIDR}" "${PURGE_DEADLINE}" "${REGISTRY_CA_CONFIGMAP}" "${REGISTRY_CA_KEY}" "${ALLOWED_BEARER_REALMS}" "${REPLICAS}" "${WORKERD_CHANNELS}" <<'PY'
+python3 - "${TMP_DIR}/config" "${TMP_DIR}/overlay" "${MANAGER_IMAGE}" "${STAGER_IMAGE}" "${WORKERD_IMAGE}" "${CREDENTIALS_NS}" "${API_CIDR}" "${PURGE_DEADLINE}" "${REGISTRY_CA_CONFIGMAP}" "${REGISTRY_CA_KEY}" "${ALLOWED_BEARER_REALMS}" "${REPLICAS}" "${WORKERD_CHANNELS}" "${DEFAULT_GATEWAY}" "${DEFAULT_GATEWAY_SECTION}" "${DEFAULT_ROUTE_DOMAIN}" "${DEFAULT_ROUTE_SCHEME}" "${ALLOWED_ROUTE_DOMAINS}" "${ALLOWED_ROUTE_GATEWAYS}" <<'PY'
 import ipaddress, json, os, re, sys
 (cfg_dir, ov_dir, mgr, stg, wkd, creds_ns, api_cidr, purge_deadline,
- reg_cm, reg_key, realms, replicas, channels) = sys.argv[1:14]
+ reg_cm, reg_key, realms, replicas, channels,
+ def_gw, def_sec, def_dom, def_scheme, allow_doms, allow_gws) = sys.argv[1:20]
 
 dep = open(os.path.join(cfg_dir, "manager", "deployment.yaml"), encoding="utf-8").read()
 if not re.search(r'^\s*-\s*name:\s*manager\s*$', dep, re.M):
@@ -528,6 +676,12 @@ for flag, value in [
     ("--registry-ca-key", reg_key),
     ("--allowed-bearer-realms", realms),
     ("--workerd-image-channels", channels),
+    ("--default-gateway", def_gw),
+    ("--default-gateway-section-name", def_sec),
+    ("--default-route-domain", def_dom),
+    ("--default-route-scheme", def_scheme),
+    ("--allowed-route-domains", allow_doms),
+    ("--allowed-route-gateways", allow_gws),
 ]:
     if value:
         ops.append({

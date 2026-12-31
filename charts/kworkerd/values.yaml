@@ -1,6 +1,6 @@
 # Default values for the kworkerd Helm chart.
 #
-# The chart mirrors config/ structurally 1:1 and covers all 25 cmd/manager
+# The chart mirrors config/ structurally 1:1 and covers all 31 cmd/manager
 # flags through named values (there is deliberately NO raw extraArgs escape
 # hatch). Every image is pinned by digest; the manager refuses to start with
 # a mutable tag. The digests below are the published v0.4.0 pins; the release
@@ -101,6 +101,27 @@ maxConcurrentFleetRollouts: 0
 # when a Worker on that image enters WorkerdCrashLoop, ContainerOOMKilled, or
 # RolloutStalled (--halt-rollout-on-degraded).
 haltRolloutOnDegraded: false
+
+route:
+  # -- Optional <namespace>/<name> of the default Gateway used when
+  # spec.route.parentRefs is omitted (--default-gateway).
+  defaultGateway: ""
+  # -- Optional listener sectionName on route.defaultGateway
+  # (--default-gateway-section-name; requires route.defaultGateway).
+  defaultGatewaySectionName: ""
+  # -- Optional base domain (<= 189 chars, no leading *., no trailing .) used
+  # to generate single-label hostnames when spec.route.hostnames is omitted
+  # (--default-route-domain).
+  defaultDomain: ""
+  # -- Default URL scheme written into Worker.status.url when spec.route.scheme
+  # is omitted (--default-route-scheme: http or https).
+  defaultScheme: https
+  # -- Optional allowlist (max 32) of route domains (--allowed-route-domains;
+  # exact apex allowed only when explicitly listed here).
+  allowedDomains: []
+  # -- Optional allowlist (max 32) of <namespace>/<name> Gateways permitted in
+  # spec.route.parentRefs (--allowed-route-gateways).
+  allowedGateways: []
 
 leaderElection:
   # -- Elect a leader through a Lease before the controllers run

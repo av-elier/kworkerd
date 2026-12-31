@@ -112,6 +112,24 @@ spec:
 {{- if .Values.haltRolloutOnDegraded }}
             - "--halt-rollout-on-degraded=true"
 {{- end }}
+{{- if ne .Values.route.defaultGateway "" }}
+            - {{ printf "--default-gateway=%s" .Values.route.defaultGateway | quote }}
+{{- end }}
+{{- if ne .Values.route.defaultGatewaySectionName "" }}
+            - {{ printf "--default-gateway-section-name=%s" .Values.route.defaultGatewaySectionName | quote }}
+{{- end }}
+{{- if ne .Values.route.defaultDomain "" }}
+            - {{ printf "--default-route-domain=%s" .Values.route.defaultDomain | quote }}
+{{- end }}
+{{- if ne .Values.route.defaultScheme "https" }}
+            - {{ printf "--default-route-scheme=%s" .Values.route.defaultScheme | quote }}
+{{- end }}
+{{- if .Values.route.allowedDomains }}
+            - {{ printf "--allowed-route-domains=%s" (join "," .Values.route.allowedDomains) | quote }}
+{{- end }}
+{{- if .Values.route.allowedGateways }}
+            - {{ printf "--allowed-route-gateways=%s" (join "," .Values.route.allowedGateways) | quote }}
+{{- end }}
 {{- if ne .Values.storeProbeInterval "60s" }}
             - {{ printf "--store-probe-interval=%s" .Values.storeProbeInterval | quote }}
 {{- end }}

@@ -47,6 +47,33 @@ metadata:
 spec:
   policyName: kworkerd-controller-immutable-spec
   validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/{{ .Values.security.validatingAdmissionPolicy.apiVersion }}
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kworkerd-controller-lifecycle-delete
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["kworkerd.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["DELETE"]
+        resources: ["workers"]
+  matchConditions:
+    - name: controller-serviceaccount
+      expression: {{ $controllerExpr | quote }}
+  validations:
+    - expression: "has(oldObject.spec.lifecycle) && (has(oldObject.spec.lifecycle.ttlAfterCreated) || has(oldObject.spec.lifecycle.expiresAt))"
+      message: "the kworkerd controller may delete a Worker only when spec.lifecycle is set"
+---
+apiVersion: admissionregistration.k8s.io/{{ .Values.security.validatingAdmissionPolicy.apiVersion }}
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kworkerd-controller-lifecycle-delete
+spec:
+  policyName: kworkerd-controller-lifecycle-delete
+  validationActions: [Deny]
 {{- end }}
 {{- if .Values.security.tenantAnnotationsPolicy.enabled }}
 {{- $sa := include "kworkerd.serviceAccountName" . }}

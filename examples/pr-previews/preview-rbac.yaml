@@ -1,0 +1,42 @@
+# Strictly namespaced RBAC for CI PR-preview deployments.
+# Grants ONLY Worker CRUD in the dedicated pr-previews namespace — zero
+# Secrets, ConfigMaps, Pods, exec, ClusterStores, or cluster-wide scope.
+# Prefer short-lived OIDC / workload identity over static kubeconfigs.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pr-previews
+  labels:
+    kworkerd.io/ephemeral: "true"
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: preview-deployer
+  namespace: pr-previews
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: preview-deployer
+  namespace: pr-previews
+rules:
+  - apiGroups: ["kworkerd.io"]
+    resources: ["workers"]
+    verbs: ["create", "get", "list", "watch", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: preview-deployer
+  namespace: pr-previews
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: preview-deployer
+subjects:
+  - kind: ServiceAccount
+    name: preview-deployer
+    namespace: pr-previews

@@ -19,6 +19,7 @@
     "storeConcurrency",
     "maxConcurrentFleetRollouts",
     "haltRolloutOnDegraded",
+    "route",
     "leaderElection",
     "healthProbeBindAddress",
     "pprofBindAddress",
@@ -129,6 +130,57 @@
       "maximum": 1000
     },
     "haltRolloutOnDegraded": { "type": "boolean" },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "defaultGateway",
+        "defaultGatewaySectionName",
+        "defaultDomain",
+        "defaultScheme",
+        "allowedDomains",
+        "allowedGateways"
+      ],
+      "properties": {
+        "defaultGateway": {
+          "type": "string",
+          "pattern": "^$|^([a-z0-9]([-a-z0-9]*[a-z0-9])?)/([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)$",
+          "maxLength": 317
+        },
+        "defaultGatewaySectionName": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+          "maxLength": 253
+        },
+        "defaultDomain": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$",
+          "maxLength": 189
+        },
+        "defaultScheme": {
+          "type": "string",
+          "enum": ["http", "https"]
+        },
+        "allowedDomains": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$",
+            "maxLength": 253
+          }
+        },
+        "allowedGateways": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)/([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)$",
+            "maxLength": 317
+          }
+        }
+      }
+    },
     "leaderElection": {
       "type": "object",
       "additionalProperties": false,

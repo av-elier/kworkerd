@@ -1,0 +1,596 @@
+# Reusable workflow: deploy or tear down an ephemeral stateful PR preview
+# Worker on kworkerd using platform primitives (spec.route -> status.url,
+# spec.lifecycle.expiresAt safety net, deletionPolicy: Purge).
+#
+# SECURITY MODEL (modeled on release-oci-bundle.yml):
+#   - Zero ClusterStore bucket credentials ever enter CI.
+#   - pull_request_target is NEVER used; forks are skipped cleanly before any
+#     secret or write token is touched.
+#   - build job holds zero secrets and zero write permissions; validates all
+#     inputs inside the testable VALIDATION BLOCK, runs trusted static
+#     inputs.build, stages dist/ + Containerfile, and writes SHA256SUMS.
+#   - push-ghcr verifies symlink absence, exact file list, and SHA256SUMS
+#     BEFORE docker/login-action touches GITHUB_TOKEN.
+#   - deploy-preview / cleanup-preview share a per-PR concurrency group with
+#     cancel-in-progress: false so a Purge cleanup is never interrupted.
+#   - Untrusted PR metadata is passed solely through env vars and JSON-encoded
+#     by python3 before posting/updating the fixed-marker sticky PR comment.
+#
+# Prefer short-lived OIDC / workload identity in your caller workflow where
+# your cluster supports it; if passing secrets.kubeconfig, scope it strictly
+# to the namespaced Role in examples/pr-previews/preview-rbac.yaml (workers
+# only, zero secrets/pods/exec).
+name: preview-worker
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: "GHCR repository to push preview bundle, e.g. ghcr.io/acme/my-worker"
+        type: string
+        required: true
+      namespace:
+        description: "Dedicated Kubernetes namespace for ephemeral preview Workers"
+        type: string
+        required: true
+      worker_prefix:
+        description: "RFC 1035 label prefix for preview Worker names (<prefix>-<pr> <= 50 chars)"
+        type: string
+        required: false
+        default: pr
+      ttl_hours:
+        description: "Safety-net expiry TTL in hours (1..720), refreshed on every synchronize push"
+        type: string
+        required: false
+        default: "48"
+      action:
+        description: "Lifecycle action: deploy | cleanup"
+        type: string
+        required: false
+        default: deploy
+      build:
+        description: "Trusted static shell command producing bundle_dir (never pass PR input)"
+        type: string
+        required: false
+        default: ""
+      context:
+        description: "Base directory relative to repo root containing bundle_dir and dockerfile"
+        type: string
+        required: false
+        default: "."
+      bundle_dir:
+        description: "Directory containing pre-bundled Worker files relative to context"
+        type: string
+        required: false
+        default: dist
+      dockerfile:
+        description: "Containerfile path relative to context (default: Containerfile)"
+        type: string
+        required: false
+        default: Containerfile
+      store_ref:
+        description: "Optional ClusterStore name (empty uses cluster default ClusterStore)"
+        type: string
+        required: false
+        default: ""
+      route_domain:
+        description: "Optional explicit subdomain override; leave empty to use --default-route-domain"
+        type: string
+        required: false
+        default: ""
+      gateway_ref:
+        description: "Optional Gateway <namespace>/<name>; leave empty to use --default-gateway"
+        type: string
+        required: false
+        default: ""
+      gateway_section_name:
+        description: "Optional Gateway listener sectionName (requires gateway_ref)"
+        type: string
+        required: false
+        default: ""
+      wait_timeout_seconds:
+        description: "Bounded wait for Ready=True + status.url (30..600)"
+        type: string
+        required: false
+        default: "180"
+      post_comment:
+        description: "Post or update a sticky PR comment with the preview URL"
+        type: boolean
+        required: false
+        default: true
+    secrets:
+      kubeconfig:
+        description: "Base64-encoded kubeconfig scoped strictly to examples/pr-previews/preview-rbac.yaml"
+        required: false
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      is_fork: ${{ steps.validate.outputs.is_fork }}
+      worker_name: ${{ steps.validate.outputs.worker_name }}
+      pr_number: ${{ steps.validate.outputs.pr_number }}
+      tag: ${{ steps.validate.outputs.tag }}
+      image_repo: ${{ steps.validate.outputs.image_repo }}
+    steps:
+      - name: Validate inputs and detect forks
+        id: validate
+        shell: bash
+        env:
+          INPUT_IMAGE: ${{ inputs.image }}
+          INPUT_NAMESPACE: ${{ inputs.namespace }}
+          INPUT_WORKER_PREFIX: ${{ inputs.worker_prefix }}
+          INPUT_TTL_HOURS: ${{ inputs.ttl_hours }}
+          INPUT_ACTION: ${{ inputs.action }}
+          INPUT_CONTEXT: ${{ inputs.context }}
+          INPUT_BUNDLE_DIR: ${{ inputs.bundle_dir }}
+          INPUT_DOCKERFILE: ${{ inputs.dockerfile }}
+          INPUT_STORE_REF: ${{ inputs.store_ref }}
+          INPUT_ROUTE_DOMAIN: ${{ inputs.route_domain }}
+          INPUT_GATEWAY_REF: ${{ inputs.gateway_ref }}
+          INPUT_GATEWAY_SECTION: ${{ inputs.gateway_section_name }}
+          INPUT_WAIT_TIMEOUT: ${{ inputs.wait_timeout_seconds }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # === VALIDATION BLOCK START ===
+          reject() { echo "FATAL: $*" >&2; exit 1; }
+          check_single_line() {
+            case "$2" in
+              *$'\n'*|*$'\r'*) reject "$1 must be a single line" ;;
+            esac
+          }
+          check_rel_path() {
+            local label="$1" val="$2"
+            check_single_line "${label}" "${val}"
+            [ -n "${val}" ] || reject "${label} must not be empty"
+            case "${val}" in
+              /*|*\\*|..|../*|*/..|*/../*|./..*|*..*)
+                if printf '%s' "${val}" | grep -Eq '(^|/)\.\.?(/|$)'; then
+                  reject "${label} must not contain . or .. segments: ${val}"
+                fi
+                case "${val}" in
+                  /*|*\\*) reject "${label} must be a clean relative POSIX path: ${val}" ;;
+                esac
+                ;;
+            esac
+            if printf '%s' "${val}" | LC_ALL=C grep -Eq '[^A-Za-z0-9._/-]'; then
+              reject "${label} contains disallowed characters: ${val}"
+            fi
+          }
+
+          for pair in \
+            "image:${INPUT_IMAGE}" \
+            "namespace:${INPUT_NAMESPACE}" \
+            "worker_prefix:${INPUT_WORKER_PREFIX}" \
+            "ttl_hours:${INPUT_TTL_HOURS}" \
+            "action:${INPUT_ACTION}" \
+            "store_ref:${INPUT_STORE_REF}" \
+            "route_domain:${INPUT_ROUTE_DOMAIN}" \
+            "gateway_ref:${INPUT_GATEWAY_REF}" \
+            "gateway_section_name:${INPUT_GATEWAY_SECTION}" \
+            "wait_timeout_seconds:${INPUT_WAIT_TIMEOUT}"; do
+            check_single_line "${pair%%:*}" "${pair#*:}"
+          done
+
+          case "${INPUT_ACTION}" in
+            deploy|cleanup) ;;
+            *) reject "action must be deploy or cleanup (got ${INPUT_ACTION})" ;;
+          esac
+          if ! printf '%s' "${INPUT_IMAGE}" | LC_ALL=C grep -Eq '^ghcr\.io/[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)+$'; then
+            reject "image must be a lowercase ghcr.io/<owner>/<repo> repository without tag or digest (got ${INPUT_IMAGE})"
+          fi
+          if [ "${#INPUT_NAMESPACE}" -gt 63 ] || ! printf '%s' "${INPUT_NAMESPACE}" | LC_ALL=C grep -Eq '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'; then
+            reject "namespace must be a DNS-1123 label (got ${INPUT_NAMESPACE})"
+          fi
+          if ! printf '%s' "${INPUT_WORKER_PREFIX}" | LC_ALL=C grep -Eq '^[a-z]([a-z0-9-]{0,36}[a-z0-9])?$'; then
+            reject "worker_prefix must be a lowercase RFC 1035 prefix (<= 38 chars): ${INPUT_WORKER_PREFIX}"
+          fi
+          if ! printf '%s' "${PR_NUMBER}" | LC_ALL=C grep -Eq '^[1-9][0-9]{0,9}$'; then
+            reject "PR_NUMBER must be a positive integer (got ${PR_NUMBER})"
+          fi
+          WORKER_NAME="${INPUT_WORKER_PREFIX}-pr-${PR_NUMBER}"
+          if [ "${#WORKER_NAME}" -gt 50 ]; then
+            reject "computed worker name ${WORKER_NAME} exceeds 50 chars"
+          fi
+          if ! printf '%s' "${INPUT_TTL_HOURS}" | LC_ALL=C grep -Eq '^[1-9][0-9]{0,2}$' || [ "${INPUT_TTL_HOURS}" -lt 1 ] || [ "${INPUT_TTL_HOURS}" -gt 720 ]; then
+            reject "ttl_hours must be an integer between 1 and 720 (got ${INPUT_TTL_HOURS})"
+          fi
+          if ! printf '%s' "${INPUT_WAIT_TIMEOUT}" | LC_ALL=C grep -Eq '^[1-9][0-9]{1,2}$' || [ "${INPUT_WAIT_TIMEOUT}" -lt 30 ] || [ "${INPUT_WAIT_TIMEOUT}" -gt 600 ]; then
+            reject "wait_timeout_seconds must be an integer between 30 and 600 (got ${INPUT_WAIT_TIMEOUT})"
+          fi
+          if [ "${INPUT_CONTEXT}" != "." ]; then
+            check_rel_path "context" "${INPUT_CONTEXT}"
+          fi
+          check_rel_path "bundle_dir" "${INPUT_BUNDLE_DIR}"
+          check_rel_path "dockerfile" "${INPUT_DOCKERFILE}"
+          if [ -n "${INPUT_STORE_REF}" ] && { [ "${#INPUT_STORE_REF}" -gt 253 ] || ! printf '%s' "${INPUT_STORE_REF}" | LC_ALL=C grep -Eq '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'; }; then
+            reject "store_ref must be a DNS-1123 subdomain: ${INPUT_STORE_REF}"
+          fi
+          if [ -n "${INPUT_ROUTE_DOMAIN}" ] && { [ "${#INPUT_ROUTE_DOMAIN}" -gt 189 ] || ! printf '%s' "${INPUT_ROUTE_DOMAIN}" | LC_ALL=C grep -Eq '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$'; }; then
+            reject "route_domain must be a lowercase FQDN <= 189 chars without wildcards: ${INPUT_ROUTE_DOMAIN}"
+          fi
+          if [ -n "${INPUT_GATEWAY_REF}" ]; then
+            gw_ns="${INPUT_GATEWAY_REF%%/*}"
+            gw_name="${INPUT_GATEWAY_REF#*/}"
+            if [ "${gw_ns}/${gw_name}" != "${INPUT_GATEWAY_REF}" ] || [ "${gw_name#*/}" != "${gw_name}" ]; then
+              reject "gateway_ref must be <namespace>/<name>: ${INPUT_GATEWAY_REF}"
+            fi
+            if [ "${#gw_ns}" -gt 63 ] || ! printf '%s' "${gw_ns}" | LC_ALL=C grep -Eq '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'; then
+              reject "gateway_ref namespace invalid: ${gw_ns}"
+            fi
+            if [ "${#gw_name}" -gt 253 ] || ! printf '%s' "${gw_name}" | LC_ALL=C grep -Eq '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'; then
+              reject "gateway_ref name invalid: ${gw_name}"
+            fi
+          fi
+          if [ -n "${INPUT_GATEWAY_SECTION}" ]; then
+            [ -n "${INPUT_GATEWAY_REF}" ] || reject "gateway_section_name requires gateway_ref"
+            if [ "${#INPUT_GATEWAY_SECTION}" -gt 253 ] || ! printf '%s' "${INPUT_GATEWAY_SECTION}" | LC_ALL=C grep -Eq '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'; then
+              reject "gateway_section_name invalid: ${INPUT_GATEWAY_SECTION}"
+            fi
+          fi
+          IS_FORK="false"
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${HEAD_REPO}" ] && [ "${HEAD_REPO}" != "${BASE_REPO}" ]; then
+            IS_FORK="true"
+          fi
+          if ! printf '%s' "${COMMIT_SHA}" | LC_ALL=C grep -Eq '^[a-f0-9]{40}$'; then
+            reject "COMMIT_SHA must be 40 lowercase hex chars"
+          fi
+          TAG="pr-${PR_NUMBER}-${COMMIT_SHA:0:12}"
+          # === VALIDATION BLOCK END ===
+          {
+            echo "is_fork=${IS_FORK}"
+            echo "worker_name=${WORKER_NAME}"
+            echo "pr_number=${PR_NUMBER}"
+            echo "tag=${TAG}"
+            echo "image_repo=${INPUT_IMAGE}"
+          } >> "${GITHUB_OUTPUT}"
+          if [ "${IS_FORK}" = "true" ]; then
+            echo "Pull request originates from fork (${HEAD_REPO}); skipping credented push/deploy/cleanup jobs."
+          fi
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: inputs.action == 'deploy' && steps.validate.outputs.is_fork == 'false'
+        with:
+          persist-credentials: false
+
+      - name: Run trusted static build command (zero secrets)
+        if: inputs.action == 'deploy' && steps.validate.outputs.is_fork == 'false' && inputs.build != ''
+        shell: bash
+        env:
+          INPUT_CONTEXT: ${{ inputs.context }}
+          BUILD_CMD: ${{ inputs.build }}
+        run: |
+          set -euo pipefail
+          cd "${INPUT_CONTEXT}"
+          bash -euo pipefail -c "${BUILD_CMD}"
+
+      - name: Stage synthetic build context and SHA256SUMS
+        if: inputs.action == 'deploy' && steps.validate.outputs.is_fork == 'false'
+        shell: bash
+        env:
+          INPUT_CONTEXT: ${{ inputs.context }}
+          INPUT_BUNDLE_DIR: ${{ inputs.bundle_dir }}
+          INPUT_DOCKERFILE: ${{ inputs.dockerfile }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="${RUNNER_TEMP}/preview-stage"
+          rm -rf "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}/dist"
+          SRC_BUNDLE="${INPUT_CONTEXT}/${INPUT_BUNDLE_DIR}"
+          SRC_DF="${INPUT_CONTEXT}/${INPUT_DOCKERFILE}"
+          [ -d "${SRC_BUNDLE}" ] && [ ! -L "${SRC_BUNDLE}" ] || { echo "FATAL: missing or symlink bundle_dir ${SRC_BUNDLE}" >&2; exit 1; }
+          [ -f "${SRC_DF}" ] && [ ! -L "${SRC_DF}" ] || { echo "FATAL: missing or symlink dockerfile ${SRC_DF}" >&2; exit 1; }
+          if find "${SRC_BUNDLE}" -type l | grep -q .; then
+            echo "FATAL: symlinks are forbidden in preview bundle_dir" >&2
+            exit 1
+          fi
+          cp -r "${SRC_BUNDLE}/." "${STAGE_DIR}/dist/"
+          cp "${SRC_DF}" "${STAGE_DIR}/Containerfile"
+          (cd "${STAGE_DIR}" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
+          (cd "${STAGE_DIR}" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort > FILES.list)
+          (cd "${STAGE_DIR}" && sha256sum -c SHA256SUMS)
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: inputs.action == 'deploy' && steps.validate.outputs.is_fork == 'false'
+        with:
+          name: preview-bundle-${{ steps.validate.outputs.worker_name }}
+          path: ${{ runner.temp }}/preview-stage
+          if-no-files-found: error
+          retention-days: 1
+
+  push-ghcr:
+    needs: build
+    if: inputs.action == 'deploy' && needs.build.outputs.is_fork == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: preview-bundle-${{ needs.build.outputs.worker_name }}
+          path: ${{ runner.temp }}/preview-stage
+
+      - name: Verify artifact manifest before registry login
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE_DIR="${RUNNER_TEMP}/preview-stage"
+          if find "${STAGE_DIR}" -type l | grep -q .; then
+            echo "FATAL: symlink detected in downloaded preview artifact" >&2
+            exit 1
+          fi
+          ACTUAL_LIST="${RUNNER_TEMP}/actual-files.list"
+          (cd "${STAGE_DIR}" && find . -type f ! -name SHA256SUMS ! -name FILES.list | LC_ALL=C sort > "${ACTUAL_LIST}")
+          diff -u "${STAGE_DIR}/FILES.list" "${ACTUAL_LIST}"
+          (cd "${STAGE_DIR}" && sha256sum -c SHA256SUMS)
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push immutable preview OCI bundle
+        id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ${{ runner.temp }}/preview-stage
+          file: ${{ runner.temp }}/preview-stage/Containerfile
+          push: true
+          provenance: false
+          tags: ${{ needs.build.outputs.image_repo }}:${{ needs.build.outputs.tag }}
+
+  deploy-preview:
+    needs: [build, push-ghcr]
+    if: inputs.action == 'deploy' && needs.build.outputs.is_fork == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pull-requests: write
+    concurrency:
+      group: preview-worker-${{ inputs.namespace }}-${{ needs.build.outputs.worker_name }}
+      cancel-in-progress: false
+    steps:
+      - name: Install SHA-256 verified kubectl v1.32.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin_dir="${RUNNER_TEMP}/k8s-bin"
+          mkdir -p "${bin_dir}"
+          curl -fsSL --retry 3 https://dl.k8s.io/release/v1.32.2/bin/linux/amd64/kubectl -o "${bin_dir}/kubectl"
+          echo "4f6a959dcc5b702135f8354cc7109b542a2933c46b808b248a214c1f69f817ea  ${bin_dir}/kubectl" | sha256sum -c -
+          chmod 0755 "${bin_dir}/kubectl"
+          echo "${bin_dir}" >> "${GITHUB_PATH}"
+
+      - name: Deploy ephemeral Worker and wait for Ready + status.url
+        id: deploy
+        shell: bash
+        env:
+          KUBECONFIG_B64: ${{ secrets.kubeconfig }}
+          WORKER_NS: ${{ inputs.namespace }}
+          WORKER_NAME: ${{ needs.build.outputs.worker_name }}
+          IMAGE_REPO: ${{ needs.build.outputs.image_repo }}
+          IMAGE_DIGEST: ${{ needs.push-ghcr.outputs.digest }}
+          TTL_HOURS: ${{ inputs.ttl_hours }}
+          STORE_REF: ${{ inputs.store_ref }}
+          ROUTE_DOMAIN: ${{ inputs.route_domain }}
+          GATEWAY_REF: ${{ inputs.gateway_ref }}
+          GATEWAY_SECTION: ${{ inputs.gateway_section_name }}
+          WAIT_TIMEOUT: ${{ inputs.wait_timeout_seconds }}
+        run: |
+          set -euo pipefail
+          [ -n "${KUBECONFIG_B64}" ] || { echo "FATAL: secrets.kubeconfig is required for deploy-preview" >&2; exit 1; }
+          kc="${RUNNER_TEMP}/kubeconfig"
+          umask 077
+          printf '%s' "${KUBECONFIG_B64}" | base64 -d > "${kc}"
+          trap 'rm -f "${kc}"' EXIT
+          if ! printf '%s' "${IMAGE_DIGEST}" | LC_ALL=C grep -Eq '^sha256:[a-f0-9]{64}$'; then
+            echo "FATAL: invalid pushed digest: ${IMAGE_DIGEST}" >&2
+            exit 1
+          fi
+          EXPIRES_AT="$(python3 -c 'import datetime, os; h=int(os.environ["TTL_HOURS"]); print((datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+          export EXPIRES_AT
+          manifest="${RUNNER_TEMP}/preview-worker.yaml"
+          python3 - "${manifest}" <<'PY'
+          import json, os, sys
+          ns = os.environ["WORKER_NS"]
+          name = os.environ["WORKER_NAME"]
+          ref = f"{os.environ['IMAGE_REPO']}@{os.environ['IMAGE_DIGEST']}"
+          route = {}
+          if os.environ.get("ROUTE_DOMAIN"):
+              route["hostnames"] = [f"{name}.{os.environ['ROUTE_DOMAIN']}"]
+          if os.environ.get("GATEWAY_REF"):
+              gns, gname = os.environ["GATEWAY_REF"].split("/", 1)
+              pr = {"name": gname, "namespace": gns}
+              if os.environ.get("GATEWAY_SECTION"):
+                  pr["sectionName"] = os.environ["GATEWAY_SECTION"]
+              route["parentRefs"] = [pr]
+          storage = {"deletionPolicy": "Purge"}
+          if os.environ.get("STORE_REF"):
+              storage["storeRef"] = os.environ["STORE_REF"]
+          doc = {
+              "apiVersion": "kworkerd.io/v1alpha1",
+              "kind": "Worker",
+              "metadata": {"name": name, "namespace": ns},
+              "spec": {
+                  "source": {"oci": {"reference": ref}},
+                  "storage": storage,
+                  "runtime": {"replicas": 1},
+                  "route": route,
+                  "lifecycle": {"expiresAt": os.environ["EXPIRES_AT"]},
+              },
+          }
+          with open(sys.argv[1], "w", encoding="utf-8") as f:
+              json.dump(doc, f, indent=2)
+          PY
+          kubectl --kubeconfig "${kc}" apply -f "${manifest}"
+          deadline=$(( $(date +%s) + WAIT_TIMEOUT ))
+          preview_url=""
+          while [ "$(date +%s)" -lt "${deadline}" ]; do
+            ready="$(kubectl --kubeconfig "${kc}" -n "${WORKER_NS}" get worker "${WORKER_NAME}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
+            preview_url="$(kubectl --kubeconfig "${kc}" -n "${WORKER_NS}" get worker "${WORKER_NAME}" -o jsonpath='{.status.url}' 2>/dev/null || true)"
+            if [ "${ready}" = "True" ] && [ -n "${preview_url}" ]; then
+              break
+            fi
+            sleep 5
+          done
+          if [ -z "${preview_url}" ]; then
+            echo "FATAL: preview Worker ${WORKER_NS}/${WORKER_NAME} did not report Ready=True with status.url within ${WAIT_TIMEOUT}s" >&2
+            exit 1
+          fi
+          {
+            echo "preview_url=${preview_url}"
+            echo "expires_at=${EXPIRES_AT}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Post or update sticky PR comment
+        if: inputs.post_comment
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.build.outputs.pr_number }}
+          WORKER_NAME: ${{ needs.build.outputs.worker_name }}
+          WORKER_NS: ${{ inputs.namespace }}
+          PREVIEW_URL: ${{ steps.deploy.outputs.preview_url }}
+          EXPIRES_AT: ${{ steps.deploy.outputs.expires_at }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.request
+          token = os.environ["GH_TOKEN"]
+          repo = os.environ["REPO"]
+          pr = os.environ["PR_NUMBER"]
+          name = os.environ["WORKER_NAME"]
+          ns = os.environ["WORKER_NS"]
+          url = os.environ["PREVIEW_URL"]
+          exp = os.environ["EXPIRES_AT"]
+          marker = f"<!-- kworkerd-preview:{name} -->"
+          safe_url = url.replace("<", "").replace(">", "").replace("`", "")
+          body = "\n".join([
+              marker,
+              "### Ephemeral Preview Ready",
+              f"- URL: `{safe_url}`",
+              f"- Worker: `{ns}/{name}` (`deletionPolicy: Purge`)",
+              f"- Safety-net expiry: `{exp}`",
+          ])
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "Content-Type": "application/json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+          list_url = f"https://api.github.com/repos/{repo}/issues/{pr}/comments?per_page=100"
+          req = urllib.request.Request(list_url, headers=headers)
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              comments = json.loads(resp.read().decode("utf-8"))
+          existing_id = None
+          for c in comments:
+              if marker in (c.get("body") or ""):
+                  existing_id = c["id"]
+                  break
+          payload = json.dumps({"body": body}).encode("utf-8")
+          if existing_id is not None:
+              target = f"https://api.github.com/repos/{repo}/issues/comments/{existing_id}"
+              method = "PATCH"
+          else:
+              target = f"https://api.github.com/repos/{repo}/issues/{pr}/comments"
+              method = "POST"
+          req = urllib.request.Request(target, data=payload, headers=headers, method=method)
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              resp.read()
+          PY
+
+  cleanup-preview:
+    needs: build
+    if: inputs.action == 'cleanup' && needs.build.outputs.is_fork == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pull-requests: write
+    concurrency:
+      group: preview-worker-${{ inputs.namespace }}-${{ needs.build.outputs.worker_name }}
+      cancel-in-progress: false
+    steps:
+      - name: Install SHA-256 verified kubectl v1.32.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin_dir="${RUNNER_TEMP}/k8s-bin"
+          mkdir -p "${bin_dir}"
+          curl -fsSL --retry 3 https://dl.k8s.io/release/v1.32.2/bin/linux/amd64/kubectl -o "${bin_dir}/kubectl"
+          echo "4f6a959dcc5b702135f8354cc7109b542a2933c46b808b248a214c1f69f817ea  ${bin_dir}/kubectl" | sha256sum -c -
+          chmod 0755 "${bin_dir}/kubectl"
+          echo "${bin_dir}" >> "${GITHUB_PATH}"
+
+      - name: Delete preview Worker (wait for Purge)
+        shell: bash
+        env:
+          KUBECONFIG_B64: ${{ secrets.kubeconfig }}
+          WORKER_NS: ${{ inputs.namespace }}
+          WORKER_NAME: ${{ needs.build.outputs.worker_name }}
+        run: |
+          set -euo pipefail
+          [ -n "${KUBECONFIG_B64}" ] || { echo "FATAL: secrets.kubeconfig is required for cleanup-preview" >&2; exit 1; }
+          kc="${RUNNER_TEMP}/kubeconfig"
+          umask 077
+          printf '%s' "${KUBECONFIG_B64}" | base64 -d > "${kc}"
+          trap 'rm -f "${kc}"' EXIT
+          kubectl --kubeconfig "${kc}" -n "${WORKER_NS}" delete worker "${WORKER_NAME}" --wait=true --ignore-not-found --timeout=5m
+
+      - name: Update sticky PR comment after cleanup
+        if: inputs.post_comment
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.build.outputs.pr_number }}
+          WORKER_NAME: ${{ needs.build.outputs.worker_name }}
+          WORKER_NS: ${{ inputs.namespace }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.request
+          token = os.environ["GH_TOKEN"]
+          repo = os.environ["REPO"]
+          pr = os.environ["PR_NUMBER"]
+          name = os.environ["WORKER_NAME"]
+          ns = os.environ["WORKER_NS"]
+          marker = f"<!-- kworkerd-preview:{name} -->"
+          body = "\n".join([
+              marker,
+              "### Ephemeral Preview Removed",
+              f"Worker `{ns}/{name}` has been deleted and purged.",
+          ])
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "Content-Type": "application/json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+          list_url = f"https://api.github.com/repos/{repo}/issues/{pr}/comments?per_page=100"
+          req = urllib.request.Request(list_url, headers=headers)
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              comments = json.loads(resp.read().decode("utf-8"))
+          for c in comments:
+              if marker in (c.get("body") or ""):
+                  target = f"https://api.github.com/repos/{repo}/issues/comments/{c['id']}"
+                  req = urllib.request.Request(target, data=json.dumps({"body": body}).encode("utf-8"), headers=headers, method="PATCH")
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      resp.read()
+                  break
+          PY

@@ -160,6 +160,8 @@ jobs:
       - run: make verify-deps
       - name: Test multi-registry release-oci-bundle.yml guards
         run: bash hack/test-release-oci-workflow.sh
+      - name: Test PR-preview preview-worker.yml guards
+        run: bash hack/test-preview-workflow.sh
       - name: Validate migration fixtures with kworkerd-stager check
         shell: bash
         run: |
@@ -221,8 +223,8 @@ jobs:
           make image CONTAINER_TOOL=docker
           trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --pkg-types os,library --scanners vuln kworkerd-manager:dev
           trivy image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --pkg-types os,library --scanners vuln kworkerd-stager:dev
-      - name: Scan migration examples (trivy fs)
-        run: trivy fs --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --scanners vuln,misconfig,secret examples/migrations
+      - name: Scan migration and preview examples (trivy fs)
+        run: trivy fs --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --scanners vuln,misconfig,secret examples/migrations examples/pr-previews
 
   kind-e2e-core:
     runs-on: ubuntu-latest

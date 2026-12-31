@@ -1,0 +1,24 @@
+# Standalone example of an ephemeral Worker with automatic route and TTL purge.
+# Notice this manifest is 100% PR/VCS-agnostic — suitable for demos, CI tests,
+# agent sandboxes, or GitOps-managed ephemeral environments.
+apiVersion: kworkerd.io/v1alpha1
+kind: Worker
+metadata:
+  name: demo-sandbox
+  namespace: pr-previews
+spec:
+  source:
+    inline:
+      code: |
+        export default {
+          fetch(req) {
+            return new Response(`hello from ${new URL(req.url).pathname}`);
+          }
+        };
+  storage:
+    deletionPolicy: Purge
+  runtime:
+    replicas: 1
+  route: {}
+  lifecycle:
+    ttlAfterCreated: 48h

@@ -174,6 +174,29 @@ every render evaluates.
 {{- if and (eq .Values.registryCA.configMap "") (ne .Values.registryCA.key "ca.crt") -}}
 {{- fail "registryCA.key requires registryCA.configMap (the manager refuses --registry-ca-key without --registry-ca-configmap)" -}}
 {{- end -}}
+{{- if and (ne .Values.route.defaultGatewaySectionName "") (eq .Values.route.defaultGateway "") -}}
+{{- fail "route.defaultGatewaySectionName requires route.defaultGateway (--default-gateway-section-name)" -}}
+{{- end -}}
+{{- if ne .Values.route.defaultDomain "" -}}
+{{- range $label := splitList "." .Values.route.defaultDomain -}}
+{{- if gt (len $label) 63 -}}
+{{- fail (printf "route.defaultDomain label %q exceeds 63 characters" $label) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if ne (len .Values.route.allowedDomains) (len (uniq .Values.route.allowedDomains)) -}}
+{{- fail "route.allowedDomains contains duplicate entries" -}}
+{{- end -}}
+{{- range $d := .Values.route.allowedDomains -}}
+{{- range $label := splitList "." $d -}}
+{{- if gt (len $label) 63 -}}
+{{- fail (printf "route.allowedDomains entry %q has label %q exceeding 63 characters" $d $label) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if ne (len .Values.route.allowedGateways) (len (uniq .Values.route.allowedGateways)) -}}
+{{- fail "route.allowedGateways contains duplicate entries" -}}
+{{- end -}}
 {{- if or (eq .Values.registryCA.key ".") (eq .Values.registryCA.key "..") (hasPrefix ".." .Values.registryCA.key) -}}
 {{- fail (printf "registryCA.key %q is not a valid ConfigMap key" .Values.registryCA.key) -}}
 {{- end -}}

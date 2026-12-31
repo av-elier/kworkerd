@@ -417,34 +417,98 @@ func TestHelmParityHA(t *testing.T) {
 			t.Errorf("HA %s subject = %v/%v, want custom-ns/custom-sa", kind, subject["namespace"], subject["name"])
 		}
 	}
-	// The ValidatingAdmissionPolicy and its Binding, with the templated
-	// controller identity in matchConditions.
-	vap := oneOfKind(t, docs, "ValidatingAdmissionPolicy")
-	if vap.GetAPIVersion() != "admissionregistration.k8s.io/v1" {
-		t.Errorf("HA ValidatingAdmissionPolicy apiVersion = %q, want admissionregistration.k8s.io/v1", vap.GetAPIVersion())
+	// Both ValidatingAdmissionPolicies and their Bindings, with the templated
+	// controller identity in matchConditions and Deny validationActions.
+	wantVAPs := []string{"kworkerd-controller-immutable-spec", "kworkerd-controller-lifecycle-delete"}
+	vaps := byKind(docs, "ValidatingAdmissionPolicy")
+	if len(vaps) != len(wantVAPs) {
+		t.Fatalf("HA render holds %d ValidatingAdmissionPolicies, want %d", len(vaps), len(wantVAPs))
 	}
-	if vap.GetName() != "kworkerd-controller-immutable-spec" {
-		t.Errorf("HA ValidatingAdmissionPolicy name = %q", vap.GetName())
+	vapByName := map[string]*unstructured.Unstructured{}
+	for _, v := range vaps {
+		vapByName[v.GetName()] = v
 	}
-	conditions := nestedSlice(t, vap, "spec", "matchConditions")
-	found := false
-	for _, cond := range conditions {
-		expression, _ := cond.(map[string]any)["expression"].(string)
-		if strings.Contains(expression, "system:serviceaccount:custom-ns:custom-sa") {
-			found = true
+	for _, name := range wantVAPs {
+		vap, ok := vapByName[name]
+		if !ok {
+			t.Errorf("HA render missing ValidatingAdmissionPolicy %q", name)
+			continue
+		}
+		if vap.GetAPIVersion() != "admissionregistration.k8s.io/v1" {
+			t.Errorf("HA VAP %s apiVersion = %q, want admissionregistration.k8s.io/v1", name, vap.GetAPIVersion())
+		}
+		conditions := nestedSlice(t, vap, "spec", "matchConditions")
+		found := false
+		for _, cond := range conditions {
+			expression, _ := cond.(map[string]any)["expression"].(string)
+			if strings.Contains(expression, "system:serviceaccount:custom-ns:custom-sa") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("HA VAP %s matchConditions miss system:serviceaccount:custom-ns:custom-sa: %v", name, conditions)
 		}
 	}
-	if !found {
-		t.Errorf("HA ValidatingAdmissionPolicy matchConditions miss the templated identity system:serviceaccount:custom-ns:custom-sa: %v", conditions)
+	bindings := byKind(docs, "ValidatingAdmissionPolicyBinding")
+	if len(bindings) != len(wantVAPs) {
+		t.Fatalf("HA render holds %d ValidatingAdmissionPolicyBindings, want %d", len(bindings), len(wantVAPs))
 	}
-	binding := oneOfKind(t, docs, "ValidatingAdmissionPolicyBinding")
-	if got := nestedMap(t, binding, "spec")["policyName"]; got != "kworkerd-controller-immutable-spec" {
-		t.Errorf("HA ValidatingAdmissionPolicyBinding policyName = %v", got)
+	bindingByName := map[string]*unstructured.Unstructured{}
+	for _, b := range bindings {
+		bindingByName[b.GetName()] = b
 	}
-	if !reflect.DeepEqual(nestedMap(t, binding, "spec")["validationActions"], []any{"Deny"}) {
-		t.Errorf("HA ValidatingAdmissionPolicyBinding validationActions = %v, want [Deny]",
-			nestedMap(t, binding, "spec")["validationActions"])
+	for _, name := range wantVAPs {
+		binding, ok := bindingByName[name]
+		if !ok {
+			t.Errorf("HA render missing ValidatingAdmissionPolicyBinding %q", name)
+			continue
+		}
+		if got := nestedMap(t, binding, "spec")["policyName"]; got != name {
+			t.Errorf("HA VAPBinding %s policyName = %v, want %q", name, got, name)
+		}
+		if !reflect.DeepEqual(nestedMap(t, binding, "spec")["validationActions"], []any{"Deny"}) {
+			t.Errorf("HA VAPBinding %s validationActions = %v, want [Deny]",
+				name, nestedMap(t, binding, "spec")["validationActions"])
+		}
 	}
+}
+
+// TestHelmParityRouteFlags asserts all 6 additive v0.5.0 route flags, the
+// 189-char defaultDomain cap, and cross-field validation.
+func TestHelmParityRouteFlags(t *testing.T) {
+	prefix := helmCmd(t)
+	chartDir := helmChartDir(t, prefix)
+	domain189 := strings.Repeat("a", 62) + "." + strings.Repeat("b", 62) + "." + strings.Repeat("c", 51) + ".example.com"
+	docs := helmTemplate(t, prefix, chartDir, "-n", "ns",
+		"--set-string", "route.defaultGateway=gateway-system/shared",
+		"--set-string", "route.defaultGatewaySectionName=https",
+		"--set-string", "route.defaultDomain="+domain189,
+		"--set-string", "route.defaultScheme=http",
+		"--set-string", "route.allowedDomains[0]=example.com",
+		"--set-string", "route.allowedDomains[1]=workers.example.com",
+		"--set-string", "route.allowedGateways[0]=gateway-system/shared",
+	)
+	dep := oneOfKind(t, docs, "Deployment")
+	c, _ := container(t, dep)
+	args, _ := c["args"].([]any)
+	for _, want := range []string{
+		"--default-gateway=gateway-system/shared",
+		"--default-gateway-section-name=https",
+		"--default-route-domain=" + domain189,
+		"--default-route-scheme=http",
+		"--allowed-route-domains=example.com,workers.example.com",
+		"--allowed-route-gateways=gateway-system/shared",
+	} {
+		if !argsContain(args, want) {
+			t.Errorf("route render missing arg %q in %v", want, args)
+		}
+	}
+	domain190 := strings.Repeat("a", 62) + "." + strings.Repeat("b", 62) + "." + strings.Repeat("c", 52) + ".example.com"
+	helmTemplateFails(t, prefix, chartDir, "-n", "ns", "--set-string", "route.defaultDomain="+domain190)
+	helmTemplateFails(t, prefix, chartDir, "-n", "ns", "--set-string", "route.defaultDomain=*.example.com")
+	helmTemplateFails(t, prefix, chartDir, "-n", "ns", "--set-string", "route.defaultScheme=ws")
+	helmTemplateFails(t, prefix, chartDir, "-n", "ns", "--set-string", "route.defaultGatewaySectionName=https")
+	helmTemplateFails(t, prefix, chartDir, "-n", "ns", "--set-string", "route.allowedGateways[0]=badref")
 }
 
 // TestHelmParityMonitoringGate asserts the fail-closed metrics gate: enabling
