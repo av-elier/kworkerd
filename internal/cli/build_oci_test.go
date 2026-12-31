@@ -259,6 +259,8 @@ func TestDeterministicOCIBuildTarLimitAndPush(t *testing.T) {
 	}
 
 	// Cross-origin redirect Authorization stripping on push (same host, different port per oras-go loopback behavior).
+	// Challenge with 401 Basic first so oras-go auth.Client actually attaches Authorization before redirecting.
+	var srcSawAuth string
 	var redirectedSawAuth string
 	var redirectHit bool
 	redirTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -275,6 +277,15 @@ func TestDeterministicOCIBuildTarLimitAndPush(t *testing.T) {
 			return
 		}
 		if strings.Contains(r.URL.Path, "/blobs/") {
+			authHdr := r.Header.Get("Authorization")
+			if authHdr == "" {
+				w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			mu.Lock()
+			srcSawAuth = authHdr
+			mu.Unlock()
 			http.Redirect(w, r, redirTarget.URL+"/leaked", http.StatusFound)
 			return
 		}
@@ -289,8 +300,11 @@ func TestDeterministicOCIBuildTarLimitAndPush(t *testing.T) {
 		DockerConfigPath: redirCfg,
 	})
 	mu.Lock()
-	gotRedirect, gotAuth := redirectHit, redirectedSawAuth
+	gotSrcAuth, gotRedirect, gotAuth := srcSawAuth, redirectHit, redirectedSawAuth
 	mu.Unlock()
+	if gotSrcAuth == "" {
+		t.Fatal("expected oras-go push client to send Authorization on authenticated origin retry")
+	}
 	if !gotRedirect {
 		t.Fatal("expected push client to follow redirect to target server")
 	}

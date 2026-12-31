@@ -428,41 +428,55 @@ func cmdDeploy(ctx context.Context, args []string, prog string, stdout, stderr i
 	var inlineCode, inlineWrangler string
 	var baseManifest *unstructured.Unstructured
 	var rawManifestBefore []byte
-	if manifestPath != "" && (!inline || CheckFileExistsRegular(manifestPath)) {
-		// Fail fast on unreadable or invalid manifest BEFORE pushing any OCI artifact.
-		cleanPath := filepath.Clean(manifestPath)
-		pDir, pBase := filepath.Split(cleanPath)
-		if pDir == "" {
-			pDir = "."
+	if manifestPath != "" {
+		manifestPresent := true
+		if inline {
+			// Reject existing symlinks/non-regular files even in --inline --dry-run --diff.
+			if info, err := os.Lstat(filepath.Clean(manifestPath)); err != nil {
+				if !os.IsNotExist(err) {
+					return printErr(stderr, prog, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "failed to stat manifest path"})
+				}
+				manifestPresent = false
+			} else if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+				return printErr(stderr, prog, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "manifest path must be a regular non-symlink file"})
+			}
 		}
-		mRoot, err := openCleanDirRoot(pDir, "manifest directory")
-		if err != nil {
-			return printErr(stderr, prog, err)
-		}
-		rawBytes, rErr := readRegularFileBounded(mRoot, pBase, maxWranglerFileBytes, pBase)
-		_ = mRoot.Close()
-		if rErr != nil {
-			return printErr(stderr, prog, rErr)
-		}
-		rawManifestBefore = rawBytes
-		bm, err := loadWorkerUnstructuredBytes(rawBytes, workerName, eval.WorkerName)
-		if err != nil {
-			return printErr(stderr, prog, err)
-		}
-		baseManifest = bm
-		if envName != "" && workerName == "" && bm.GetName() != "" && bm.GetName() != eval.WorkerName {
-			return printErr(stderr, prog, &stagercontract.StagerError{
-				Code: stagercontract.ExitUsage,
-				Msg:  fmt.Sprintf("manifest metadata.name %q does not match resolved --env name %q; pass --worker-name to override", bm.GetName(), eval.WorkerName),
-			})
-		}
-		if workerName == "" && bm.GetName() != "" {
-			out.WorkerName = bm.GetName()
-			eval.WorkerName = bm.GetName()
-		}
-		if kf.Namespace == "" && bm.GetNamespace() != "" {
-			kf.Namespace = bm.GetNamespace()
-			out.Namespace = bm.GetNamespace()
+		if manifestPresent {
+			// Fail fast on unreadable or invalid manifest BEFORE pushing any OCI artifact.
+			cleanPath := filepath.Clean(manifestPath)
+			pDir, pBase := filepath.Split(cleanPath)
+			if pDir == "" {
+				pDir = "."
+			}
+			mRoot, err := openCleanDirRoot(pDir, "manifest directory")
+			if err != nil {
+				return printErr(stderr, prog, err)
+			}
+			rawBytes, rErr := readRegularFileBounded(mRoot, pBase, maxWranglerFileBytes, pBase)
+			_ = mRoot.Close()
+			if rErr != nil {
+				return printErr(stderr, prog, rErr)
+			}
+			rawManifestBefore = rawBytes
+			bm, err := loadWorkerUnstructuredBytes(rawBytes, workerName, eval.WorkerName)
+			if err != nil {
+				return printErr(stderr, prog, err)
+			}
+			baseManifest = bm
+			if envName != "" && workerName == "" && bm.GetName() != "" && bm.GetName() != eval.WorkerName {
+				return printErr(stderr, prog, &stagercontract.StagerError{
+					Code: stagercontract.ExitUsage,
+					Msg:  fmt.Sprintf("manifest metadata.name %q does not match resolved --env name %q; pass --worker-name to override", bm.GetName(), eval.WorkerName),
+				})
+			}
+			if workerName == "" && bm.GetName() != "" {
+				out.WorkerName = bm.GetName()
+				eval.WorkerName = bm.GetName()
+			}
+			if kf.Namespace == "" && bm.GetNamespace() != "" {
+				kf.Namespace = bm.GetNamespace()
+				out.Namespace = bm.GetNamespace()
+			}
 		}
 	}
 

@@ -124,6 +124,7 @@ func RunTail(ctx context.Context, kc *KubeClients, opts TailOptions) error {
 	}
 
 	var (
+		errMu       sync.Mutex
 		mu          sync.Mutex
 		nextPodID   uint64
 		activePods  = map[string]podStreamHandle{}
@@ -135,7 +136,9 @@ func RunTail(ctx context.Context, kc *KubeClients, opts TailOptions) error {
 	)
 	warnErr := func(msg string) {
 		if opts.ErrOut != nil {
+			errMu.Lock()
 			_, _ = fmt.Fprintf(opts.ErrOut, "warning: %s\n", msg)
+			errMu.Unlock()
 		}
 	}
 	sinceTime := metav1.NewTime(nowFn().Add(-opts.Since))
@@ -440,10 +443,11 @@ func RunTail(ctx context.Context, kc *KubeClients, opts TailOptions) error {
 				}
 				continue
 			}
-			backoff = 250 * time.Millisecond
 			trackWatch(w)
+			openedAt := nowFn()
 			ch := w.ResultChan()
 			needRelist := false
+			sawEvent := false
 			closed := false
 			for !closed {
 				select {
@@ -463,12 +467,20 @@ func RunTail(ctx context.Context, kc *KubeClients, opts TailOptions) error {
 					if acc, ok := ev.Object.(metav1.Object); ok && acc.GetResourceVersion() != "" {
 						rv = acc.GetResourceVersion()
 					}
+					if ev.Type == watch.Bookmark {
+						sawEvent = true
+						continue
+					}
+					sawEvent = true
 					handle(ev)
 				}
 			}
 			untrackWatch(w)
 			if ctx.Err() != nil {
 				return
+			}
+			if sawEvent || nowFn().Sub(openedAt) >= 30*time.Second {
+				backoff = 250 * time.Millisecond
 			}
 			if needRelist && relist != nil {
 				if nextRV, rErr := relist(); rErr == nil {
@@ -481,7 +493,10 @@ func RunTail(ctx context.Context, kc *KubeClients, opts TailOptions) error {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(250 * time.Millisecond):
+			case <-time.After(backoff):
+			}
+			if !sawEvent && nowFn().Sub(openedAt) < 30*time.Second && backoff < 5*time.Second {
+				backoff *= 2
 			}
 		}
 	}
@@ -551,6 +566,9 @@ func RunTail(ctx context.Context, kc *KubeClients, opts TailOptions) error {
 				if rErr != nil {
 					return "", rErr
 				}
+				for i := range list.Items {
+					emitCoreEvent(&list.Items[i])
+				}
 				return list.ResourceVersion, nil
 			},
 			func(ev watch.Event) {
@@ -568,6 +586,9 @@ func RunTail(ctx context.Context, kc *KubeClients, opts TailOptions) error {
 				list, rErr := kc.Kube.EventsV1().Events(opts.Namespace).List(ctx, metav1.ListOptions{})
 				if rErr != nil {
 					return "", rErr
+				}
+				for i := range list.Items {
+					emitEventsV1(&list.Items[i])
 				}
 				return list.ResourceVersion, nil
 			},

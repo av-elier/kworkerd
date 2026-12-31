@@ -37,7 +37,7 @@ const (
 var (
 	ociPinnedRefPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$`)
 	ociTagPattern       = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
-	registryHostPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.:[\]-]*$`)
+	registryHostPattern = regexp.MustCompile(`^[a-zA-Z0-9\[][a-zA-Z0-9.:[\]-]*$`)
 )
 
 // BuiltArtifact holds a deterministic FROM scratch OCI image built purely in Go.

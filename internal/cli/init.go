@@ -134,13 +134,22 @@ func RunInit(opts InitOptions) (InitResult, error) {
 		hints = append(hints, "secrets_store_secrets detected; create a Kubernetes Secret out-of-band and wire spec.env.secretsStoreRefs")
 	}
 
-	// Pre-check all output targets before creating any file or directory.
+	// Pre-check parent dirs and all output targets before creating any file or directory.
+	parentDirs := []string{"deploy"}
 	targets := []string{"deploy/worker.yaml"}
 	if opts.Containerfile {
 		targets = append(targets, "Containerfile")
 	}
 	if opts.Workflow {
+		parentDirs = append(parentDirs, ".github", ".github/workflows")
 		targets = append(targets, ".github/workflows/kworkerd-release.yml")
+	}
+	for _, pd := range parentDirs {
+		if info, err := root.Lstat(pd); err == nil {
+			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+				return InitResult{}, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: pd + " exists and is not a regular directory"}
+			}
+		}
 	}
 	if !opts.Force {
 		for _, t := range targets {

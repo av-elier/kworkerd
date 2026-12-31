@@ -270,6 +270,15 @@ func TestInitValidationAndTransactionalPrecheck(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(dir2, "deploy", "worker.yaml")); !os.IsNotExist(err) {
 		t.Fatalf("deploy/worker.yaml should not be created when secondary target exists: err=%v", err)
 	}
+	// Pre-check parent dirs: if .github exists as a regular file, deploy/worker.yaml MUST NOT be created.
+	dir3 := t.TempDir()
+	writeTempFile(t, dir3, ".github", "not-a-dir\n")
+	if _, err := RunInit(InitOptions{Dir: dir3, Workflow: true}); stagercontract.ExitCodeOf(err) != stagercontract.ExitFailed {
+		t.Fatalf("expected failure when .github is not a directory, got %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir3, "deploy", "worker.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("deploy/worker.yaml should not be created when .github is not a directory: err=%v", err)
+	}
 }
 
 func TestDeployManifestFailFastInlineWriteDryRunDiffAndFlags(t *testing.T) {
@@ -338,6 +347,9 @@ func TestOCIGrammarAndCredHelperFallback(t *testing.T) {
 		if validRegistryHost(badHost) {
 			t.Fatalf("expected validRegistryHost(%q)=false", badHost)
 		}
+	}
+	if !validRegistryHost("[::1]:5000") {
+		t.Fatal("expected bracketed IPv6 host [::1]:5000 to be valid")
 	}
 	if _, err := ComputePinnedReference("127.0.0.1:5000/acme/app", "bad?host", "sha256:"+strings.Repeat("a", 64)); stagercontract.ExitCodeOf(err) != stagercontract.ExitUsage {
 		t.Fatalf("expected exit 2 for bad --pin-registry, got %v", err)
