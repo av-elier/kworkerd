@@ -910,10 +910,10 @@ jobs:
               <button class="copy-btn" type="button" data-copy-target="code-verify">[copy]</button>
             </div>
             <div class="code-body">
-              <pre id="code-verify"><code># Verify published v0.2.0 release assets from GitHub Releases:
+              <pre id="code-verify"><code># Verify published v0.3.0 release assets from GitHub Releases:
 cosign verify-blob \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/av-elier/kworkerd/.github/workflows/release.yml@refs/tags/v0.2.0" \
+  --certificate-identity "https://github.com/av-elier/kworkerd/.github/workflows/release.yml@refs/tags/v0.3.0" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   SHA256SUMS.txt
 
@@ -995,7 +995,7 @@ sha256sum -c SHA256SUMS.txt</code></pre>
         <aside class="honesty-plaque" aria-labelledby="honesty-plaque-title">
           <div class="plaque-head">
             <h3 class="plaque-title" id="honesty-plaque-title">HONEST SCOPE PLAQUE &middot; V1ALPHA1</h3>
-            <span class="plaque-stamp">V0.2.0 DISCLOSURE</span>
+            <span class="plaque-stamp">V0.3.0 DISCLOSURE</span>
           </div>
           <ul class="plaque-list">
             <li class="plaque-item">

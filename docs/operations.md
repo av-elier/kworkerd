@@ -130,7 +130,7 @@ The controllers emit 8 custom Prometheus metrics on the manager's metrics endpoi
 | `kworkerd_fleet_rollout_in_flight` | gauge | `channel` | Worker fleet rollouts currently mid-rollout, per runtime channel (`--max-concurrent-fleet-rollouts`) |
 | `kworkerd_fleet_rollout_blocked` | gauge | `channel`, `reason` (`paused`/`concurrency_limit`/`circuit_breaker`) | Worker rollouts held by the fleet rollout gate, per channel and hold reason |
 
-No `kube-state-metrics` `customResourceState` workaround is needed anymore: `KworkerdPurgeFailed`, `KworkerdWorkerDegraded`, and `KworkerdStoreUnreachable` read these series directly. No label ever carries a digest, revision, pod label, or Secret value, and a deleted Worker/ClusterStore leaves no series behind.
+No `kube-state-metrics` `customResourceState` workaround is needed anymore: `KworkerdPurgeFailed`, `KworkerdWorkerDegraded`, `KworkerdStoreUnreachable`, and `KworkerdFleetRolloutHalted` read these series directly. No label ever carries a digest, revision, pod label, or Secret value, and a deleted Worker/ClusterStore leaves no series behind.
 
 ---
 

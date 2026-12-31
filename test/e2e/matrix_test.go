@@ -2157,7 +2157,7 @@ func TestE2EManagerUpgradeFromPrev(t *testing.T) {
 	if !resA2.Succeeded || !resB2.Succeeded {
 		t.Fatalf("post-upgrade probes failed: a=%v b=%v", resA2.Succeeded, resB2.Succeeded)
 	}
-	t.Log("manager_upgrade_v0_2_0_to_head_ok=yes")
+	t.Log("manager_upgrade_v0_3_0_to_head_ok=yes")
 }
 
 func TestE2EWorkerdCrashLoop(t *testing.T) {

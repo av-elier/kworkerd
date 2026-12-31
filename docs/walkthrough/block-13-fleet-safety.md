@@ -36,8 +36,9 @@
   - `TestE2EHelmInstallAndUpgrade`: `98.89s` PASS (`helm_install_small_cluster_ok=yes`, `helm_upgrade_ha_vap_ok=yes`, `helm_uninstall_keeps_crds_and_crs_ok=yes`).
 - Both temporary clusters (`kworkerd-e2e-v040`, `kworkerd-e2e-helm`) torn down cleanly (`e2e_down=ok`).
 
+- **Remote CI (`734b4e0`):** `ci.yml` **`52937705921`** **`11/11` green** (`lint` `2m18s`, `verify` `53s`, `coverage` `1m54s`, `race` `4m5s`, `test 1.28.3` `1m57s`, `test 1.35.0` `2m4s`, `build` `25s`, `image` `1m30s`, `security` `2m3s`, `kind-e2e-core` `41m37s`, `kind-e2e-helm` `5m31s`); `pages.yml` **`52937705825`** **`2/2` green**.
+
 ## Open / Carried Items
 
-- **Minor cosmetic nit:** `test/e2e/matrix_test.go:2160` still prints `manager_upgrade_v0_2_0_to_head_ok=yes` after upgrading from `v0.3.0` (`b022f81`); update on the next test touch (left untouched so live e2e strictly matches `659c43e`).
-- **Release pending:** `v0.4.0` tag is not yet pushed (`v0.3.0` `b022f81` stays published until release cut; `examples/oci-app/` stays pinned to `b022f81` until then).
+- **Release pending:** Neon sign-off Low/Info follow-ups (fork-safe `repository:` injection in `release.yml`, `mgr_ns` in `hack/e2e.sh`, `v0.3.0` Cosign/plaque stamps on `docs/site/index.html`, `matrix_test.go:2160` log string, `operations.md:133` summary sentence) closed right after `734b4e0`; `v0.4.0` tag pending post-fix CI green (`examples/oci-app/` updates with published `v0.4.0` digests after release).
 - **Carried to `v0.5.0` / Block 14:** `13.2a` `ImageVolume` (`K8s 1.33+`, conditional GO Option A per `docs/spikes/imagevolume-1.33.md`), `13.2b` in-stager cloud-native registry auth (gated on live `R7` + SA-isolation design), `#3` (live caller-repo `release-oci-bundle.yml` + real `gs://`), `R7` (EKS Pod Identity & GKE WI), `#4`/`v1beta1` (`14.1`), `#16`/`#21` multi-release matrix (`14.2`), and `14.3` upstream `R9` private egress.

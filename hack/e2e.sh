@@ -57,8 +57,10 @@ cleanup() {
   trap - EXIT INT TERM
   cleanup_pf
   if [ -f "${KUBECONFIG_OUT}" ]; then
-    kubectl --kubeconfig "${KUBECONFIG_OUT}" -n kworkerd-controller logs -l app.kubernetes.io/name=kworkerd,app.kubernetes.io/component=manager --all-containers=true --prefix=true > "${E2E_LOG_DIR}/manager-final.log" 2>&1 || true
-    kubectl --kubeconfig "${KUBECONFIG_OUT}" -n kworkerd-controller logs -l app.kubernetes.io/name=kworkerd,app.kubernetes.io/component=manager --all-containers=true --prefix=true --previous=true > "${E2E_LOG_DIR}/manager-final-previous.log" 2>&1 || true
+    mgr_ns="kworkerd-controller"
+    [ "${E2E_MODE}" = "helm" ] && mgr_ns="kworkerd-helm"
+    kubectl --kubeconfig "${KUBECONFIG_OUT}" -n "${mgr_ns}" logs -l app.kubernetes.io/name=kworkerd,app.kubernetes.io/component=manager --all-containers=true --prefix=true > "${E2E_LOG_DIR}/manager-final.log" 2>&1 || true
+    kubectl --kubeconfig "${KUBECONFIG_OUT}" -n "${mgr_ns}" logs -l app.kubernetes.io/name=kworkerd,app.kubernetes.io/component=manager --all-containers=true --prefix=true --previous=true > "${E2E_LOG_DIR}/manager-final-previous.log" 2>&1 || true
   fi
   ./hack/e2e-kind.sh --down || true
 }

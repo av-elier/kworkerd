@@ -212,20 +212,24 @@ jobs:
             --output-dir "${assets}"
           cp config/monitoring/prometheusrule.yaml "${assets}/prometheusrule.yaml"
 
-          # Package, push, and Cosign-sign the OCI Helm chart with release digests injected.
+          # Package, push, and Cosign-sign the OCI Helm chart with release repositories and digests injected.
           chart_ver="${TAG#v}"
           chart_src="${RUNNER_TEMP}/chart-src"
           rm -rf "${chart_src}"
           cp -r -- charts/kworkerd "${chart_src}"
-          python3 - "${chart_src}/values.yaml" "${MANAGER_REF#*@}" "${STAGER_REF#*@}" "${WORKERD_IMAGE#*@}" <<'PY'
+          python3 - "${chart_src}/values.yaml" \
+            "${MANAGER_REF%@*}" "${MANAGER_REF#*@}" \
+            "${STAGER_REF%@*}" "${STAGER_REF#*@}" \
+            "${WORKERD_IMAGE%@*}" "${WORKERD_IMAGE#*@}" <<'PY'
           import re, sys
-          path, mgr_d, stg_d, wkd_d = sys.argv[1:5]
+          path, mgr_r, mgr_d, stg_r, stg_d, wkd_r, wkd_d = sys.argv[1:8]
           text = open(path, encoding="utf-8").read()
-          for section, digest in [("manager", mgr_d), ("stager", stg_d), ("workerd", wkd_d)]:
-              pat = re.compile(rf"(^  {section}:\n(?:    .*\n)*?    digest: )\"[^\"]*\"", re.M)
-              text, n = pat.subn(rf'\1"{digest}"', text)
-              if n != 1:
-                  raise SystemExit(f"FATAL: expected 1 digest replacement for image.{section}, got {n}")
+          for section, repo, digest in [("manager", mgr_r, mgr_d), ("stager", stg_r, stg_d), ("workerd", wkd_r, wkd_d)]:
+              for field, repl in [("repository", repo), ("digest", f'"{digest}"')]:
+                  pat = re.compile(rf"(^  {section}:\n(?:    .*\n)*?    {field}: )[^\n]+", re.M)
+                  text, n = pat.subn(rf"\1{repl}", text)
+                  if n != 1:
+                      raise SystemExit(f"FATAL: expected 1 {field} replacement for image.{section}, got {n}")
           open(path, "w", encoding="utf-8").write(text)
           PY
           helm lint "${chart_src}"
