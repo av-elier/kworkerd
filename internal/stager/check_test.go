@@ -2,6 +2,7 @@ package stager
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -431,5 +432,51 @@ func TestCheckBundleDefaultSizeLimit(t *testing.T) {
 	}
 	if res.Files != 2 {
 		t.Fatalf("Files = %d, want 2", res.Files)
+	}
+}
+
+func TestCheckBundleCanceledContext(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "index.js", "export default {};\n")
+	writeFile(t, dir, "wrangler.json", `{"main":"index.js","no_bundle":true,"compatibility_date":"2026-01-01"}`)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := CheckBundle(ctx, CheckOptions{
+		Dir:        dir,
+		WorkerName: "my-worker",
+		Inline:     false,
+	})
+	if err == nil {
+		t.Fatal("expected error for canceled context")
+	}
+	if got := stagercontract.ExitCodeOf(err); got != stagercontract.ExitFailed {
+		t.Fatalf("exit=%d, want 1", got)
+	}
+	if !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("error = %q, want check timed out", err.Error())
+	}
+}
+
+func TestCheckBundleWideDirectoryBatches(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "index.js", "export default {};\n")
+	writeFile(t, dir, "wrangler.json", `{"main":"index.js","no_bundle":true,"compatibility_date":"2026-01-01"}`)
+	// More entries than one checkReadDirBatch (1024) but under maxCheckEntries,
+	// exercising the bounded multi-batch ReadDir loop.
+	for i := 0; i < 1100; i++ {
+		writeFile(t, dir, fmt.Sprintf("f%04d.js", i), "x")
+	}
+
+	res, err := CheckBundle(context.Background(), CheckOptions{
+		Dir:        dir,
+		WorkerName: "my-worker",
+		Inline:     false,
+	})
+	if err != nil {
+		t.Fatalf("wide bundle rejected: %v", err)
+	}
+	if res.Files != 1102 {
+		t.Fatalf("Files = %d, want 1102", res.Files)
 	}
 }

@@ -2,6 +2,8 @@ package stager
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"time"
 
@@ -13,7 +15,13 @@ const (
 	// will walk before failing, preventing DoS via deeply nested or wide trees.
 	maxCheckEntries = 10000
 	// maxCheckDepth bounds directory nesting depth during the CheckBundle walk.
+	// It is intentionally stricter than extract.go's MaxArchiveDepth (100):
+	// CheckBundle walks caller-provided directory trees (not registry-controlled
+	// archives), so a tighter bound fails closed earlier at no legitimate cost.
 	maxCheckDepth = 32
+	// checkReadDirBatch bounds each ReadDir call during the CheckBundle walk so
+	// a single wide directory cannot allocate an unbounded entry slice.
+	checkReadDirBatch = 1024
 	// defaultCheckAppDirSizeLimit is the default cumulative byte cap when
 	// CheckOptions.AppDirSizeLimit is zero (128 MiB).
 	defaultCheckAppDirSizeLimit int64 = 128 * 1024 * 1024
@@ -53,6 +61,11 @@ type checkWalkState struct {
 // exists, and for non-inline bundles verifies assets.directory. Every
 // returned error is a *stagercontract.StagerError with a fixed sanitized
 // message; unknown keys and raw values are never echoed.
+//
+// Note: the walk accepts entries whose mode IsRegular(); a hardlink is
+// indistinguishable from the original regular file (same inode), so hardlinks
+// are permitted — each directory entry's size still counts toward the
+// cumulative byte cap.
 func CheckBundle(ctx context.Context, opts CheckOptions) (CheckResult, error) {
 	if !stagercontract.ValidWorkerName(opts.WorkerName) {
 		return CheckResult{}, &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "invalid worker name"}
@@ -144,16 +157,34 @@ func walkCheckBundle(ctx context.Context, root *os.Root, rel string, depth int, 
 	if err != nil {
 		return &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "failed to inspect bundle directory"}
 	}
-	dirEntries, err := f.ReadDir(-1)
-	_ = f.Close()
-	if err != nil {
-		return &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "failed to read bundle directory"}
-	}
-	for _, entry := range dirEntries {
-		st.entries++
-		if st.entries > maxCheckEntries {
-			return &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "bundle exceeds maximum entry count"}
+	// Read the directory in bounded batches so a single wide directory cannot
+	// allocate an unbounded entry slice; the context deadline and the total
+	// entry cap are enforced inside the loop.
+	var dirEntries []os.DirEntry
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = f.Close()
+			return &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "check timed out"}
 		}
+		batch, err := f.ReadDir(checkReadDirBatch)
+		if len(batch) > 0 {
+			st.entries += len(batch)
+			if st.entries > maxCheckEntries {
+				_ = f.Close()
+				return &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "bundle exceeds maximum entry count"}
+			}
+			dirEntries = append(dirEntries, batch...)
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			_ = f.Close()
+			return &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "failed to read bundle directory"}
+		}
+	}
+	_ = f.Close()
+	for _, entry := range dirEntries {
 		child := entry.Name()
 		if rel != "." {
 			child = rel + "/" + child

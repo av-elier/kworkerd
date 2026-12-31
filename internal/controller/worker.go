@@ -32,7 +32,6 @@ import (
 // v0.4.0, so holding no status.storeUID) to the verified metadata.uid of
 // its ClusterStore. The controller never backfills status.storeUID on its
 // own: only this annotation, naming the live UID exactly, pins it (#15).
-// It lives here, not in conditions.go, which another change owns.
 const PinStoreUIDAnnotation = "kworkerd.io/pin-store-uid"
 
 // ProjectionOptions are what the Worker controller needs to project
@@ -360,7 +359,10 @@ func (r *WorkerReconciler) bind(ctx context.Context, worker *v1alpha1.Worker) (r
 				// The annotation names the live UID exactly: persist
 				// it as the pin before any further write to the
 				// store, and proceed normally, the claim included.
-				if err := r.writeStatusWithCompleted(ctx, worker, WorkerConditions(store), storeName, prefix, annotation, true); err != nil {
+				// The generation stays incomplete (false): the claim,
+				// the projections, and the fleet reconciliation of the
+				// steps below are still pending.
+				if err := r.writeStatusWithCompleted(ctx, worker, WorkerConditions(store), storeName, prefix, annotation, false); err != nil {
 					return reconcile.Result{}, err
 				}
 				storeUID = annotation
@@ -496,8 +498,24 @@ type projectedSources struct {
 }
 
 // reconcileFleet reconciles <name>-cluster-key, <name>-source, and the
-// Deployment once StoreReady==True and projections succeeded.
-func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, prefix string, storeReady v1alpha1.Condition, sources projectedSources, conditions []v1alpha1.Condition) ([]v1alpha1.Condition, func(StatusNext), error) {
+// Deployment once StoreReady==True and projections succeeded. The rollout
+// gate is evaluated after every read-only input check and before the first
+// mutating child write, so a held rollout touches no child object at all.
+func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.Worker, store *v1alpha1.ClusterStore, prefix string, storeReady v1alpha1.Condition, sources projectedSources, conditions []v1alpha1.Condition) (outConditions []v1alpha1.Condition, outApplyStatus func(StatusNext), outErr error) {
+	desired := effectiveReplicas(worker)
+	workerKey := apitypes.NamespacedName{Namespace: worker.GetNamespace(), Name: worker.GetName()}
+	// gateAdmitted records that Evaluate newly reserved the in-flight slot
+	// of this Worker; slotLiveDep is the newest Deployment state seen (the
+	// applied object once the Deployment SSA succeeded). When a later step
+	// fails before the rollout settles, the deferred rollback releases the
+	// newly reserved slot so a failed apply never leaks it.
+	var gateAdmitted bool
+	var slotLiveDep *appsv1.Deployment
+	defer func() {
+		if gateAdmitted && r.rolloutGate != nil && (outErr != nil || outApplyStatus == nil) {
+			r.rolloutGate.ReleaseSlotIfIdle(workerKey, slotLiveDep, desired)
+		}
+	}()
 	scheme := r.client.Scheme()
 	depProbe := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: worker.GetNamespace(), Name: worker.GetName()}}
 	depState, depForeignErr, err := Classify(ctx, r.direct, scheme, worker, depProbe)
@@ -630,6 +648,109 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 			return nil, nil, err
 		}
 	}
+	// The rollout gate is evaluated here, after every read-only input check
+	// and before the first mutating child write: a held rollout touches no
+	// <name>-source, <name>-env, <name>-registry-ca, NetworkPolicy, Service,
+	// PDB, or Deployment. Evaluate needs only the Worker, the live
+	// Deployment (classified on the lightweight probe), and the resolved
+	// target image — BuildDeployment is not needed to decide.
+	if r.rolloutGate != nil && (r.rolloutGate.Enabled() || IsRolloutPaused(worker)) {
+		if r.rolloutGate.NeedsRehydrate() {
+			if err := r.rolloutGate.Rehydrate(ctx, r.client); err != nil {
+				return nil, nil, err
+			}
+		}
+		liveState, liveObj, foreignErr, err := classifyLive(ctx, r.direct, scheme, worker, depProbe)
+		if err != nil {
+			return nil, nil, err
+		}
+		if liveState == Foreign {
+			r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: "Deployment", objName: depProbe.Name})
+			failed := conditionPointer(NewCondition(CondFleetAvailable, False, ReasonForeignObject, foreignErr.Error()))
+			conditions = replaceCondition(conditions, *failed)
+			conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, nil, failed))
+			return conditions, nil, nil
+		}
+		var liveDep *appsv1.Deployment
+		if liveState == Managed && liveObj != nil {
+			liveDep = liveObj.(*appsv1.Deployment)
+		}
+		slotLiveDep = liveDep
+		decision := r.rolloutGate.Evaluate(worker, liveDep, workerOpts.WorkerdImage)
+		gateAdmitted = decision.AdmittedNew
+		if !decision.Allow {
+			var pf podFailure
+			stageSucceeded := false
+			if desired > 0 && liveDep != nil && liveDep.Status.ObservedGeneration >= liveDep.Generation {
+				pf, stageSucceeded, err = inspectPods(ctx, r.client, worker, liveDep)
+				if err != nil {
+					return nil, nil, err
+				}
+			}
+			var inputsCond *v1alpha1.Condition
+			removeInputs := false
+			switch {
+			case pf.inputsReason != "":
+				c := NewCondition(CondInputsReady, False, pf.inputsReason, pf.inputsMsg)
+				inputsCond = &c
+				conditions = replaceCondition(conditions, c)
+			case pf.fleetReason == ReasonContainerOOMKilled || pf.fleetReason == ReasonWorkerdCrashLoop:
+				if stageSucceeded {
+					c := NewCondition(CondInputsReady, True, "", "all referenced objects exist and bundle staging succeeded")
+					inputsCond = &c
+					conditions = replaceCondition(conditions, c)
+				} else {
+					removeInputs = true
+				}
+			case pf.fleetReason != "":
+				removeInputs = true
+			case stageSucceeded:
+				c := NewCondition(CondInputsReady, True, "", "all referenced objects exist and bundle staging succeeded")
+				inputsCond = &c
+				conditions = replaceCondition(conditions, c)
+			}
+			// Never mask a real live failure behind a hold reason: any
+			// FleetAvailable=False of the live fleet (crash, OOM, stalled,
+			// staging, digest, contract, or pull failure) is reported as is.
+			liveFleet, _ := evaluateFleet(worker, liveDep, pf)
+			r.rolloutGate.ReportLiveHealth(workerKey, workerdChannelOf(worker), workerdImageOfDeployment(liveDep), desired, liveFleet, isMidRollout(liveDep, desired), true)
+			fleetCond := NewCondition(CondFleetAvailable, Unknown, decision.Reason, decision.Message)
+			explicitPhase := PhaseRollingOut
+			if liveFleet.Status == False {
+				fleetCond = liveFleet
+				explicitPhase = ""
+			}
+			if inputsCond != nil && inputsCond.Status == False {
+				// A real input failure derives Degraded from Ready; the
+				// hold must not paint the Worker RollingOut over it.
+				explicitPhase = ""
+			}
+			conditions = replaceCondition(conditions, fleetCond)
+			conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, inputsCond, &fleetCond))
+			selector := metav1.FormatLabelSelector(&metav1.LabelSelector{MatchLabels: podLabels(worker)})
+			serviceName := worker.GetName()
+			replicas := liveDep.Status.Replicas
+			readyReplicas := liveDep.Status.ReadyReplicas
+			updatedReplicas := liveDep.Status.UpdatedReplicas
+			applyStatus := func(status StatusNext) {
+				if removeInputs {
+					RemoveCondition(status.Conditions, CondInputsReady)
+				}
+				bound := status.Object.(*v1alpha1.Worker)
+				bound.Status.Replicas = ptr.To(replicas)
+				bound.Status.DesiredReplicas = ptr.To(desired)
+				bound.Status.ReadyReplicas = ptr.To(readyReplicas)
+				bound.Status.UpdatedReplicas = ptr.To(updatedReplicas)
+				bound.Status.Selector = ptr.To(selector)
+				bound.Status.ServiceName = ptr.To(serviceName)
+				// Intentionally leave Status.ReconciledRevision at the live Deployment revision.
+				if explicitPhase != "" {
+					*status.Phase = explicitPhase
+				}
+			}
+			return conditions, applyStatus, nil
+		}
+	}
 	deleteSource := false
 	if worker.Spec.Source.Inline != nil {
 		cm, err := BuildSourceConfigMap(worker, scheme)
@@ -749,95 +870,6 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	if err != nil {
 		return nil, nil, err
 	}
-	desired := effectiveReplicas(worker)
-	workerKey := apitypes.NamespacedName{Namespace: worker.GetNamespace(), Name: worker.GetName()}
-	if r.rolloutGate != nil && (r.rolloutGate.Enabled() || IsRolloutPaused(worker)) {
-		if r.rolloutGate.NeedsRehydrate() {
-			if err := r.rolloutGate.Rehydrate(ctx, r.client); err != nil {
-				return nil, nil, err
-			}
-		}
-		depState, liveObj, foreignErr, err := classifyLive(ctx, r.direct, scheme, worker, dep)
-		if err != nil {
-			return nil, nil, err
-		}
-		if depState == Foreign {
-			r.memoDelete(memoKey{workerNS: worker.GetNamespace(), workerName: worker.GetName(), kind: "Deployment", objName: dep.Name})
-			failed := conditionPointer(NewCondition(CondFleetAvailable, False, ReasonForeignObject, foreignErr.Error()))
-			conditions = replaceCondition(conditions, *failed)
-			conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, nil, failed))
-			return conditions, nil, nil
-		}
-		var liveDep *appsv1.Deployment
-		if depState == Managed && liveObj != nil {
-			liveDep = liveObj.(*appsv1.Deployment)
-		}
-		if decision := r.rolloutGate.Evaluate(worker, liveDep, workerOpts.WorkerdImage); !decision.Allow {
-			var pf podFailure
-			stageSucceeded := false
-			if desired > 0 && liveDep != nil && liveDep.Status.ObservedGeneration >= liveDep.Generation {
-				pf, stageSucceeded, err = inspectPods(ctx, r.client, worker, liveDep)
-				if err != nil {
-					return nil, nil, err
-				}
-			}
-			var inputsCond *v1alpha1.Condition
-			removeInputs := false
-			switch {
-			case pf.inputsReason != "":
-				c := NewCondition(CondInputsReady, False, pf.inputsReason, pf.inputsMsg)
-				inputsCond = &c
-				conditions = replaceCondition(conditions, c)
-			case pf.fleetReason == ReasonContainerOOMKilled || pf.fleetReason == ReasonWorkerdCrashLoop:
-				if stageSucceeded {
-					c := NewCondition(CondInputsReady, True, "", "all referenced objects exist and bundle staging succeeded")
-					inputsCond = &c
-					conditions = replaceCondition(conditions, c)
-				} else {
-					removeInputs = true
-				}
-			case pf.fleetReason != "":
-				removeInputs = true
-			case stageSucceeded:
-				c := NewCondition(CondInputsReady, True, "", "all referenced objects exist and bundle staging succeeded")
-				inputsCond = &c
-				conditions = replaceCondition(conditions, c)
-			}
-			// Never mask a real live crash/OOM/stalled failure behind a hold reason.
-			liveFleet, _ := evaluateFleet(worker, liveDep, pf)
-			r.rolloutGate.ReportLiveHealth(workerKey, workerdChannelOf(worker), workerdImageOfDeployment(liveDep), desired, liveFleet, isMidRollout(liveDep, desired))
-			fleetCond := NewCondition(CondFleetAvailable, Unknown, decision.Reason, decision.Message)
-			explicitPhase := PhaseRollingOut
-			if liveFleet.Status == False && isBreakerReason(liveFleet.Reason) {
-				fleetCond = liveFleet
-				explicitPhase = ""
-			}
-			conditions = replaceCondition(conditions, fleetCond)
-			conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, inputsCond, &fleetCond))
-			selector := metav1.FormatLabelSelector(&metav1.LabelSelector{MatchLabels: podLabels(worker)})
-			serviceName := worker.GetName()
-			replicas := liveDep.Status.Replicas
-			readyReplicas := liveDep.Status.ReadyReplicas
-			updatedReplicas := liveDep.Status.UpdatedReplicas
-			applyStatus := func(status StatusNext) {
-				if removeInputs {
-					RemoveCondition(status.Conditions, CondInputsReady)
-				}
-				bound := status.Object.(*v1alpha1.Worker)
-				bound.Status.Replicas = ptr.To(replicas)
-				bound.Status.DesiredReplicas = ptr.To(desired)
-				bound.Status.ReadyReplicas = ptr.To(readyReplicas)
-				bound.Status.UpdatedReplicas = ptr.To(updatedReplicas)
-				bound.Status.Selector = ptr.To(selector)
-				bound.Status.ServiceName = ptr.To(serviceName)
-				// Intentionally leave Status.ReconciledRevision at the live Deployment revision.
-				if explicitPhase != "" {
-					*status.Phase = explicitPhase
-				}
-			}
-			return conditions, applyStatus, nil
-		}
-	}
 	appliedDepObj, failed, err := r.applyFreshMemo(ctx, worker, dep)
 	if err != nil {
 		return nil, nil, err
@@ -847,6 +879,9 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 		conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, nil, failed))
 		return conditions, nil, nil
 	}
+	// The Deployment SSA succeeded: the applied object is the newest live
+	// state, and a genuine mid-rollout on it keeps its admitted slot.
+	slotLiveDep = appliedDepObj.(*appsv1.Deployment)
 	// Defer Managed <name>-registry-ca deletion until after Deployment SSA
 	// succeeds so existing OCI pods never lose their CA mount mid-rollout.
 	deleteRegistryCA := !needRegistryCA
@@ -919,7 +954,9 @@ func (r *WorkerReconciler) reconcileFleet(ctx context.Context, worker *v1alpha1.
 	}
 	fleetCond, explicitPhase := evaluateFleet(worker, liveDep, pf)
 	if r.rolloutGate != nil {
-		r.rolloutGate.ReportLiveHealth(workerKey, workerdChannelOf(worker), workerdImageOfDeployment(liveDep), desired, fleetCond, desired > 0 && isMidRollout(liveDep, desired))
+		// An unheld report: any stale hold entry of a previous target or
+		// a removed pause annotation is cleared by the gate.
+		r.rolloutGate.ReportLiveHealth(workerKey, workerdChannelOf(worker), workerdImageOfDeployment(liveDep), desired, fleetCond, desired > 0 && isMidRollout(liveDep, desired), false)
 	}
 	conditions = replaceCondition(conditions, fleetCond)
 	conditions = replaceCondition(conditions, deriveReady(storeReady, clusterKey, inputsCond, &fleetCond))

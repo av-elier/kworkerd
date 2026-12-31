@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -125,6 +126,25 @@ func (r *WorkerReconciler) purgeWait(ctx context.Context, worker *v1alpha1.Worke
 		return reconcile.Result{}, err
 	}
 	return RequeueAfter(requeue), nil
+}
+
+// maxPinAnnMessageChars bounds the kworkerd.io/pin-store-uid annotation
+// value echoed into a PurgeFailed message: the annotation is operator input
+// of unbounded length, and a status message must stay readable.
+const maxPinAnnMessageChars = 128
+
+// pinAnnForMessage cuts a pin-store-uid annotation value to
+// maxPinAnnMessageChars bytes for echoing into a status message, without
+// splitting a UTF-8 encoding.
+func pinAnnForMessage(pinAnn string) string {
+	if len(pinAnn) <= maxPinAnnMessageChars {
+		return pinAnn
+	}
+	cut := pinAnn[:maxPinAnnMessageChars]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut
 }
 
 // reconcileDeletion drives Retain, skip-purge-on-delete, and Purge deletion
@@ -251,7 +271,7 @@ func (r *WorkerReconciler) reconcileDeletion(ctx context.Context, worker *v1alph
 		case pinAnn != "" && pinAnn == string(store.GetUID()):
 			expectedUID = pinAnn
 		case pinAnn != "":
-			return r.purgeFailed(ctx, worker, fmt.Sprintf("ClusterStore %s UID %s does not match the %s annotation %s; verify the UID or set kworkerd.io/skip-purge-on-delete=true", storeName, store.GetUID(), PinStoreUIDAnnotation, pinAnn), r.projectionDelay())
+			return r.purgeFailed(ctx, worker, fmt.Sprintf("ClusterStore %s UID %s does not match the %s annotation %s; verify the UID or set kworkerd.io/skip-purge-on-delete=true", storeName, store.GetUID(), PinStoreUIDAnnotation, pinAnnForMessage(pinAnn)), r.projectionDelay())
 		default:
 			return r.purgeFailed(ctx, worker, fmt.Sprintf("Worker status.storeUID is unset (legacy pre-v0.4.0 bind); verify ClusterStore %s UID and set %s=<uid> or set kworkerd.io/skip-purge-on-delete=true", storeName, PinStoreUIDAnnotation), r.projectionDelay())
 		}
@@ -540,15 +560,25 @@ func patchDeploymentReplicasZero(ctx context.Context, direct ctrlclient.Client, 
 // scaleDownIfSuspended scales a managed, Worker-controlled Deployment to
 // replicas=0 and paused=false when effectiveReplicas(worker) == 0, so
 // Suspended Workers still stop on Degraded store/key/input exits. Missing,
-// foreign, and labeled-but-unowned Deployments are left untouched.
-func (r *WorkerReconciler) scaleDownIfSuspended(ctx context.Context, worker *v1alpha1.Worker) error {
+// foreign, and labeled-but-unowned Deployments are left untouched. Every
+// successful exit also reports the scale to the rollout gate, so scaling a
+// crashing or in-flight Worker to 0 under any error state (store mismatch,
+// unbound, claim refusal, unknown channel, refused projection) releases its
+// breaker, its in-flight slot, and any stale hold immediately.
+func (r *WorkerReconciler) scaleDownIfSuspended(ctx context.Context, worker *v1alpha1.Worker) (err error) {
 	if effectiveReplicas(worker) != 0 {
 		return nil
 	}
+	defer func() {
+		if err == nil && r.rolloutGate != nil {
+			r.rolloutGate.ReportLiveHealth(apitypes.NamespacedName{Namespace: worker.GetNamespace(), Name: worker.GetName()},
+				workerdChannelOf(worker), "", 0, v1alpha1.Condition{}, false, false)
+		}
+	}()
 	depProbe := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: worker.GetNamespace(), Name: worker.GetName()}}
-	state, liveObj, _, err := classifyLive(ctx, r.direct, r.client.Scheme(), worker, depProbe)
-	if err != nil {
-		return err
+	state, liveObj, _, classifyErr := classifyLive(ctx, r.direct, r.client.Scheme(), worker, depProbe)
+	if classifyErr != nil {
+		return classifyErr
 	}
 	if state == Missing {
 		return nil

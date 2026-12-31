@@ -1,6 +1,6 @@
 # Operations Guide & Runbooks
 
-This guide covers day-2 operations, recovery procedures, and the seven Prometheus alert runbooks referenced by [`config/monitoring/prometheusrule.yaml`](../config/monitoring/prometheusrule.yaml).
+This guide covers day-2 operations, recovery procedures, and the eight Prometheus alert runbooks referenced by [`config/monitoring/prometheusrule.yaml`](../config/monitoring/prometheusrule.yaml).
 
 ## 1. Credential Rotation
 
@@ -105,7 +105,7 @@ If a previously valid `optional: true` `configMapRef`/`secretRef` (or any ref) i
 
 **Controller concurrency (`--worker-concurrency` / `--store-concurrency`):** Both default to **`4`** (up from `1` in `v0.1.0`, valid range `1..64`), eliminating head-of-line blocking behind slow bucket probes at the cost of up to ~4× worst-case parallel direct API-server requests during bursts. Pass `--worker-concurrency=1 --store-concurrency=1` on tightly constrained control planes.
 
-**`v0.3.0` runtime flags:** `--workerd-image-channels` (staged `workerd` rollout channels, §4 Channel Promotion), the HA manager default (`replicas: 2` + `RollingUpdate` + `PDB`; opt out with `hack/render-install.sh --replicas 1`), and the opt-in manager `NetworkPolicy` rendered by `--api-cidr` (dual-stack IPv4/IPv6; the default `install.yaml` omits it). `ClusterStore.spec.s3.addressingStyle` (`Auto|Path|VirtualHosted`) and the stager purge flag `--s3-addressing-style` are per-store/per-purge settings, not manager flags. See [docs/api-reference.md §8](api-reference.md#8-manager-cli-flags) for all 23 manager flags.
+**`v0.3.0` runtime flags:** `--workerd-image-channels` (staged `workerd` rollout channels, §4 Channel Promotion), the HA manager default (`replicas: 2` + `RollingUpdate` + `PDB`; opt out with `hack/render-install.sh --replicas 1`), and the opt-in manager `NetworkPolicy` rendered by `--api-cidr` (dual-stack IPv4/IPv6; the default `install.yaml` omits it). `ClusterStore.spec.s3.addressingStyle` (`Auto|Path|VirtualHosted`) and the stager purge flag `--s3-addressing-style` are per-store/per-purge settings, not manager flags. See [docs/api-reference.md §8](api-reference.md#8-manager-cli-flags) for all 25 manager flags.
 
 ## 6. Bucket Backup, Restore & Telemetry Lifecycle
 
@@ -115,9 +115,9 @@ If a previously valid `optional: true` `configMapRef`/`secretRef` (or any ref) i
 - **OTel Collector `k8sattributes` note (`v0.3.0`):** `workerd 2026-12-23` **ignores** `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` — the exported `service.name` is always the `Worker.metadata.name`, so same-named Workers in different namespaces collapse into one service. Run an OpenTelemetry Collector with the **`k8sattributes` processor** in front of your backend to enrich spans with `k8s.namespace.name` / `k8s.pod.name`, or give each environment a distinct Worker name (see [migration.md](migration.md) §5).
 - Back up only while all Writers for a `status.bucketPrefix` are scaled to `0` and leases have expired. Restore into the exact same `<bucket>/<namespace>/<name>/` prefix with `Worker` scaled to `0`, then scale back up.
 
-## 7. Custom `kworkerd_*` Metrics (shipped in `v0.3.0` / Block 12.1)
+## 7. Custom `kworkerd_*` Metrics (shipped in `v0.3.0` / Block 12.1, fleet rollout gauges added in Block 13.2)
 
-The controllers emit 6 custom Prometheus metrics on the manager's metrics endpoint (default `127.0.0.1:8080`, fail-closed; expose them with the opt-in `config/monitoring/{metrics-overlay,service,servicemonitor}.yaml`):
+The controllers emit 8 custom Prometheus metrics on the manager's metrics endpoint (default `127.0.0.1:8080`, fail-closed; expose them with the opt-in `config/monitoring/{metrics-overlay,service,servicemonitor}.yaml`):
 
 | Metric | Type | Labels | Meaning |
 | :--- | :--- | :--- | :--- |
@@ -127,6 +127,8 @@ The controllers emit 6 custom Prometheus metrics on the manager's metrics endpoi
 | `kworkerd_clusterstore_bucket_reachable` | gauge | `store`, `provider` | `1` when the bucket probe passed (Workload Identity stores carry no series) |
 | `kworkerd_store_probe_duration_seconds` | histogram | `store`, `provider`, `result` | Duration of one bucket probe |
 | `kworkerd_purge_total` | counter | `result` (`succeeded`/`failed`/`skipped`) | Purge outcomes; pre-initialized to `0` so the first failure is visible |
+| `kworkerd_fleet_rollout_in_flight` | gauge | `channel` | Worker fleet rollouts currently mid-rollout, per runtime channel (`--max-concurrent-fleet-rollouts`) |
+| `kworkerd_fleet_rollout_blocked` | gauge | `channel`, `reason` (`paused`/`concurrency_limit`/`circuit_breaker`) | Worker rollouts held by the fleet rollout gate, per channel and hold reason |
 
 No `kube-state-metrics` `customResourceState` workaround is needed anymore: `KworkerdPurgeFailed`, `KworkerdWorkerDegraded`, and `KworkerdStoreUnreachable` read these series directly. No label ever carries a digest, revision, pod label, or Secret value, and a deleted Worker/ClusterStore leaves no series behind.
 
@@ -134,7 +136,7 @@ No `kube-state-metrics` `customResourceState` workaround is needed anymore: `Kwo
 
 ## Alert Runbooks
 
-These seven anchors match `runbook_url` in [`config/monitoring/prometheusrule.yaml`](../config/monitoring/prometheusrule.yaml).
+These eight anchors match `runbook_url` in [`config/monitoring/prometheusrule.yaml`](../config/monitoring/prometheusrule.yaml).
 
 <a id="alert-reconcile-errors"></a>
 ### KworkerdReconcileErrors
@@ -188,11 +190,12 @@ These seven anchors match `runbook_url` in [`config/monitoring/prometheusrule.ya
 - **Expression:** `kworkerd_clusterstore_bucket_reachable == 0` (`for: 5m`, `critical`; custom `kworkerd_*` metric, no `kube-state-metrics` required). Stores in Workload Identity mode carry no series (their pods probe the bucket on startup).
 - **Meaning:** The controller's bucket probe of a `ClusterStore` with static credentials has failed for 5 minutes. The series carries `store` and `provider` labels.
 - **Triage:** Check the store's conditions (`kubectl get clusterstore <name> -o jsonpath='{.status.conditions}'`): `BucketReachable=False/BucketUnreachable` names the failed probe step; `CredentialsInvalid` means the bucket refused the credentials. Verify the bucket exists, the endpoint/CIDR egress rules (manager `NetworkPolicy` from `config/networkpolicy/`), DNS, TLS/CA bundle (`caBundleConfigMapRef`), and — for S3-compatible stores — that `spec.s3.addressingStyle` matches what the provider expects.
+- **Mitigation:** Restore bucket reachability or fix the credentials/CA; the probe re-runs every `--store-probe-interval` (60s default) and on source changes, and bound Workers recover automatically once `BucketReachable=True`.
 
 <a id="alert-fleet-rollout-halted"></a>
 ### KworkerdFleetRolloutHalted
 
 - **Expression:** `kworkerd_fleet_rollout_blocked{reason="circuit_breaker"} > 0` (`for: 5m`, `warning`; custom `kworkerd_*` metric, no `kube-state-metrics` required).
 - **Meaning:** At least one `Worker` rollout on the labelled `channel` is held with `FleetAvailable=Unknown/RolloutHalted` (`status.phase: RollingOut`) because another `Worker` already running the target `workerd` image reported `WorkerdCrashLoop`, `ContainerOOMKilled`, or `RolloutStalled` while `--halt-rollout-on-degraded` is enabled.
-- **Triage:** List `Worker`s on that channel (`kubectl get workers -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,PHASE:.status.phase,REASON:.status.conditions[?(@.type=='FleetAvailable')].reason`), inspect the failing `Worker` pods/events, and either fix the underlying issue, pause/scale-to-0/delete the crashing `Worker` (which clears the breaker immediately), promote a new channel digest, or temporarily disable `--halt-rollout-on-degraded` for an emergency rollout.
-- **Mitigation:** Restore bucket reachability or fix the credentials/CA; the probe re-runs every `--store-probe-interval` (60s default) and on source changes, and bound Workers recover automatically once `BucketReachable=True`.
+- **Triage:** List `Worker`s on that channel (`kubectl get workers -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,PHASE:.status.phase,REASON:.status.conditions[?(@.type=='FleetAvailable')].reason`), inspect the failing `Worker` pods/events, and either fix the underlying crash, scale the crashing `Worker` to `0` or delete it (both clear the breaker immediately), promote a new channel digest, or temporarily disable `--halt-rollout-on-degraded` for an emergency rollout. Note that pausing the crashing `Worker` with `kworkerd.io/rollout-paused: "true"` does **not** clear the breaker: the pause only holds that Worker's own next rollout, while its live pods keep running the crashing image and keep the breaker tripped.
+- **Mitigation:** Clear the breaker at its source — fix the crash and let the Worker recover to `FleetAvailable=True`, scale the crashing Worker to `0`, or delete it; the halted waiters are woken through the gate's wakeup channel and roll automatically once the breaker clears.

@@ -81,8 +81,13 @@ type RolloutTarget struct {
 // admits the rollout; otherwise Reason is the condition reason to report
 // (RolloutReasonPaused, RolloutReasonQueued, or RolloutReasonHalted),
 // BlockReason is the blocked-metric reason, and Message explains the hold.
+// AdmittedNew reports whether an allowing verdict newly reserved the
+// in-flight slot of the Worker (rather than bypassing or re-admitting a
+// slot it already held), so the caller can roll the reservation back when
+// a later apply step fails before the Deployment rolls.
 type RolloutDecision struct {
 	Allow       bool
+	AdmittedNew bool
 	Reason      string
 	BlockReason string
 	Message     string
@@ -93,8 +98,10 @@ type RolloutDecision struct {
 // and halts rollouts to a (channel, image) pair whose current runners report
 // WorkerdCrashLoop, ContainerOOMKilled, or RolloutStalled. All state is
 // per-instance; the only package-level mutable state is the pair of
-// Prometheus collectors, which refreshGaugesLocked Reset()s and rewrites on
-// every change so no stale series survives a deleted channel or a test.
+// Prometheus collectors and the series tracking of refreshGaugesLocked,
+// which updates the collectors incrementally so no stale series survives a
+// deleted channel, a leader failover, or a test, and no scrape ever observes
+// a transient drop that would reset a Prometheus for: timer.
 //
 // The reconciler calls Evaluate before applying a new target image and
 // ReportLiveHealth after every reconcile; Forget releases a deleted Worker.
@@ -253,9 +260,14 @@ func (c *RolloutCoordinator) Rehydrate(ctx context.Context, reader ctrlclient.Re
 // FleetAvailable condition, and whether its Deployment is mid-rollout. A
 // Worker scaled to zero releases every claim it holds; a degraded Worker
 // trips or clears the circuit breaker of the (channel, image) it runs;
-// a Worker that stopped deploying frees its in-flight slot. Whenever a slot
-// opens or a breaker set empties, the sorted waiters are woken.
-func (c *RolloutCoordinator) ReportLiveHealth(key types.NamespacedName, channel, liveWorkerdImage string, desired int32, fleetCond v1alpha1.Condition, isDeploying bool) {
+// a Worker that stopped deploying frees its in-flight slot. held reports
+// whether this reconcile held the Worker's rollout (the caller just
+// received a non-allowing Evaluate verdict): an unheld report also clears
+// any stale paused, queued, or halted entry, so a reverted target image or
+// channel digest, or an unpaused Worker under a disabled gate, never leaks
+// a hold entry forever. Whenever a slot opens or a breaker set empties, the
+// sorted waiters are woken.
+func (c *RolloutCoordinator) ReportLiveHealth(key types.NamespacedName, channel, liveWorkerdImage string, desired int32, fleetCond v1alpha1.Condition, isDeploying bool, held bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -281,6 +293,15 @@ func (c *RolloutCoordinator) ReportLiveHealth(key types.NamespacedName, channel,
 			c.breakerWorkers[target] = map[types.NamespacedName]bool{}
 		}
 		c.breakerWorkers[target][key] = true
+	}
+
+	// An unheld Worker keeps no hold entry: the hold of a previous target
+	// (or of a pause annotation since removed) is stale and would otherwise
+	// leak its blocked series forever.
+	if !held {
+		delete(c.paused, key)
+		delete(c.queued, key)
+		delete(c.halted, key)
 	}
 
 	_, wasInFlight := c.inFlight[key]
@@ -309,10 +330,38 @@ func (c *RolloutCoordinator) Evaluate(worker *v1alpha1.Worker, liveDep *appsv1.D
 	defer c.mu.Unlock()
 
 	// Bypass: initial creation, emergency scale-to-zero, or already on the
-	// target image. These never mutate the gate state: ReportLiveHealth and
-	// Forget own the cleanup of any stale claim.
+	// target image. A hold entry of a previous target is stale here — a
+	// reverted digest or a removed pause annotation must not leak it — so
+	// the bypass clears paused, queued, and halted. The in-flight slot is
+	// cleared only when no live Deployment can still be mid-rollout on the
+	// target: ReportLiveHealth owns the slot of a Deployment that is.
 	if liveDep == nil || effectiveReplicas(worker) == 0 ||
 		workerdImageOfDeployment(liveDep) == targetWorkerdImage {
+		cleared := false
+		if _, ok := c.paused[key]; ok {
+			delete(c.paused, key)
+			cleared = true
+		}
+		if _, ok := c.queued[key]; ok {
+			delete(c.queued, key)
+			cleared = true
+		}
+		if _, ok := c.halted[key]; ok {
+			delete(c.halted, key)
+			cleared = true
+		}
+		freedSlot := false
+		if liveDep == nil || effectiveReplicas(worker) == 0 {
+			if _, ok := c.inFlight[key]; ok {
+				delete(c.inFlight, key)
+				freedSlot = true
+				cleared = true
+			}
+		}
+		if cleared {
+			c.refreshGaugesLocked()
+			c.wakeLocked(c.slotsFreeLocked(freedSlot), nil)
+		}
 		return RolloutDecision{Allow: true}
 	}
 
@@ -361,9 +410,10 @@ func (c *RolloutCoordinator) Evaluate(worker *v1alpha1.Worker, liveDep *appsv1.D
 	}
 	delete(c.queued, key)
 
+	_, alreadyHeld := c.inFlight[key]
 	c.inFlight[key] = target
 	c.refreshGaugesLocked()
-	return RolloutDecision{Allow: true}
+	return RolloutDecision{Allow: true, AdmittedNew: !alreadyHeld}
 }
 
 // Forget releases every claim a deleted Worker holds and wakes the next
@@ -379,6 +429,27 @@ func (c *RolloutCoordinator) Forget(key types.NamespacedName) {
 	delete(c.halted, key)
 	c.refreshGaugesLocked()
 	c.wakeLocked(c.slotsFreeLocked(wasInFlight), clearedBreakers)
+}
+
+// ReleaseSlotIfIdle rolls back the in-flight slot an allowing Evaluate
+// verdict newly reserved for key when a later apply step failed before the
+// Deployment rolled: the slot is released only when the live Deployment is
+// not genuinely mid-rollout (a real rollout keeps its slot until
+// ReportLiveHealth observes it settle), and the freed slot wakes the next
+// sorted queued waiters. liveDep is the newest Deployment state the caller
+// has seen — the applied object once the Deployment SSA succeeded.
+func (c *RolloutCoordinator) ReleaseSlotIfIdle(key types.NamespacedName, liveDep *appsv1.Deployment, desired int32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if liveDep != nil && desired > 0 && isMidRollout(liveDep, desired) {
+		return
+	}
+	if _, ok := c.inFlight[key]; !ok {
+		return
+	}
+	delete(c.inFlight, key)
+	c.refreshGaugesLocked()
+	c.wakeLocked(c.slotsFreeLocked(true), nil)
 }
 
 // detachBreakerLocked removes key from every breaker set and returns the
@@ -461,27 +532,58 @@ func sortNamespacedNames(keys []types.NamespacedName) {
 	})
 }
 
-// refreshGaugesLocked rewrites both fleet rollout gauges from the current
-// state. Reset() first guarantees that a channel or reason that dropped to
-// zero leaves no stale series — across deleted Workers, promoted images,
-// leader failovers, and unit tests sharing the package-level collectors.
-// Must be called with mu held.
+// blockedSeriesKey identifies one fleetRolloutBlocked series by its labels.
+type blockedSeriesKey struct {
+	channel string
+	reason  string
+}
+
+// rolloutGaugeSeries tracks the series the package-level fleet rollout
+// collectors currently hold, so refreshGaugesLocked updates them
+// incrementally — active keys are Set in place and only disappeared keys are
+// deleted — instead of Reset()ing both collectors on every change. A Reset
+// would make every scrape observe a transient drop of a live series and
+// reset its Prometheus for: timer. The tracking is package-level, like the
+// collectors, because a leader failover hands the collectors to a fresh
+// coordinator whose own tracking would be empty; guarded by mu, always
+// taken after the coordinator mutex inside refreshGaugesLocked.
+var rolloutGaugeSeries = struct {
+	mu               sync.Mutex
+	inFlightChannels map[string]bool
+	blocked          map[blockedSeriesKey]bool
+}{
+	inFlightChannels: map[string]bool{},
+	blocked:          map[blockedSeriesKey]bool{},
+}
+
+// refreshGaugesLocked reconciles both fleet rollout gauges with the current
+// state incrementally: series that stay active keep their identity (only
+// their value is Set), and DeleteLabelValues runs only for keys that
+// disappeared — across deleted Workers, promoted images, leader failovers,
+// and unit tests sharing the package-level collectors. Must be called with
+// the coordinator mu held.
 func (c *RolloutCoordinator) refreshGaugesLocked() {
-	fleetRolloutInFlight.Reset()
-	fleetRolloutBlocked.Reset()
+	rolloutGaugeSeries.mu.Lock()
+	defer rolloutGaugeSeries.mu.Unlock()
+
 	inFlightByChannel := map[string]int{}
 	for _, target := range c.inFlight {
 		inFlightByChannel[target.Channel]++
 	}
+	for channel := range rolloutGaugeSeries.inFlightChannels {
+		if _, ok := inFlightByChannel[channel]; !ok {
+			fleetRolloutInFlight.DeleteLabelValues(channel)
+			delete(rolloutGaugeSeries.inFlightChannels, channel)
+		}
+	}
 	for channel, count := range inFlightByChannel {
 		fleetRolloutInFlight.WithLabelValues(channel).Set(float64(count))
+		rolloutGaugeSeries.inFlightChannels[channel] = true
 	}
-	blocked := map[string]map[string]int{}
+
+	blocked := map[blockedSeriesKey]int{}
 	addBlocked := func(channel, reason string) {
-		if blocked[channel] == nil {
-			blocked[channel] = map[string]int{}
-		}
-		blocked[channel][reason]++
+		blocked[blockedSeriesKey{channel: channel, reason: reason}]++
 	}
 	for _, target := range c.paused {
 		addBlocked(target.Channel, RolloutBlockPaused)
@@ -492,9 +594,14 @@ func (c *RolloutCoordinator) refreshGaugesLocked() {
 	for _, target := range c.halted {
 		addBlocked(target.Channel, RolloutBlockCircuitBreaker)
 	}
-	for channel, reasons := range blocked {
-		for reason, count := range reasons {
-			fleetRolloutBlocked.WithLabelValues(channel, reason).Set(float64(count))
+	for key := range rolloutGaugeSeries.blocked {
+		if _, ok := blocked[key]; !ok {
+			fleetRolloutBlocked.DeleteLabelValues(key.channel, key.reason)
+			delete(rolloutGaugeSeries.blocked, key)
 		}
+	}
+	for key, count := range blocked {
+		fleetRolloutBlocked.WithLabelValues(key.channel, key.reason).Set(float64(count))
+		rolloutGaugeSeries.blocked[key] = true
 	}
 }

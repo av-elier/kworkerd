@@ -159,6 +159,28 @@ func TestRunCheckCLI(t *testing.T) {
 		}
 	})
 
+	t.Run("explicit zero app-dir-size-limit returns ExitUsage", func(t *testing.T) {
+		dir := t.TempDir()
+		code, _, stderr := runCheckResult(t, []string{"check", "--dir=" + dir, "--worker-name=my-worker", "--app-dir-size-limit=0"})
+		if code != stagercontract.ExitUsage {
+			t.Fatalf("code=%d, want 2", code)
+		}
+		if !strings.Contains(stderr, "invalid app-dir-size-limit") {
+			t.Fatalf("stderr=%q, want invalid app-dir-size-limit", stderr)
+		}
+	})
+
+	t.Run("explicit negative app-dir-size-limit returns ExitUsage", func(t *testing.T) {
+		dir := t.TempDir()
+		code, _, stderr := runCheckResult(t, []string{"check", "--dir=" + dir, "--worker-name=my-worker", "--app-dir-size-limit=-1"})
+		if code != stagercontract.ExitUsage {
+			t.Fatalf("code=%d, want 2", code)
+		}
+		if !strings.Contains(stderr, "invalid app-dir-size-limit") {
+			t.Fatalf("stderr=%q, want invalid app-dir-size-limit", stderr)
+		}
+	})
+
 	t.Run("missing dir returns exit 1", func(t *testing.T) {
 		code, _, _ := runCheckResult(t, []string{"check", "--dir=" + filepath.Join(t.TempDir(), "nonexistent"), "--worker-name=my-worker"})
 		if code != stagercontract.ExitFailed {

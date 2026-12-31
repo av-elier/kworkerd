@@ -141,10 +141,11 @@ var storeUIDUnpinned = struct {
 }{last: map[types.NamespacedName]int64{}}
 
 // noteStoreUIDUnpinned emits the StoreUIDUnpinned Event at most once per
-// generation of worker and reports whether it emitted. A Worker that holds
-// a pinned status.storeUID, or whose kworkerd.io/pin-store-uid annotation
-// names the live UID of its store, emits nothing: only a legacy Worker
-// that serves on no verified UID pin warns.
+// generation of worker and reports whether it emitted. It checks only
+// status.storeUID and the once-per-generation memory: the caller runs it
+// solely for a legacy Worker whose kworkerd.io/pin-store-uid annotation
+// names no verified UID, so a Worker that holds a pinned status.storeUID
+// emits nothing here.
 func noteStoreUIDUnpinned(recorder events.EventRecorder, worker *v1alpha1.Worker) bool {
 	if worker.Status.StoreUID != nil && *worker.Status.StoreUID != "" {
 		return false

@@ -370,6 +370,12 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "kworkerd-stager: missing or invalid required check flags")
 		return stagercontract.ExitUsage
 	}
+	// An explicitly passed --app-dir-size-limit must be positive; only an
+	// omitted flag falls back to the library default (128 MiB).
+	if appDirSizeLimit.set && appDirSizeLimit.val <= 0 {
+		_, _ = fmt.Fprintln(stderr, "kworkerd-stager: invalid app-dir-size-limit")
+		return stagercontract.ExitUsage
+	}
 
 	res, err := stager.CheckBundle(context.Background(), stager.CheckOptions{
 		Dir:             dir.val,

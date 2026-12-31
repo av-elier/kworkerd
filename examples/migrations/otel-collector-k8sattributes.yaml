@@ -10,8 +10,12 @@
 #   - k8s.deployment.name
 #
 # It does NOT:
-#   * Change the service.name that workerd exports (that is set by the
-#     workerd --otel flag / OTEL_SERVICE_NAME env var on the Worker pod).
+#   * Change the service.name that workerd exports: workerd 2026-12-23 ignores
+#     OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES and always exports
+#     service.name = Worker.metadata.name. The k8sattributes processor only
+#     adds k8s.namespace.name, k8s.pod.name, and k8s.deployment.name on the
+#     collector side, which is what disambiguates same-named Workers across
+#     namespaces (see docs/operations.md §6).
 #   * Enable R9 private egress (workerd's outbound fetch/connect to RFC 1918
 #     addresses remains blocked regardless of collector configuration).
 #   * Create or modify `services` bindings in wrangler.json (Worker-to-Worker

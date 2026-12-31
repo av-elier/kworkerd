@@ -24,11 +24,15 @@ var (
 	gateImageV3 = "ghcr.io/av-elier/workerd@sha256:" + strings.Repeat("3", 64)
 )
 
-// resetRolloutGauges clears the package-level fleet rollout collectors so
-// one test never reads the series of another.
+// resetRolloutGauges clears the package-level fleet rollout collectors and
+// their diff tracking so one test never reads the series of another.
 func resetRolloutGauges() {
 	fleetRolloutInFlight.Reset()
 	fleetRolloutBlocked.Reset()
+	rolloutGaugeSeries.mu.Lock()
+	defer rolloutGaugeSeries.mu.Unlock()
+	rolloutGaugeSeries.inFlightChannels = map[string]bool{}
+	rolloutGaugeSeries.blocked = map[blockedSeriesKey]bool{}
 }
 
 // rolloutGaugeValue returns the value of the fleet rollout gauge series that
@@ -156,7 +160,7 @@ func TestRolloutCoordinatorConcurrencyCap(t *testing.T) {
 
 	// w1 finishes deploying: its slot opens and w2 (sorted before w3) wakes.
 	c.ReportLiveHealth(gateKey("a", "w1"), "stable", gateImageV2, 2,
-		NewCondition(CondFleetAvailable, True, "", "ready"), false)
+		NewCondition(CondFleetAvailable, True, "", "ready"), false, false)
 	woke := wakeupNames(drainWakeups(c))
 	if len(woke) != 1 || woke[0] != "a/w2" {
 		t.Fatalf("wakeups after w1 finished = %v, want exactly [a/w2]", woke)
@@ -205,7 +209,7 @@ func TestRolloutCoordinatorCircuitBreaker(t *testing.T) {
 		ReasonScaledToZero, ReasonReconciling,
 	} {
 		c.ReportLiveHealth(gateKey("a", "degraded"), "stable", gateImageV2, 2,
-			NewCondition(CondFleetAvailable, False, reason, "not a breaker"), true)
+			NewCondition(CondFleetAvailable, False, reason, "not a breaker"), true, false)
 		w := gateWorker("b", "candidate", "stable", 2)
 		dep := gateDeployment("b", "candidate", gateImageV1, 2)
 		if d := c.Evaluate(w, dep, gateImageV2); !d.Allow {
@@ -216,7 +220,7 @@ func TestRolloutCoordinatorCircuitBreaker(t *testing.T) {
 	}
 	// FleetAvailable=True also never trips.
 	c.ReportLiveHealth(gateKey("a", "degraded"), "stable", gateImageV2, 2,
-		NewCondition(CondFleetAvailable, True, "", "ready"), true)
+		NewCondition(CondFleetAvailable, True, "", "ready"), true, false)
 	w := gateWorker("b", "candidate", "stable", 2)
 	dep := gateDeployment("b", "candidate", gateImageV1, 2)
 	if d := c.Evaluate(w, dep, gateImageV2); !d.Allow {
@@ -227,7 +231,7 @@ func TestRolloutCoordinatorCircuitBreaker(t *testing.T) {
 
 	// Now a Worker on (stable, v2) reports WorkerdCrashLoop: the breaker trips.
 	c.ReportLiveHealth(gateKey("a", "degraded"), "stable", gateImageV2, 2,
-		NewCondition(CondFleetAvailable, False, ReasonWorkerdCrashLoop, "crash"), true)
+		NewCondition(CondFleetAvailable, False, ReasonWorkerdCrashLoop, "crash"), true, false)
 
 	// Another stable Worker targeting v2 is halted.
 	w = gateWorker("b", "candidate", "stable", 2)
@@ -265,7 +269,7 @@ func TestRolloutCoordinatorCircuitBreaker(t *testing.T) {
 
 	// Recovery clears the breaker and wakes the halted waiter.
 	c.ReportLiveHealth(gateKey("a", "degraded"), "stable", gateImageV2, 2,
-		NewCondition(CondFleetAvailable, True, "", "recovered"), true)
+		NewCondition(CondFleetAvailable, True, "", "recovered"), true, false)
 	woke := wakeupNames(drainWakeups(c))
 	if len(woke) != 1 || woke[0] != "b/candidate" {
 		t.Fatalf("wakeups after recovery = %v, want exactly [b/candidate]", woke)
@@ -277,13 +281,13 @@ func TestRolloutCoordinatorCircuitBreaker(t *testing.T) {
 	// Trip the breaker again with ContainerOOMKilled, then clear by scale-to-0.
 	c.Forget(gateKey("b", "candidate"))
 	c.ReportLiveHealth(gateKey("a", "degraded"), "stable", gateImageV2, 2,
-		NewCondition(CondFleetAvailable, False, ReasonContainerOOMKilled, "oom"), true)
+		NewCondition(CondFleetAvailable, False, ReasonContainerOOMKilled, "oom"), true, false)
 	if d := c.Evaluate(w, dep, gateImageV2); d.Allow {
 		t.Fatal("candidate must be halted again after OOMKilled")
 	}
 	drainWakeups(c)
 	c.ReportLiveHealth(gateKey("a", "degraded"), "stable", "", 0,
-		NewCondition(CondFleetAvailable, False, ReasonScaledToZero, "scaled"), false)
+		NewCondition(CondFleetAvailable, False, ReasonScaledToZero, "scaled"), false, false)
 	woke = wakeupNames(drainWakeups(c))
 	if len(woke) != 1 || woke[0] != "b/candidate" {
 		t.Fatalf("wakeups after scale-to-0 = %v, want exactly [b/candidate]", woke)
@@ -295,7 +299,7 @@ func TestRolloutCoordinatorCircuitBreaker(t *testing.T) {
 	}
 	c.Forget(gateKey("b", "candidate"))
 	c.ReportLiveHealth(gateKey("a", "degraded"), "stable", gateImageV2, 2,
-		NewCondition(CondFleetAvailable, False, ReasonRolloutStalled, "stalled"), true)
+		NewCondition(CondFleetAvailable, False, ReasonRolloutStalled, "stalled"), true, false)
 	if d := c.Evaluate(w, dep, gateImageV2); d.Allow {
 		t.Fatal("candidate must be halted after RolloutStalled")
 	}
@@ -500,7 +504,7 @@ func TestRolloutCoordinatorReportLiveHealthScaleToZero(t *testing.T) {
 
 	// w1 holds the slot and trips the breaker on (stable, v2).
 	c.ReportLiveHealth(gateKey("a", "w1"), "stable", gateImageV2, 2,
-		NewCondition(CondFleetAvailable, False, ReasonWorkerdCrashLoop, "crash"), true)
+		NewCondition(CondFleetAvailable, False, ReasonWorkerdCrashLoop, "crash"), true, false)
 
 	// w2 queues behind the slot; w3 is halted by the breaker.
 	w2 := gateWorker("a", "w2", "stable", 2)
@@ -517,7 +521,7 @@ func TestRolloutCoordinatorReportLiveHealthScaleToZero(t *testing.T) {
 
 	// w1 scales to zero: slot and breaker both clear, both waiters wake in order.
 	c.ReportLiveHealth(gateKey("a", "w1"), "stable", "", 0,
-		NewCondition(CondFleetAvailable, False, ReasonScaledToZero, "zero"), false)
+		NewCondition(CondFleetAvailable, False, ReasonScaledToZero, "zero"), false, false)
 	woke := wakeupNames(drainWakeups(c))
 	if len(woke) != 2 || woke[0] != "a/w2" || woke[1] != "a/w3" {
 		t.Fatalf("wakeups after scale-to-0 = %v, want [a/w2 a/w3]", woke)
@@ -542,7 +546,7 @@ func TestRolloutCoordinatorReportLiveHealthScaleToZero(t *testing.T) {
 
 	// w2 finishes; w3 wakes and is admitted; all state drains.
 	c.ReportLiveHealth(gateKey("a", "w2"), "stable", gateImageV3, 2,
-		NewCondition(CondFleetAvailable, True, "", "ready"), false)
+		NewCondition(CondFleetAvailable, True, "", "ready"), false, false)
 	woke = wakeupNames(drainWakeups(c))
 	if len(woke) != 1 || woke[0] != "a/w3" {
 		t.Fatalf("wakeups after w2 finished = %v, want [a/w3]", woke)
@@ -614,3 +618,321 @@ var errFailingReader = &failingError{}
 type failingError struct{}
 
 func (e *failingError) Error() string { return "failing reader" }
+
+// TestRolloutCoordinatorUnheldReportClearsStaleHolds pins that an unheld
+// ReportLiveHealth clears the paused, queued, and halted entries of a
+// previous target, while a held report keeps the hold the reconciler just
+// recorded: a reverted digest or a removed pause annotation never leaks a
+// hold entry or its blocked series.
+func TestRolloutCoordinatorUnheldReportClearsStaleHolds(t *testing.T) {
+	resetRolloutGauges()
+	c := NewRolloutCoordinator(1, true)
+
+	// w2 holds the only slot; w1 queues behind it.
+	w2 := gateWorker("a", "w2", "stable", 2)
+	dep2 := gateDeployment("a", "w2", gateImageV1, 2)
+	if d := c.Evaluate(w2, dep2, gateImageV2); !d.Allow {
+		t.Fatalf("w2 must be admitted first, got %+v", d)
+	}
+	w1 := gateWorker("a", "w1", "stable", 2)
+	dep1 := gateDeployment("a", "w1", gateImageV1, 2)
+	if d := c.Evaluate(w1, dep1, gateImageV2); d.Allow || d.Reason != RolloutReasonQueued {
+		t.Fatalf("w1 must queue, got %+v", d)
+	}
+	if got, ok := rolloutGaugeValue(t, "kworkerd_fleet_rollout_blocked", map[string]string{"channel": "stable", "reason": RolloutBlockConcurrency}); !ok || got != 1 {
+		t.Fatalf("blocked{stable,concurrency_limit} = %v (exists %v), want 1", got, ok)
+	}
+
+	// The operator reverts w1's channel digest to the live image: the
+	// reconcile reports unheld health and the stale queue entry clears.
+	c.ReportLiveHealth(gateKey("a", "w1"), "stable", gateImageV1, 2,
+		NewCondition(CondFleetAvailable, True, "", "ready"), false, false)
+	if got := rolloutSeriesCount(t, "kworkerd_fleet_rollout_blocked"); got != 0 {
+		t.Errorf("blocked series = %d, want 0 after the unheld report cleared the stale queue entry", got)
+	}
+
+	// Pausing w1 records the hold; the held-path report must keep it.
+	paused := gateWorker("a", "w1", "stable", 2)
+	paused.Annotations = map[string]string{RolloutPausedAnnotation: "true"}
+	if d := c.Evaluate(paused, dep1, gateImageV2); d.Allow || d.Reason != RolloutReasonPaused {
+		t.Fatalf("paused w1 must be held, got %+v", d)
+	}
+	c.ReportLiveHealth(gateKey("a", "w1"), "stable", gateImageV1, 2,
+		NewCondition(CondFleetAvailable, True, "", "ready"), false, true)
+	if got, ok := rolloutGaugeValue(t, "kworkerd_fleet_rollout_blocked", map[string]string{"channel": "stable", "reason": RolloutBlockPaused}); !ok || got != 1 {
+		t.Errorf("blocked{stable,paused} = %v (exists %v), want 1 while the report is held", got, ok)
+	}
+}
+
+// TestRolloutCoordinatorUnpauseDisabledGateClearsStalePause pins the
+// disabled-gate leak: Evaluate records the pause of an annotated Worker
+// even when the gate is disabled, and once the annotation is gone the
+// reconciler skips Evaluate entirely — only the unheld report clears the
+// stale pause entry.
+func TestRolloutCoordinatorUnpauseDisabledGateClearsStalePause(t *testing.T) {
+	resetRolloutGauges()
+	c := NewRolloutCoordinator(0, false)
+	if c.Enabled() {
+		t.Fatal("a zero-value coordinator must not be Enabled")
+	}
+
+	pw := gateWorker("a", "pw", "stable", 2)
+	pw.Annotations = map[string]string{RolloutPausedAnnotation: "true"}
+	pdep := gateDeployment("a", "pw", gateImageV1, 2)
+	if d := c.Evaluate(pw, pdep, gateImageV2); d.Allow || d.Reason != RolloutReasonPaused {
+		t.Fatalf("an annotated Worker must be held even when the gate is disabled, got %+v", d)
+	}
+	if got, ok := rolloutGaugeValue(t, "kworkerd_fleet_rollout_blocked", map[string]string{"channel": "stable", "reason": RolloutBlockPaused}); !ok || got != 1 {
+		t.Fatalf("blocked{stable,paused} = %v (exists %v), want 1", got, ok)
+	}
+
+	// The annotation is removed: no Evaluate call happens anymore, and the
+	// unheld report of the normal reconcile path clears the stale pause.
+	c.ReportLiveHealth(gateKey("a", "pw"), "stable", gateImageV2, 2,
+		NewCondition(CondFleetAvailable, True, "", "ready"), false, false)
+	if got := rolloutSeriesCount(t, "kworkerd_fleet_rollout_blocked"); got != 0 {
+		t.Errorf("blocked series = %d, want 0 after unpausing under a disabled gate", got)
+	}
+}
+
+// TestRolloutCoordinatorEvaluateBypassClearsStaleClaims pins the bypass
+// cleanup: a bypassing Evaluate clears stale paused, queued, and halted
+// entries, and clears the in-flight slot only when no live Deployment can
+// still be mid-rollout on the target — a real mid-rollout keeps its slot.
+func TestRolloutCoordinatorEvaluateBypassClearsStaleClaims(t *testing.T) {
+	resetRolloutGauges()
+	c := NewRolloutCoordinator(1, true)
+
+	w1 := gateWorker("a", "w1", "stable", 2)
+	dep1 := gateDeployment("a", "w1", gateImageV1, 2)
+	if d := c.Evaluate(w1, dep1, gateImageV2); !d.Allow || !d.AdmittedNew {
+		t.Fatalf("w1 must be admitted with a newly reserved slot, got %+v", d)
+	}
+	w2 := gateWorker("a", "w2", "stable", 2)
+	dep2 := gateDeployment("a", "w2", gateImageV1, 2)
+	if d := c.Evaluate(w2, dep2, gateImageV2); d.Allow || d.Reason != RolloutReasonQueued {
+		t.Fatalf("w2 must queue, got %+v", d)
+	}
+	drainWakeups(c)
+
+	// w1's live Deployment disappears: the bypass clears the stale slot and
+	// wakes the queued waiter.
+	if d := c.Evaluate(w1, nil, gateImageV2); !d.Allow {
+		t.Fatalf("a missing live Deployment must bypass, got %+v", d)
+	}
+	woke := wakeupNames(drainWakeups(c))
+	if len(woke) != 1 || woke[0] != "a/w2" {
+		t.Fatalf("wakeups after the bypass freed the slot = %v, want [a/w2]", woke)
+	}
+	if got := rolloutSeriesCount(t, "kworkerd_fleet_rollout_in_flight"); got != 0 {
+		t.Errorf("in_flight series = %d, want 0 after the bypass cleared the slot", got)
+	}
+
+	// w2 re-evaluates and is admitted; its Deployment rolls onto v2.
+	if d := c.Evaluate(w2, dep2, gateImageV2); !d.Allow || !d.AdmittedNew {
+		t.Fatalf("w2 must be admitted after the wakeup, got %+v", d)
+	}
+	midDep2 := gateDeployment("a", "w2", gateImageV2, 2)
+	midDep2.Generation = 2
+	midDep2.Status.ObservedGeneration = 1 // mid-rollout on the target image
+
+	// A bypassing Evaluate on the target image keeps the mid-rollout slot:
+	// a third Worker still queues behind it.
+	if d := c.Evaluate(w2, midDep2, gateImageV2); !d.Allow {
+		t.Fatalf("already-on-target must bypass, got %+v", d)
+	}
+	w3 := gateWorker("a", "w3", "stable", 2)
+	dep3 := gateDeployment("a", "w3", gateImageV1, 2)
+	if d := c.Evaluate(w3, dep3, gateImageV2); d.Allow || d.Reason != RolloutReasonQueued {
+		t.Fatalf("w3 must still queue behind the mid-rollout slot, got %+v", d)
+	}
+
+	// A stale pause entry also clears on the already-on-target bypass: w3
+	// is paused while running v1, and the channel digest is reverted to v1.
+	paused3 := gateWorker("a", "w3", "stable", 2)
+	paused3.Annotations = map[string]string{RolloutPausedAnnotation: "true"}
+	if d := c.Evaluate(paused3, dep3, gateImageV2); d.Allow || d.Reason != RolloutReasonPaused {
+		t.Fatalf("paused w3 must be held, got %+v", d)
+	}
+	if d := c.Evaluate(paused3, dep3, gateImageV1); !d.Allow {
+		t.Fatalf("already-on-target must bypass the pause, got %+v", d)
+	}
+	if got, ok := rolloutGaugeValue(t, "kworkerd_fleet_rollout_blocked", map[string]string{"channel": "stable", "reason": RolloutBlockPaused}); ok {
+		t.Errorf("blocked{stable,paused} = %v, want no series after the bypass cleared the stale pause", got)
+	}
+}
+
+// TestRolloutCoordinatorReleaseSlotIfIdle pins the slot rollback of a
+// newly admitted rollout whose later apply step failed: the slot is
+// released when no real mid-rollout Deployment holds it, kept when one
+// does, and a key without a slot is a no-op.
+func TestRolloutCoordinatorReleaseSlotIfIdle(t *testing.T) {
+	resetRolloutGauges()
+	c := NewRolloutCoordinator(1, false)
+
+	w1 := gateWorker("a", "w1", "stable", 2)
+	dep1 := gateDeployment("a", "w1", gateImageV1, 2)
+	if d := c.Evaluate(w1, dep1, gateImageV2); !d.Allow || !d.AdmittedNew {
+		t.Fatalf("w1 must be admitted with a newly reserved slot, got %+v", d)
+	}
+	// Re-admitting a key that already holds the slot is not a new admit.
+	if d := c.Evaluate(w1, dep1, gateImageV2); !d.Allow || d.AdmittedNew {
+		t.Fatalf("re-admit of a held slot must not be AdmittedNew, got %+v", d)
+	}
+
+	w2 := gateWorker("a", "w2", "stable", 2)
+	dep2 := gateDeployment("a", "w2", gateImageV1, 2)
+	if d := c.Evaluate(w2, dep2, gateImageV2); d.Allow || d.Reason != RolloutReasonQueued {
+		t.Fatalf("w2 must queue, got %+v", d)
+	}
+	drainWakeups(c)
+
+	// The apply step failed before the Deployment rolled: the live
+	// Deployment is settled on v1, so the newly reserved slot rolls back
+	// and wakes the queued waiter.
+	c.ReleaseSlotIfIdle(gateKey("a", "w1"), dep1, 2)
+	woke := wakeupNames(drainWakeups(c))
+	if len(woke) != 1 || woke[0] != "a/w2" {
+		t.Fatalf("wakeups after the slot rollback = %v, want [a/w2]", woke)
+	}
+	if d := c.Evaluate(w2, dep2, gateImageV2); !d.Allow {
+		t.Fatalf("w2 must be admitted after the rollback, got %+v", d)
+	}
+
+	// A real mid-rollout keeps its slot: w2's Deployment rolls onto v2 and
+	// a rollback probe against it releases nothing.
+	midDep2 := gateDeployment("a", "w2", gateImageV2, 2)
+	midDep2.Generation = 2
+	midDep2.Status.ObservedGeneration = 1
+	c.ReleaseSlotIfIdle(gateKey("a", "w2"), midDep2, 2)
+	w3 := gateWorker("a", "w3", "stable", 2)
+	dep3 := gateDeployment("a", "w3", gateImageV1, 2)
+	if d := c.Evaluate(w3, dep3, gateImageV2); d.Allow || d.Reason != RolloutReasonQueued {
+		t.Fatalf("w3 must still queue behind the mid-rollout slot, got %+v", d)
+	}
+
+	// A key without a slot is a no-op and wakes nobody.
+	drainWakeups(c)
+	c.ReleaseSlotIfIdle(gateKey("a", "nobody"), nil, 2)
+	if woke := wakeupNames(drainWakeups(c)); len(woke) != 0 {
+		t.Errorf("wakeups after a no-op rollback = %v, want none", woke)
+	}
+}
+
+// TestScaleDownIfSuspendedReleasesGateClaims pins that scaling a Worker to
+// 0 under an error state releases its circuit breaker and its in-flight
+// slot through scaleDownIfSuspended — the helper every early exit of bind,
+// unbound, claim, and the unknown-channel path calls — so a crashing or
+// in-flight Worker scaled to 0 never keeps the gate's claims.
+func TestScaleDownIfSuspendedReleasesGateClaims(t *testing.T) {
+	resetRolloutGauges()
+	gate := NewRolloutCoordinator(1, true)
+
+	worker := unboundWorker("tenants", "wk-scale")
+	worker.Spec.Runtime = &v1alpha1.WorkerRuntime{Replicas: ptr.To(int32(0))}
+	replicas := int32(2)
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenants", Name: "wk-scale", UID: types.UID("uid-dep")},
+		Spec:       appsv1.DeploymentSpec{Replicas: &replicas},
+	}
+	SetManagedLabels(dep, worker, ComponentDeployment)
+	dep.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(worker, v1alpha1.GroupVersion.WithKind("Worker"))}
+
+	c := indexedBuilder(t, worker, dep).Build()
+	r := NewWorkerReconciler(c, c, nil, ProjectionOptions{}, RuntimeOptions{})
+	r.SetRolloutCoordinator(gate)
+
+	// The Worker's previous life: it holds the only slot and trips the
+	// breaker on (stable, v2) with a crash.
+	key := gateKey("tenants", "wk-scale")
+	gate.ReportLiveHealth(key, "stable", gateImageV2, 2,
+		NewCondition(CondFleetAvailable, False, ReasonWorkerdCrashLoop, "crash"), true, false)
+
+	cand := gateWorker("tenants", "cand", "stable", 2)
+	candDep := gateDeployment("tenants", "cand", gateImageV1, 2)
+	if d := gate.Evaluate(cand, candDep, gateImageV2); d.Allow || d.Reason != RolloutReasonHalted {
+		t.Fatalf("candidate to v2 must be halted by the breaker, got %+v", d)
+	}
+	if d := gate.Evaluate(cand, candDep, gateImageV3); d.Allow || d.Reason != RolloutReasonQueued {
+		t.Fatalf("candidate to v3 must queue behind the slot, got %+v", d)
+	}
+	drainWakeups(gate)
+
+	// The operator scales the crashing Worker to 0 while its store is
+	// broken, so the reconcile exits through scaleDownIfSuspended.
+	if err := r.scaleDownIfSuspended(t.Context(), worker); err != nil {
+		t.Fatalf("scaleDownIfSuspended: %v", err)
+	}
+	stored := &appsv1.Deployment{}
+	if err := c.Get(t.Context(), ctrlclient.ObjectKeyFromObject(dep), stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Spec.Replicas == nil || *stored.Spec.Replicas != 0 {
+		t.Fatalf("Deployment replicas = %v, want 0", stored.Spec.Replicas)
+	}
+
+	// The breaker cleared: a candidate to v2 is no longer halted.
+	if d := gate.Evaluate(cand, candDep, gateImageV2); !d.Allow {
+		t.Fatalf("candidate to v2 must be admitted after the scale-to-0 cleared the breaker, got %+v", d)
+	}
+	gate.Forget(gateKey("tenants", "cand"))
+	// The slot freed: a candidate to v3 is no longer queued.
+	if d := gate.Evaluate(cand, candDep, gateImageV3); !d.Allow {
+		t.Fatalf("candidate to v3 must be admitted after the scale-to-0 freed the slot, got %+v", d)
+	}
+}
+
+// TestRolloutCoordinatorGaugeDiffUpdates pins the incremental gauge
+// refresh: active series are Set in place and only disappeared keys are
+// deleted, so a scrape never observes a transient drop of a live series.
+func TestRolloutCoordinatorGaugeDiffUpdates(t *testing.T) {
+	resetRolloutGauges()
+	c := NewRolloutCoordinator(2, false)
+
+	trackedInFlight := func() map[string]bool {
+		rolloutGaugeSeries.mu.Lock()
+		defer rolloutGaugeSeries.mu.Unlock()
+		out := map[string]bool{}
+		for k, v := range rolloutGaugeSeries.inFlightChannels {
+			out[k] = v
+		}
+		return out
+	}
+
+	w1 := gateWorker("a", "w1", "stable", 2)
+	dep1 := gateDeployment("a", "w1", gateImageV1, 2)
+	w2 := gateWorker("a", "w2", "canary", 2)
+	dep2 := gateDeployment("a", "w2", gateImageV1, 2)
+	if d := c.Evaluate(w1, dep1, gateImageV2); !d.Allow {
+		t.Fatalf("w1 must be admitted, got %+v", d)
+	}
+	if d := c.Evaluate(w2, dep2, gateImageV2); !d.Allow {
+		t.Fatalf("w2 must be admitted, got %+v", d)
+	}
+	if got := trackedInFlight(); len(got) != 2 || !got["stable"] || !got["canary"] {
+		t.Fatalf("tracked in-flight channels = %v, want {stable, canary}", got)
+	}
+
+	// A refresh that changes nothing keeps every tracked series in place.
+	c.ReportLiveHealth(gateKey("a", "w1"), "stable", gateImageV2, 2,
+		NewCondition(CondFleetAvailable, True, "", "ready"), true, false)
+	if got := trackedInFlight(); len(got) != 2 || !got["stable"] || !got["canary"] {
+		t.Errorf("tracked in-flight channels after a no-change refresh = %v, want {stable, canary}", got)
+	}
+	if got, ok := rolloutGaugeValue(t, "kworkerd_fleet_rollout_in_flight", map[string]string{"channel": "stable"}); !ok || got != 1 {
+		t.Errorf("in_flight{stable} = %v (exists %v), want 1", got, ok)
+	}
+
+	// Forgetting w1 deletes only the disappeared stable series; the canary
+	// series keeps its identity and value.
+	c.Forget(gateKey("a", "w1"))
+	if got := trackedInFlight(); len(got) != 1 || !got["canary"] {
+		t.Errorf("tracked in-flight channels after Forget = %v, want {canary}", got)
+	}
+	if got, ok := rolloutGaugeValue(t, "kworkerd_fleet_rollout_in_flight", map[string]string{"channel": "stable"}); ok {
+		t.Errorf("in_flight{stable} = %v, want no series after Forget", got)
+	}
+	if got, ok := rolloutGaugeValue(t, "kworkerd_fleet_rollout_in_flight", map[string]string{"channel": "canary"}); !ok || got != 1 {
+		t.Errorf("in_flight{canary} = %v (exists %v), want 1 after Forget", got, ok)
+	}
+}
