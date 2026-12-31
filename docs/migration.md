@@ -19,7 +19,7 @@ Related guides: [Installation](install.md) · [Operations & upgrade runbooks](op
 Wrangler-CLI-specific must be resolved in **your CI**, before the bundle is pushed:
 
 - [ ] **Convert `wrangler.toml` → `wrangler.json` in CI (or via `kworkerd`).** `kworkerd-stager` only accepts JSON/JSONC (`D20`), never TOML. On the `v0.5.0` track, the developer-loop CLI (`kworkerd check --env <name>` / `kworkerd deploy --env <name>`) parses `wrangler.toml`, `wrangler.json`, and `wrangler.jsonc`, resolves `[env.*]` inheritance rules, strips the closed 20-key build/CLI-only allowlist (never `secrets`, `jurisdiction`, `compatibility_flag`, `node_compat`, `main_module`, or runtime bindings), and outputs canonical `wrangler.json` before pushing.
-- [ ] **Resolve `[env.*]` / multi-environment blocks in CI.** Top-level `env` is a
+- [ ] **Resolve `[env.*]` / multi-environment blocks in CI (or via `kworkerd --env <name>`).** Top-level `env` is a
       Wrangler-CLI-only key and is rejected by the stager (`WranglerJsonInvalid`). Produce one
       fully-resolved `wrangler.json` per target environment; promote the same immutable OCI digest
       across dev/staging/prod and override per-environment values with `spec.env.vars`,

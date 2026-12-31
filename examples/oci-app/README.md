@@ -33,7 +33,7 @@ With the `kworkerd` CLI (`make cli` from the repo root):
 
 ```bash
 kworkerd check --dir . --strict
-kworkerd deploy --dir . --auto-build --registry ghcr.io/acme/agents-app --manifest deploy/worker.yaml --diff
+kworkerd deploy --dir . --build-cmd "mkdir -p dist && npx --yes esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js" --registry ghcr.io/acme/agents-app --manifest deploy/worker.yaml --diff
 ```
 
 Or manually:

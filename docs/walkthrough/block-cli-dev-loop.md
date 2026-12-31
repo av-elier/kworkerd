@@ -254,12 +254,16 @@ All mutations ran one at a time in scratch copies outside the worktree (sanitize
   4. `147d9c5` — `fix(cli): address Helium r1 impl review (#1-#18) and Flash e2e plan notes`
   5. `3022979` — `fix(cli): close Helium r2 minor/info findings (#1-#4, #6, #7a)`
   6. `0368d38` — `fix(e2e): target workerd pod port 8787 in TestE2ECLIDevLoop port-forward`
-  7. *(this commit)* — walkthrough close-out & `docs/walkthrough/README.md` status sync (updated with final SHA by PM review if edited, or referenced in close-out reply).
+  7. `bb20eb5` — walkthrough close-out & `docs/walkthrough/README.md` status sync
+  8. *(PM polish commit)* — closes Neon PM review notes (`examples/oci-app/README.md` `--build-cmd`, `docs/migration.md`, `README.md` `cmd/kworkerd/`, PM review record).
+- **Project Manager Review (`gemini-4-neon`, `thought_level: high`, reviewed `bb20eb5`):** **`approved with minor notes`** (0 Blocker, 0 Major, 2 Minor, 2 Info — Minor #1 `examples/oci-app/README.md`, Info #3/#4 fixed in PM polish commit; Minor #2 notes `3022979`'s commit message omitted the `1.28.3`/`1.35.0` matrix that ran immediately afterwards).
+  - **Process lessons adopted:** (1) verify pod-vs-Service port semantics in e2e helpers and dry-check README CLI snippets against example dir contents before Run 1/close-out; (2) run `go test -race` on concurrent CLI/watch helpers (mutex-guard shared `Out`/`ErrOut` writers) and include `host`/`host:5000`/`127.0.0.1:5000`/`[::1]:5000` vectors on registry regexes; (3) run the full `1.28.3` + `1.35.0` matrix *before* committing `.go` review-fix commits and include `Reviewed commit:` on close-out commits recording review results.
 - **Open items & owners:**
   - **User approval required before editing `.github/workflows/release.yml`:** apply §6 spec (`setup-go`, 6 CLI binaries via `hack/build-cli.sh --dist --version "${TAG}"`, append to `sha256sum` before `cosign sign-blob`, update `docs/install.md` with Cosign verification commands).
   - **User approval required before pushing:** branch `feat/kworkerd-cli-dev-loop` is kept strictly local (not pushed to `origin`).
+  - **Carried non-blocking follow-ups (`post-v0.5.0 polish` / `accepted as-is`):** Helium r2 Info `#5` (tighter `runAutoBuild` assets limit & dir overhead — `accepted as-is`, exact tar limit enforced pre-push by `BuildDeterministicOCIArtifact`); Helium r2 Info `#7b` (TOML active `[env.<name>.vars]` exit `11` vs JSON/JSONC `10` — `accepted as-is`, preserves `cmd/stager` unchanged); Flash e2e Minor `#1`/Info `#2` (optional Service `80 -> 8787` probe & per-step `t.Logf` — `post-v0.5.0 polish`).
   - **Merge coordination (`v0.5.0`):** zero code/CRD/chart/RBAC file overlap with `feat/routes-and-ephemeral-previews`; `status.url` is already read forward-compatibly via `unstructured.Unstructured` (`workerStatusURL`). Additive conflict-isolated doc edits limited to `CHANGELOG.md`, `docs/roadmap.md:101,159`, `docs/site/index.html` (`§03B`), `docs/site/style.css` (bottom block), `README.md`, `docs/install.md` §7, `docs/migration.md`, `docs/development.md`, `docs/business-value.md`, `examples/oci-app/README.md`.
 - **Closing checklist:**
-  - Block CLI commits: `5b0c977`, `ac5912e`, `2c0e1c8`, `147d9c5`, `3022979`, `0368d38` (+ this walkthrough commit)
+  - Block CLI commits: `5b0c977`, `ac5912e`, `2c0e1c8`, `147d9c5`, `3022979`, `0368d38`, `bb20eb5` (+ PM polish commit)
   - Mutation logs: `/c/Users/<user>/.t3/userdata/providers/antigravity/<account-hash>/antigravity-acp/brain/<conversation-id>/scratch/mutations{,-r2,-r3,-r4,-r5}.log` (`14/14` + `12/12` killed)
   - `docs/api-reference.md` §7 check: not modified (zero controller validation guard changes; `cmd/stager` contract unchanged)
