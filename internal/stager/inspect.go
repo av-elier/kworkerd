@@ -57,6 +57,13 @@ func StripJSONC(raw []byte) ([]byte, error) {
 	return stripJSONC(raw)
 }
 
+// CheckNoDuplicateKeys validates stripped JSON syntax, nesting depth, and
+// duplicate keys using the exact same scanner as ValidateAndNormalizeConfig
+// (exit 11 for direct children of top-level vars, exit 10 otherwise).
+func CheckNoDuplicateKeys(stripped []byte) (dupInVars bool, err error) {
+	return checkNoDuplicateKeys(stripped)
+}
+
 // IsAllowedWranglerKey reports whether k is in the stager's top-level
 // allowlist (19 cluster-supported + 8 deploy-only keys).
 func IsAllowedWranglerKey(k string) bool {

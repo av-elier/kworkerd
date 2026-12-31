@@ -58,8 +58,14 @@ type TailOptions struct {
 	PodFilter  string
 	JSON       bool
 	Out        io.Writer
+	ErrOut     io.Writer
 	LogOpener  LogOpener
 	Now        func() time.Time
+}
+
+type podStreamHandle struct {
+	id     uint64
+	cancel context.CancelFunc
 }
 
 // RunTail streams multiplexed workerd container logs, failed stage init-container
@@ -119,13 +125,19 @@ func RunTail(ctx context.Context, kc *KubeClients, opts TailOptions) error {
 
 	var (
 		mu          sync.Mutex
-		activePods  = map[string]context.CancelFunc{}
+		nextPodID   uint64
+		activePods  = map[string]podStreamHandle{}
 		stageDumped = map[string]bool{}
 		podUIDs     = map[string]string{}
 		seenEvents  = map[string]struct{}{}
 		lastStatus  string
 		wg          sync.WaitGroup
 	)
+	warnErr := func(msg string) {
+		if opts.ErrOut != nil {
+			_, _ = fmt.Fprintf(opts.ErrOut, "warning: %s\n", msg)
+		}
+	}
 	sinceTime := metav1.NewTime(nowFn().Add(-opts.Since))
 
 	dedupEvent := func(objUID, reason, msg string, ts time.Time) bool {
@@ -193,7 +205,7 @@ func RunTail(ctx context.Context, kc *KubeClients, opts TailOptions) error {
 		mu.Unlock()
 
 		// Dump failed stage initContainer logs once per pod when enabled.
-		if opts.StageLogs && podStageFailed(p) {
+		if failed, prev := podStageFailed(p); opts.StageLogs && failed {
 			mu.Lock()
 			already := stageDumped[p.Name]
 			if !already {
@@ -202,12 +214,12 @@ func RunTail(ctx context.Context, kc *KubeClients, opts TailOptions) error {
 			mu.Unlock()
 			if !already {
 				wg.Add(1)
-				go func(podName string) {
+				go func(podName string, usePrev bool) {
 					defer wg.Done()
-					streamContainerLogs(ctx, opts.LogOpener, opts.Namespace, podName, stageContainer, false, 0, nil, func(line string) {
+					streamContainerLogs(ctx, opts.LogOpener, opts.Namespace, podName, stageContainer, false, usePrev, 0, nil, func(line string) {
 						emit(TailEvent{Source: "stage", Pod: podName, Container: stageContainer, Message: line})
-					})
-				}(p.Name)
+					}, warnErr)
+				}(p.Name, prev)
 			}
 		}
 
@@ -219,16 +231,20 @@ func RunTail(ctx context.Context, kc *KubeClients, opts TailOptions) error {
 			mu.Unlock()
 			return
 		}
+		nextPodID++
+		tok := nextPodID
 		podCtx, cancel := context.WithCancel(ctx)
-		activePods[p.Name] = cancel
+		activePods[p.Name] = podStreamHandle{id: tok, cancel: cancel}
 		mu.Unlock()
 
 		wg.Add(1)
-		go func(podName string) {
+		go func(podName string, myID uint64) {
 			defer wg.Done()
 			defer func() {
 				mu.Lock()
-				delete(activePods, podName)
+				if cur, ok := activePods[podName]; ok && cur.id == myID {
+					delete(activePods, podName)
+				}
 				mu.Unlock()
 				cancel()
 			}()
@@ -237,19 +253,19 @@ func RunTail(ctx context.Context, kc *KubeClients, opts TailOptions) error {
 				tCopy := sinceTime
 				sincePtr = &tCopy
 			}
-			streamContainerLogs(podCtx, opts.LogOpener, opts.Namespace, podName, workerdContainer, opts.Follow, opts.TailLines, sincePtr, func(line string) {
+			streamContainerLogs(podCtx, opts.LogOpener, opts.Namespace, podName, workerdContainer, opts.Follow, false, opts.TailLines, sincePtr, func(line string) {
 				emit(TailEvent{Source: "workerd", Pod: podName, Container: workerdContainer, Message: line})
-			})
-		}(p.Name)
+			}, warnErr)
+		}(p.Name, tok)
 	}
 
 	detachPod := func(name string) {
 		mu.Lock()
-		cancel := activePods[name]
+		h, ok := activePods[name]
 		delete(activePods, name)
 		mu.Unlock()
-		if cancel != nil {
-			cancel()
+		if ok && h.cancel != nil {
+			h.cancel()
 		}
 	}
 
@@ -327,9 +343,13 @@ func RunTail(ctx context.Context, kc *KubeClients, opts TailOptions) error {
 		})
 	}
 
-	// Initial snapshot (Worker + Pods + Events).
+	// Initial snapshot (Worker + Pods + Events), recording ResourceVersions for watches.
+	var workerRV, coreEvRV, v1EvRV string
 	if w, err := kc.Dynamic.Resource(workerGVR).Namespace(opts.Namespace).Get(ctx, opts.WorkerName, metav1.GetOptions{}); err == nil {
+		workerRV = w.GetResourceVersion()
 		handleWorker(w)
+	} else {
+		warnErr("could not read Worker status: " + err.Error())
 	}
 	podList, err := kc.Kube.CoreV1().Pods(opts.Namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: workerdPodSelector(opts.WorkerName),
@@ -342,14 +362,20 @@ func RunTail(ctx context.Context, kc *KubeClients, opts TailOptions) error {
 	}
 	if opts.Events {
 		if coreEvs, err := kc.Kube.CoreV1().Events(opts.Namespace).List(ctx, metav1.ListOptions{}); err == nil {
+			coreEvRV = coreEvs.ResourceVersion
 			for i := range coreEvs.Items {
 				emitCoreEvent(&coreEvs.Items[i])
 			}
+		} else {
+			warnErr("could not list core/v1 Events: " + err.Error())
 		}
 		if evsV1, err := kc.Kube.EventsV1().Events(opts.Namespace).List(ctx, metav1.ListOptions{}); err == nil {
+			v1EvRV = evsV1.ResourceVersion
 			for i := range evsV1.Items {
 				emitEventsV1(&evsV1.Items[i])
 			}
+		} else {
+			warnErr("could not list events.k8s.io/v1 Events: " + err.Error())
 		}
 	}
 
@@ -358,132 +384,219 @@ func RunTail(ctx context.Context, kc *KubeClients, opts TailOptions) error {
 		return nil
 	}
 
-	// Dynamic watch loops (pods, Worker status, dual Events APIs).
-	var watches []watch.Interface
-	stopWatches := func() {
-		for _, w := range watches {
-			w.Stop()
+	// Dynamic watch loops with backoff reconnect and re-list on 410 Gone.
+	var (
+		watchMu  sync.Mutex
+		watches  []watch.Interface
+		stopOnce sync.Once
+	)
+	trackWatch := func(w watch.Interface) {
+		watchMu.Lock()
+		watches = append(watches, w)
+		watchMu.Unlock()
+	}
+	untrackWatch := func(w watch.Interface) {
+		w.Stop()
+		watchMu.Lock()
+		for i, cur := range watches {
+			if cur == w {
+				watches = append(watches[:i], watches[i+1:]...)
+				break
+			}
+		}
+		watchMu.Unlock()
+	}
+	stopAllWatches := func() {
+		stopOnce.Do(func() {
+			watchMu.Lock()
+			snapshot := append([]watch.Interface(nil), watches...)
+			watches = nil
+			watchMu.Unlock()
+			for _, w := range snapshot {
+				w.Stop()
+			}
+		})
+	}
+	defer stopAllWatches()
+
+	runWatchLoop := func(label, startRV string, open func(rv string) (watch.Interface, error), relist func() (string, error), handle func(watch.Event)) {
+		defer wg.Done()
+		rv := startRV
+		backoff := 250 * time.Millisecond
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			w, err := open(rv)
+			if err != nil {
+				warnErr(fmt.Sprintf("%s watch failed: %v", label, err))
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(backoff):
+				}
+				if backoff < 5*time.Second {
+					backoff *= 2
+				}
+				continue
+			}
+			backoff = 250 * time.Millisecond
+			trackWatch(w)
+			ch := w.ResultChan()
+			needRelist := false
+			closed := false
+			for !closed {
+				select {
+				case <-ctx.Done():
+					untrackWatch(w)
+					return
+				case ev, ok := <-ch:
+					if !ok {
+						closed = true
+						break
+					}
+					if ev.Type == watch.Error {
+						needRelist = true
+						closed = true
+						break
+					}
+					if acc, ok := ev.Object.(metav1.Object); ok && acc.GetResourceVersion() != "" {
+						rv = acc.GetResourceVersion()
+					}
+					handle(ev)
+				}
+			}
+			untrackWatch(w)
+			if ctx.Err() != nil {
+				return
+			}
+			if needRelist && relist != nil {
+				if nextRV, rErr := relist(); rErr == nil {
+					rv = nextRV
+				} else {
+					warnErr(fmt.Sprintf("%s relist failed: %v", label, rErr))
+					rv = ""
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(250 * time.Millisecond):
+			}
 		}
 	}
-	defer stopWatches()
 
-	podWatch, pErr := kc.Kube.CoreV1().Pods(opts.Namespace).Watch(ctx, metav1.ListOptions{
-		LabelSelector:   workerdPodSelector(opts.WorkerName),
-		ResourceVersion: podList.ResourceVersion,
-	})
-	if pErr == nil {
-		watches = append(watches, podWatch)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			ch := podWatch.ResultChan()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case ev, ok := <-ch:
-					if !ok {
-						return
-					}
-					p, ok := ev.Object.(*corev1.Pod)
-					if !ok {
-						continue
-					}
-					if ev.Type == watch.Deleted {
-						detachPod(p.Name)
-						continue
-					}
-					attachPod(p)
-				}
+	wg.Add(1)
+	go runWatchLoop("pods", podList.ResourceVersion,
+		func(rv string) (watch.Interface, error) {
+			return kc.Kube.CoreV1().Pods(opts.Namespace).Watch(ctx, metav1.ListOptions{
+				LabelSelector:   workerdPodSelector(opts.WorkerName),
+				ResourceVersion: rv,
+			})
+		},
+		func() (string, error) {
+			pl, rErr := kc.Kube.CoreV1().Pods(opts.Namespace).List(ctx, metav1.ListOptions{LabelSelector: workerdPodSelector(opts.WorkerName)})
+			if rErr != nil {
+				return "", rErr
 			}
-		}()
-	}
+			for i := range pl.Items {
+				attachPod(&pl.Items[i])
+			}
+			return pl.ResourceVersion, nil
+		},
+		func(ev watch.Event) {
+			p, ok := ev.Object.(*corev1.Pod)
+			if !ok {
+				return
+			}
+			if ev.Type == watch.Deleted {
+				detachPod(p.Name)
+				return
+			}
+			attachPod(p)
+		},
+	)
 
-	workerWatch, wErr := kc.Dynamic.Resource(workerGVR).Namespace(opts.Namespace).Watch(ctx, metav1.ListOptions{
-		FieldSelector: "metadata.name=" + opts.WorkerName,
-	})
-	if wErr == nil {
-		watches = append(watches, workerWatch)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			ch := workerWatch.ResultChan()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case ev, ok := <-ch:
-					if !ok {
-						return
-					}
-					if u, ok := ev.Object.(*unstructured.Unstructured); ok {
-						handleWorker(u)
-					}
-				}
+	wg.Add(1)
+	go runWatchLoop("worker", workerRV,
+		func(rv string) (watch.Interface, error) {
+			return kc.Dynamic.Resource(workerGVR).Namespace(opts.Namespace).Watch(ctx, metav1.ListOptions{
+				FieldSelector:   "metadata.name=" + opts.WorkerName,
+				ResourceVersion: rv,
+			})
+		},
+		func() (string, error) {
+			u, rErr := kc.Dynamic.Resource(workerGVR).Namespace(opts.Namespace).Get(ctx, opts.WorkerName, metav1.GetOptions{})
+			if rErr != nil {
+				return "", rErr
 			}
-		}()
-	}
+			handleWorker(u)
+			return u.GetResourceVersion(), nil
+		},
+		func(ev watch.Event) {
+			if u, ok := ev.Object.(*unstructured.Unstructured); ok {
+				handleWorker(u)
+			}
+		},
+	)
 
 	if opts.Events {
-		if coreW, err := kc.Kube.CoreV1().Events(opts.Namespace).Watch(ctx, metav1.ListOptions{}); err == nil {
-			watches = append(watches, coreW)
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				ch := coreW.ResultChan()
-				for {
-					select {
-					case <-ctx.Done():
-						return
-					case ev, ok := <-ch:
-						if !ok {
-							return
-						}
-						if e, ok := ev.Object.(*corev1.Event); ok {
-							emitCoreEvent(e)
-						}
-					}
+		wg.Add(1)
+		go runWatchLoop("core/v1 events", coreEvRV,
+			func(rv string) (watch.Interface, error) {
+				return kc.Kube.CoreV1().Events(opts.Namespace).Watch(ctx, metav1.ListOptions{ResourceVersion: rv})
+			},
+			func() (string, error) {
+				list, rErr := kc.Kube.CoreV1().Events(opts.Namespace).List(ctx, metav1.ListOptions{})
+				if rErr != nil {
+					return "", rErr
 				}
-			}()
-		}
-		if v1W, err := kc.Kube.EventsV1().Events(opts.Namespace).Watch(ctx, metav1.ListOptions{}); err == nil {
-			watches = append(watches, v1W)
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				ch := v1W.ResultChan()
-				for {
-					select {
-					case <-ctx.Done():
-						return
-					case ev, ok := <-ch:
-						if !ok {
-							return
-						}
-						if e, ok := ev.Object.(*eventsv1.Event); ok {
-							emitEventsV1(e)
-						}
-					}
+				return list.ResourceVersion, nil
+			},
+			func(ev watch.Event) {
+				if e, ok := ev.Object.(*corev1.Event); ok {
+					emitCoreEvent(e)
 				}
-			}()
-		}
+			},
+		)
+		wg.Add(1)
+		go runWatchLoop("events.k8s.io/v1 events", v1EvRV,
+			func(rv string) (watch.Interface, error) {
+				return kc.Kube.EventsV1().Events(opts.Namespace).Watch(ctx, metav1.ListOptions{ResourceVersion: rv})
+			},
+			func() (string, error) {
+				list, rErr := kc.Kube.EventsV1().Events(opts.Namespace).List(ctx, metav1.ListOptions{})
+				if rErr != nil {
+					return "", rErr
+				}
+				return list.ResourceVersion, nil
+			},
+			func(ev watch.Event) {
+				if e, ok := ev.Object.(*eventsv1.Event); ok {
+					emitEventsV1(e)
+				}
+			},
+		)
 	}
 
 	<-ctx.Done()
-	stopWatches()
+	stopAllWatches()
 	mu.Lock()
-	for _, c := range activePods {
-		c()
+	for _, h := range activePods {
+		if h.cancel != nil {
+			h.cancel()
+		}
 	}
 	mu.Unlock()
 	wg.Wait()
 	return nil
 }
 
-func streamContainerLogs(ctx context.Context, opener LogOpener, ns, podName, container string, follow bool, tailLines int64, since *metav1.Time, onLine func(string)) {
+func streamContainerLogs(ctx context.Context, opener LogOpener, ns, podName, container string, follow, previous bool, tailLines int64, since *metav1.Time, onLine func(string), warn func(string)) {
 	opts := &corev1.PodLogOptions{
 		Container: container,
 		Follow:    follow,
+		Previous:  previous,
 		SinceTime: since,
 	}
 	if tailLines > 0 {
@@ -492,6 +605,9 @@ func streamContainerLogs(ctx context.Context, opener LogOpener, ns, podName, con
 	}
 	rc, err := opener.Open(ctx, ns, podName, opts)
 	if err != nil {
+		if warn != nil && ctx.Err() == nil {
+			warn(fmt.Sprintf("could not open logs for %s/%s: %v", podName, container, err))
+		}
 		return
 	}
 	defer func() { _ = rc.Close() }()
@@ -500,21 +616,24 @@ func streamContainerLogs(ctx context.Context, opener LogOpener, ns, podName, con
 	for sc.Scan() {
 		onLine(sc.Text())
 	}
+	if err := sc.Err(); err != nil && warn != nil && ctx.Err() == nil {
+		warn(fmt.Sprintf("log stream error for %s/%s: %v", podName, container, err))
+	}
 }
 
-func podStageFailed(p *corev1.Pod) bool {
+func podStageFailed(p *corev1.Pod) (failed bool, previous bool) {
 	for _, cs := range p.Status.InitContainerStatuses {
 		if cs.Name != stageContainer {
 			continue
 		}
 		if cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0 {
-			return true
+			return true, false
 		}
 		if cs.LastTerminationState.Terminated != nil && cs.LastTerminationState.Terminated.ExitCode != 0 {
-			return true
+			return true, true
 		}
 	}
-	return false
+	return false, false
 }
 
 func podHasWorkerdStarted(p *corev1.Pod) bool {

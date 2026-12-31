@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -128,6 +129,7 @@ func PrepareBundle(ctx context.Context, opts BuildOptions) (*PreparedBundle, err
 		}
 	}()
 
+	var normalizedCfg = opts.NormalizedCfg
 	srcDir := opts.DistDir
 	switch {
 	case opts.DistDir != "":
@@ -138,9 +140,24 @@ func PrepareBundle(ctx context.Context, opts BuildOptions) (*PreparedBundle, err
 		}
 		srcDir = detectOutputDir(opts.ProjectDir, opts.ResolvedMap)
 	case opts.AutoBuild:
-		srcDir, err = runAutoBuild(ctx, runner, opts.ProjectDir, stageDir, opts.ResolvedMap, opts.RawConfigMap)
+		var rewroteMain bool
+		srcDir, rewroteMain, err = runAutoBuild(ctx, runner, opts.ProjectDir, stageDir, opts.ResolvedMap, opts.RawConfigMap, limit)
 		if err != nil {
 			return nil, err
+		}
+		if rewroteMain {
+			var cfgMap map[string]any
+			dec := json.NewDecoder(bytes.NewReader(normalizedCfg))
+			dec.UseNumber()
+			if err := dec.Decode(&cfgMap); err != nil || cfgMap == nil {
+				return nil, &stagercontract.StagerError{Code: stagercontract.ExitWranglerJsonInvalid, Msg: "failed to decode normalized wrangler.json"}
+			}
+			cfgMap["main"] = "index.js"
+			reencoded, encErr := encodeJSONNoEscape(cfgMap)
+			if encErr != nil {
+				return nil, &stagercontract.StagerError{Code: stagercontract.ExitWranglerJsonInvalid, Msg: "failed to encode normalized wrangler.json"}
+			}
+			normalizedCfg = reencoded
 		}
 	case opts.SkipBuild:
 		srcDir = opts.ProjectDir
@@ -158,19 +175,21 @@ func PrepareBundle(ctx context.Context, opts BuildOptions) (*PreparedBundle, err
 		}
 	}
 
-	if opts.BuildCmd == "" && opts.AutoBuild {
-		if opts.RawConfigMap != nil {
-			if _, ok := opts.RawConfigMap["define"]; ok {
-				pb.Warnings = append(pb.Warnings, "wrangler config contains \"define\"; ensure your bundle already applied it")
-			}
-			if _, ok := opts.RawConfigMap["alias"]; ok {
-				pb.Warnings = append(pb.Warnings, "wrangler config contains \"alias\"; ensure your bundle already applied it")
-			}
+	if opts.BuildCmd == "" && opts.RawConfigMap != nil {
+		if _, ok := opts.RawConfigMap["define"]; ok {
+			pb.Warnings = append(pb.Warnings, "wrangler config contains \"define\"; ensure your bundle already applied it")
+		}
+		if _, ok := opts.RawConfigMap["alias"]; ok {
+			pb.Warnings = append(pb.Warnings, "wrangler config contains \"alias\"; ensure your bundle already applied it")
 		}
 	}
 
+	copyLimit := limit - int64(len(normalizedCfg)) - 1024
+	if copyLimit <= 0 {
+		return nil, &stagercontract.StagerError{Code: stagercontract.ExitBundleTooLarge, Msg: "staged bundle exceeds app-dir-size-limit"}
+	}
 	if srcDir != "" && filepath.Clean(srcDir) != filepath.Clean(stageDir) {
-		excludedSecrets, err := copyBundleTree(srcDir, stageDir, limit)
+		excludedSecrets, err := copyBundleTree(srcDir, stageDir, copyLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -178,7 +197,7 @@ func PrepareBundle(ctx context.Context, opts BuildOptions) (*PreparedBundle, err
 	}
 
 	// Write canonical normalized wrangler.json (replacing any source config).
-	if err := writeFileAtomicConfined(stageDir, fileJSON, opts.NormalizedCfg, 0o644, true); err != nil {
+	if err := writeFileAtomicConfined(stageDir, fileJSON, normalizedCfg, 0o644, true); err != nil {
 		return nil, err
 	}
 
@@ -205,7 +224,7 @@ func runShellBuild(ctx context.Context, runner CmdRunner, dir, cmdLine string) e
 	return runner.Run(ctx, dir, "sh", []string{"-c", cmdLine})
 }
 
-func runAutoBuild(ctx context.Context, runner CmdRunner, projectDir, stageDir string, resolvedCfg, rawCfg map[string]any) (string, error) {
+func runAutoBuild(ctx context.Context, runner CmdRunner, projectDir, stageDir string, resolvedCfg, rawCfg map[string]any, limit int64) (string, bool, error) {
 	mainStr, _ := resolvedCfg["main"].(string)
 	// Prefer local ./node_modules/.bin/esbuild (zero network download).
 	esbuildName := "esbuild"
@@ -222,31 +241,27 @@ func runAutoBuild(ctx context.Context, runner CmdRunner, projectDir, stageDir st
 			}
 		}
 		if err := runner.Run(ctx, projectDir, localEsbuild, args); err != nil {
-			return "", &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "local esbuild failed"}
+			return "", false, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "local esbuild failed"}
 		}
-		// Copy assets directory if present.
+		// Copy assets directory if present, checking every parent segment for symlinks.
 		if assets, ok := resolvedCfg["assets"].(map[string]any); ok {
 			if ad, ok := assets["directory"].(string); ok && ad != "" {
 				cleanAd := strings.TrimPrefix(strings.TrimSuffix(ad, "/"), "./")
 				if cleanAd != "" {
-					dst := filepath.Join(stageDir, filepath.FromSlash(cleanAd))
-					if err := os.MkdirAll(dst, 0o750); err != nil {
-						return "", &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "failed to create staged assets directory"}
-					}
-					if _, err := copyBundleTree(filepath.Join(projectDir, filepath.FromSlash(cleanAd)), dst, stagercontract.MaxAppDirSizeLimit); err != nil {
-						return "", err
+					if err := copyAssetsSubdirSafe(projectDir, stageDir, cleanAd, limit); err != nil {
+						return "", false, err
 					}
 				}
 			}
 		}
 		resolvedCfg["main"] = "index.js"
-		return stageDir, nil
+		return stageDir, true, nil
 	}
 
 	// Fallback: package.json scripts.build via local package manager.
 	root, err := openCleanDirRoot(projectDir, "project directory")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer func() { _ = root.Close() }()
 	rawPkg, err := readRegularFileBounded(root, "package.json", maxPackageJSONBytes, "package.json")
@@ -257,15 +272,44 @@ func runAutoBuild(ctx context.Context, runner CmdRunner, projectDir, stageDir st
 		if json.Unmarshal(rawPkg, &pkg) == nil && pkg.Scripts["build"] != "" {
 			pm := detectPackageManager(root)
 			if err := runner.Run(ctx, projectDir, pm, []string{"run", "build"}); err != nil {
-				return "", &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: pm + " run build failed"}
+				return "", false, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: pm + " run build failed"}
 			}
-			return detectOutputDir(projectDir, resolvedCfg), nil
+			return detectOutputDir(projectDir, resolvedCfg), false, nil
 		}
 	}
-	return "", &stagercontract.StagerError{
+	return "", false, &stagercontract.StagerError{
 		Code: stagercontract.ExitUsage,
 		Msg:  "no local esbuild or package.json scripts.build found; pass --build-cmd '<cmd>' or --dist-dir <dir>",
 	}
+}
+
+func copyAssetsSubdirSafe(projectDir, stageDir, cleanAd string, limit int64) error {
+	projRoot, err := openCleanDirRoot(projectDir, "project directory")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = projRoot.Close() }()
+	prefix := ""
+	for _, seg := range strings.Split(cleanAd, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return &stagercontract.StagerError{Code: stagercontract.ExitWranglerJsonInvalid, Msg: "invalid assets.directory"}
+		}
+		if prefix == "" {
+			prefix = seg
+		} else {
+			prefix += "/" + seg
+		}
+		info, err := projRoot.Lstat(prefix)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return &stagercontract.StagerError{Code: stagercontract.ExitWranglerJsonInvalid, Msg: "assets.directory is missing or not a regular directory"}
+		}
+	}
+	dst := filepath.Join(stageDir, filepath.FromSlash(cleanAd))
+	if err := os.MkdirAll(dst, 0o750); err != nil {
+		return &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "failed to create staged assets directory"}
+	}
+	_, err = copyBundleTree(filepath.Join(projectDir, filepath.FromSlash(cleanAd)), dst, limit)
+	return err
 }
 
 func detectPackageManager(root *os.Root) string {
@@ -363,10 +407,13 @@ func copyBundleTree(srcDir, dstDir string, limit int64) ([]string, error) {
 			if !info.Mode().IsRegular() {
 				return &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "bundle must contain only regular files and directories"}
 			}
-			// Account for conservative tar overhead per entry so bundles passing
-			// build do not surprise StageOCI at the limit boundary.
-			overhead := int64(1024)
-			if info.Size() > limit-totalBytes || totalBytes+info.Size() > limit-overhead {
+			// Track cumulative conservative PAX header + 512B block padding per entry.
+			const perEntryOverhead int64 = 1024
+			if perEntryOverhead > limit-totalBytes {
+				return &stagercontract.StagerError{Code: stagercontract.ExitBundleTooLarge, Msg: "staged bundle exceeds app-dir-size-limit"}
+			}
+			totalBytes += perEntryOverhead
+			if info.Size() > limit-totalBytes {
 				return &stagercontract.StagerError{Code: stagercontract.ExitBundleTooLarge, Msg: "staged bundle exceeds app-dir-size-limit"}
 			}
 			data, err := readRegularFileBounded(srcRoot, child, limit-totalBytes, child)

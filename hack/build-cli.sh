@@ -87,6 +87,10 @@ done
 
 (
   cd "${OUT_DIR}"
-  LC_ALL=C sha256sum "${files[@]}" > SHA256SUMS.txt
+  if command -v sha256sum >/dev/null 2>&1; then
+    LC_ALL=C sha256sum "${files[@]}" > SHA256SUMS.txt
+  else
+    LC_ALL=C shasum -a 256 "${files[@]}" > SHA256SUMS.txt
+  fi
 )
 echo "wrote ${OUT_DIR}/SHA256SUMS.txt"

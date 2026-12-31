@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 
+	"oras.land/oras-go/v2/registry"
+
 	"github.com/av-elier/kworkerd/internal/stagercontract"
 )
 
@@ -19,7 +21,11 @@ const (
 	maxPackageJSONBytes   = 1 << 20 // 1 MiB
 )
 
-var nonRFC1035Chars = regexp.MustCompile(`[^a-z0-9-]+`)
+var (
+	nonRFC1035Chars   = regexp.MustCompile(`[^a-z0-9-]+`)
+	dnsSubdomainRegex = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+	rfc1123LabelRegex = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+)
 
 // InitOptions configures `kworkerd init`.
 type InitOptions struct {
@@ -62,6 +68,21 @@ func RunInit(opts InitOptions) (InitResult, error) {
 	}
 	if opts.Namespace == "" {
 		opts.Namespace = "default"
+	}
+	if !rfc1123LabelRegex.MatchString(opts.Namespace) {
+		return InitResult{}, &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "invalid --namespace"}
+	}
+	if opts.StoreRef != "" && (len(opts.StoreRef) > 253 || !dnsSubdomainRegex.MatchString(opts.StoreRef)) {
+		return InitResult{}, &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "invalid --store-ref"}
+	}
+	if opts.Registry != "" {
+		if strings.ContainsAny(opts.Registry, " \t\r\n@?#") {
+			return InitResult{}, &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "invalid --registry (expected <host>/<repo> without tag or digest)"}
+		}
+		ref, err := registry.ParseReference(opts.Registry)
+		if err != nil || !validRegistryHost(ref.Registry) || ref.Repository == "" || strings.Contains(ref.Repository, ":") || ref.Reference != "" {
+			return InitResult{}, &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "invalid --registry (expected <host>/<repo> without tag or digest)"}
+		}
 	}
 	if opts.Replicas != nil && *opts.Replicas < 0 {
 		return InitResult{}, &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "--replicas must be >= 0"}
@@ -111,6 +132,25 @@ func RunInit(opts InitOptions) (InitResult, error) {
 	}
 	if summary.hasSecretsStore {
 		hints = append(hints, "secrets_store_secrets detected; create a Kubernetes Secret out-of-band and wire spec.env.secretsStoreRefs")
+	}
+
+	// Pre-check all output targets before creating any file or directory.
+	targets := []string{"deploy/worker.yaml"}
+	if opts.Containerfile {
+		targets = append(targets, "Containerfile")
+	}
+	if opts.Workflow {
+		targets = append(targets, ".github/workflows/kworkerd-release.yml")
+	}
+	if !opts.Force {
+		for _, t := range targets {
+			if info, err := root.Lstat(t); err == nil {
+				if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+					return InitResult{}, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: t + " exists and is not a regular file"}
+				}
+				return InitResult{}, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: t + " already exists (pass --force to overwrite)"}
+			}
+		}
 	}
 
 	var written []string

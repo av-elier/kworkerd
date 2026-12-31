@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -254,7 +255,7 @@ func LoadWranglerConfig(dir, configPath, envName, workerNameOverride string) (Lo
 	var parsed map[string]any
 	switch cfgFmt {
 	case FormatTOML:
-		parsed, err = parseTOMLConfig(raw)
+		parsed, err = parseTOMLConfig(raw, envName)
 	case FormatJSON, FormatJSONC:
 		parsed, err = parseJSONCConfig(raw)
 	}
@@ -309,7 +310,7 @@ func LoadWranglerConfig(dir, configPath, envName, workerNameOverride string) (Lo
 	return lc, nil
 }
 
-func parseTOMLConfig(raw []byte) (map[string]any, error) {
+func parseTOMLConfig(raw []byte, activeEnv string) (map[string]any, error) {
 	var decoded map[string]any
 	if _, err := toml.Decode(string(raw), &decoded); err != nil {
 		var pe toml.ParseError
@@ -317,7 +318,7 @@ func parseTOMLConfig(raw []byte) (map[string]any, error) {
 			// Never print pe.LastKey, pe.ErrorWithPosition(), or pe.ErrorWithUsage()
 			// because they can leak secret key names or raw source lines.
 			if strings.Contains(pe.Message, "has already been defined") {
-				if strings.HasPrefix(pe.LastKey, "vars.") {
+				if isDirectVarsDupKey(pe.LastKey, activeEnv) {
 					return nil, &stagercontract.StagerError{
 						Code: stagercontract.ExitBindingNameConflict,
 						Msg:  fmt.Sprintf("duplicate binding name in wrangler.toml vars (line %d)", pe.Position.Line),
@@ -386,9 +387,27 @@ func normalizeTOMLCompatDate(m map[string]any) error {
 	}
 }
 
+func isDirectVarsDupKey(lastKey, activeEnv string) bool {
+	if strings.HasPrefix(lastKey, "vars.") && strings.Count(lastKey, ".") == 1 {
+		return true
+	}
+	if activeEnv != "" {
+		prefix := "env." + activeEnv + ".vars."
+		if strings.HasPrefix(lastKey, prefix) && !strings.Contains(strings.TrimPrefix(lastKey, prefix), ".") {
+			return true
+		}
+	}
+	return false
+}
+
 func parseJSONCConfig(raw []byte) (map[string]any, error) {
 	stripped, err := stager.StripJSONC(raw)
 	if err != nil {
+		return nil, err
+	}
+	// Check duplicate keys (exit 11 for direct vars children, exit 10 otherwise)
+	// before decoding into map[string]any collapses duplicate keys silently.
+	if _, err := stager.CheckNoDuplicateKeys(stripped); err != nil {
 		return nil, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(stripped))
@@ -400,6 +419,10 @@ func parseJSONCConfig(raw []byte) (map[string]any, error) {
 	m, ok := doc.(map[string]any)
 	if !ok || m == nil {
 		return nil, &stagercontract.StagerError{Code: stagercontract.ExitWranglerJsonInvalid, Msg: "wrangler config must be a JSON object"}
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, &stagercontract.StagerError{Code: stagercontract.ExitWranglerJsonInvalid, Msg: "wrangler config contains trailing data"}
 	}
 	return m, nil
 }

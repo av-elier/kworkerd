@@ -56,10 +56,14 @@ func TestPinManifestReferenceByteSurgical(t *testing.T) {
 		t.Fatalf("multi-doc targeting failed: err=%v body=%s", err, string(res.UpdatedBody))
 	}
 
-	// Reject anchors, aliases, block scalars, and mutable tags.
+	// Reject anchors (leaf and ancestor), aliases, block scalars, and mutable tags.
 	anchor := "apiVersion: kworkerd.io/v1alpha1\nkind: Worker\nmetadata:\n  name: a\nspec:\n  source:\n    oci:\n      reference: &ref " + oldRef + "\n"
 	if _, err := PinManifestReference([]byte(anchor), "a", newRef); err == nil || !strings.Contains(err.Error(), "anchor") {
-		t.Fatalf("expected explicit anchor rejection, got %v", err)
+		t.Fatalf("expected explicit leaf anchor rejection, got %v", err)
+	}
+	ancestorAnchor := "apiVersion: kworkerd.io/v1alpha1\nkind: Worker\nmetadata:\n  name: a\nspec:\n  source:\n    oci: &o\n      reference: " + oldRef + "\n"
+	if _, err := PinManifestReference([]byte(ancestorAnchor), "a", newRef); err == nil || !strings.Contains(err.Error(), "anchor") {
+		t.Fatalf("expected explicit ancestor anchor rejection, got %v", err)
 	}
 	block := "apiVersion: kworkerd.io/v1alpha1\nkind: Worker\nmetadata:\n  name: a\nspec:\n  source:\n    oci:\n      reference: |\n        " + oldRef + "\n"
 	if _, err := PinManifestReference([]byte(block), "a", newRef); err == nil {

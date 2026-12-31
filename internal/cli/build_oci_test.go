@@ -240,11 +240,62 @@ func TestDeterministicOCIBuildTarLimitAndPush(t *testing.T) {
 	}
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
 	caFile := writeTempFile(t, t.TempDir(), "ca.crt", string(caPEM))
-	if _, err := PushOCIArtifact(t.Context(), a1, PushOptions{
+	_, err = PushOCIArtifact(t.Context(), a1, PushOptions{
 		RegistryRepo: strings.TrimPrefix(tlsSrv.URL, "https://") + "/acme/demo",
 		CAFile:       caFile,
-	}); err == nil {
+	})
+	if err == nil {
 		t.Fatal("expected push to minimal 200-stub TLS server to fail on OCI upload, not CA verification")
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "x509") || strings.Contains(strings.ToLower(err.Error()), "certificate") {
+		t.Fatalf("expected custom CA to be trusted (no x509 error), got %v", err)
+	}
+	// Negative test: omitting CAFile against self-signed TLS server MUST fail certificate verification.
+	_, errNoCA := PushOCIArtifact(t.Context(), a1, PushOptions{
+		RegistryRepo: strings.TrimPrefix(tlsSrv.URL, "https://") + "/acme/demo",
+	})
+	if errNoCA == nil || (!strings.Contains(strings.ToLower(errNoCA.Error()), "x509") && !strings.Contains(strings.ToLower(errNoCA.Error()), "certificate")) {
+		t.Fatalf("expected x509/certificate failure without CAFile, got %v", errNoCA)
+	}
+
+	// Cross-origin redirect Authorization stripping on push (same host, different port per oras-go loopback behavior).
+	var redirectedSawAuth string
+	var redirectHit bool
+	redirTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		redirectHit = true
+		redirectedSawAuth = r.Header.Get("Authorization")
+		mu.Unlock()
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer redirTarget.Close()
+	redirSrc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if strings.Contains(r.URL.Path, "/blobs/") {
+			http.Redirect(w, r, redirTarget.URL+"/leaked", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer redirSrc.Close()
+	redirHost := strings.TrimPrefix(redirSrc.URL, "http://")
+	redirCfg := writeTempFile(t, t.TempDir(), "config.json", `{"auths":{"`+redirHost+`":{"auth":"dXNlcjpzdXBlcnNlY3JldA=="}}}`)
+	_, _ = PushOCIArtifact(t.Context(), a1, PushOptions{
+		RegistryRepo:     redirHost + "/acme/demo",
+		PlainHTTP:        true,
+		DockerConfigPath: redirCfg,
+	})
+	mu.Lock()
+	gotRedirect, gotAuth := redirectHit, redirectedSawAuth
+	mu.Unlock()
+	if !gotRedirect {
+		t.Fatal("expected push client to follow redirect to target server")
+	}
+	if gotAuth != "" {
+		t.Fatalf("cross-origin redirect leaked Authorization header: %q", gotAuth)
 	}
 
 	// Linux-only StageOCI round-trip verification (Probe 3 confirmed Windows os.Root.Rename dir quirk).

@@ -987,7 +987,7 @@ kworkerd check --env staging --strict
 # 3. GitOps mode: pure-Go FROM scratch push + byte-surgical @sha256: YAML pin:
 kworkerd deploy --env staging --registry ghcr.io/acme/my-worker --manifest deploy/worker.yaml --diff
 
-# 4. Dev mode: apply via SSA (fieldManager=kworkerd-cli), wait Ready, tunnel :8787:
+# 4. Dev mode (from dir with wrangler.* + index.js): apply via SSA, wait Ready, tunnel :8787:
 kworkerd deploy --inline --apply --wait --port-forward -n dev
 
 # 5. Live status &amp; unified log/event/status tail (text or NDJSON):

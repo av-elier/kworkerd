@@ -82,8 +82,8 @@ func PinManifestReference(raw []byte, workerName, newRef string) (PinManifestRes
 	if target.Style == yaml.LiteralStyle || target.Style == yaml.FoldedStyle {
 		return PinManifestResult{}, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "spec.source.oci.reference must not use a block scalar style"}
 	}
-	if hasAliasInPath(matches[0], "spec", "source", "oci", "reference") {
-		return PinManifestResult{}, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "YAML aliases are not allowed along spec.source.oci.reference"}
+	if hasAliasOrAnchorInPath(matches[0], "spec", "source", "oci", "reference") {
+		return PinManifestResult{}, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "YAML anchors or aliases are not allowed along spec.source.oci.reference"}
 	}
 
 	res := PinManifestResult{
@@ -167,10 +167,13 @@ func findNodePath(root *yaml.Node, path ...string) *yaml.Node {
 	return cur
 }
 
-func hasAliasInPath(root *yaml.Node, path ...string) bool {
+func hasAliasOrAnchorInPath(root *yaml.Node, path ...string) bool {
+	if root == nil || root.Anchor != "" {
+		return true
+	}
 	cur := root
 	for _, seg := range path {
-		if cur == nil || cur.Kind == yaml.AliasNode {
+		if cur == nil || cur.Kind == yaml.AliasNode || cur.Anchor != "" {
 			return true
 		}
 		if cur.Kind != yaml.MappingNode {
@@ -178,7 +181,7 @@ func hasAliasInPath(root *yaml.Node, path ...string) bool {
 		}
 		var next *yaml.Node
 		for i := 0; i+1 < len(cur.Content); i += 2 {
-			if cur.Content[i].Kind == yaml.AliasNode {
+			if cur.Content[i].Kind == yaml.AliasNode || cur.Content[i].Anchor != "" {
 				return true
 			}
 			if cur.Content[i].Value == seg {
@@ -186,7 +189,7 @@ func hasAliasInPath(root *yaml.Node, path ...string) bool {
 				break
 			}
 		}
-		if next != nil && next.Kind == yaml.AliasNode {
+		if next != nil && (next.Kind == yaml.AliasNode || next.Anchor != "") {
 			return true
 		}
 		cur = next

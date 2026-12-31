@@ -380,7 +380,7 @@ func cmdDeploy(ctx context.Context, args []string, prog string, stdout, stderr i
 		return stagercontract.ExitUsage
 	}
 	set := flagSetMap(fs)
-	if err := validateDeployFlagMatrix(set, inline, apply, noWrite, dryRun, waitReady, pfEnable, diff, manifestPath, autoBuild, skipBuild, buildCmd, distDir, plainHTTP, allowInsecureHTTPCreds, sizeLimit, replicas); err != nil {
+	if err := validateDeployFlagMatrix(set, inline, apply, noWrite, dryRun, waitReady, pfEnable, diff, asJSON, manifestPath, autoBuild, skipBuild, buildCmd, distDir, plainHTTP, allowInsecureHTTPCreds, sizeLimit, replicas); err != nil {
 		return printErr(stderr, prog, err)
 	}
 
@@ -427,22 +427,42 @@ func cmdDeploy(ctx context.Context, args []string, prog string, stdout, stderr i
 
 	var inlineCode, inlineWrangler string
 	var baseManifest *unstructured.Unstructured
-	if manifestPath != "" {
-		bm, err := loadWorkerUnstructured(manifestPath)
+	var rawManifestBefore []byte
+	if manifestPath != "" && (!inline || CheckFileExistsRegular(manifestPath)) {
+		// Fail fast on unreadable or invalid manifest BEFORE pushing any OCI artifact.
+		cleanPath := filepath.Clean(manifestPath)
+		pDir, pBase := filepath.Split(cleanPath)
+		if pDir == "" {
+			pDir = "."
+		}
+		mRoot, err := openCleanDirRoot(pDir, "manifest directory")
 		if err != nil {
-			if apply || inline {
-				return printErr(stderr, prog, err)
-			}
-		} else {
-			baseManifest = bm
-			if workerName == "" && bm.GetName() != "" {
-				out.WorkerName = bm.GetName()
-				eval.WorkerName = bm.GetName()
-			}
-			if kf.Namespace == "" && bm.GetNamespace() != "" {
-				kf.Namespace = bm.GetNamespace()
-				out.Namespace = bm.GetNamespace()
-			}
+			return printErr(stderr, prog, err)
+		}
+		rawBytes, rErr := readRegularFileBounded(mRoot, pBase, maxWranglerFileBytes, pBase)
+		_ = mRoot.Close()
+		if rErr != nil {
+			return printErr(stderr, prog, rErr)
+		}
+		rawManifestBefore = rawBytes
+		bm, err := loadWorkerUnstructuredBytes(rawBytes, workerName, eval.WorkerName)
+		if err != nil {
+			return printErr(stderr, prog, err)
+		}
+		baseManifest = bm
+		if envName != "" && workerName == "" && bm.GetName() != "" && bm.GetName() != eval.WorkerName {
+			return printErr(stderr, prog, &stagercontract.StagerError{
+				Code: stagercontract.ExitUsage,
+				Msg:  fmt.Sprintf("manifest metadata.name %q does not match resolved --env name %q; pass --worker-name to override", bm.GetName(), eval.WorkerName),
+			})
+		}
+		if workerName == "" && bm.GetName() != "" {
+			out.WorkerName = bm.GetName()
+			eval.WorkerName = bm.GetName()
+		}
+		if kf.Namespace == "" && bm.GetNamespace() != "" {
+			kf.Namespace = bm.GetNamespace()
+			out.Namespace = bm.GetNamespace()
 		}
 	}
 
@@ -470,6 +490,21 @@ func cmdDeploy(ctx context.Context, args []string, prog string, stdout, stderr i
 			return printErr(stderr, prog, &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "normalized inline wrangler.json exceeds 16384 UTF-8 bytes"})
 		}
 		inlineWrangler = string(eval.normalizedJSON)
+		if manifestPath != "" && !apply {
+			ns := kf.Namespace
+			if ns == "" {
+				ns = "default"
+			}
+			rendered := renderInlineWorkerYAML(out.WorkerName, ns, storeRef, replicasPtr, inlineCode, inlineWrangler)
+			if diff && !asJSON {
+				_, _ = io.WriteString(stdout, FormatUnifiedLineDiff(manifestPath, rawManifestBefore, []byte(rendered)))
+			}
+			if !dryRun && !noWrite {
+				if err := writeManifestFile(manifestPath, []byte(rendered)); err != nil {
+					return printErr(stderr, prog, err)
+				}
+			}
+		}
 		if dryRun && !apply {
 			out.Mode = "dry-run"
 			return emitDeployOutput(stdout, asJSON, out)
@@ -521,9 +556,7 @@ func cmdDeploy(ctx context.Context, args []string, prog string, stdout, stderr i
 				}
 				out.Reference = pinned
 			}
-			if !apply {
-				return emitDeployOutput(stdout, asJSON, out)
-			}
+			// Dry-run falls through to print read-only diff (never writes manifest) before returning.
 		} else {
 			pushRes, err := PushOCIArtifact(ctx, art, PushOptions{
 				RegistryRepo:           registryRepo,
@@ -546,30 +579,16 @@ func cmdDeploy(ctx context.Context, args []string, prog string, stdout, stderr i
 			out.Mode = "gitops"
 		}
 
-		// Byte-surgical manifest pin (runs even when --apply is also passed).
-		if manifestPath != "" && out.Reference != "" && !dryRun {
-			cleanPath := filepath.Clean(manifestPath)
-			pDir, pBase := filepath.Split(cleanPath)
-			if pDir == "" {
-				pDir = "."
-			}
-			root, err := openCleanDirRoot(pDir, "manifest directory")
-			if err != nil {
-				return printErr(stderr, prog, err)
-			}
-			rawManifest, rErr := readRegularFileBounded(root, pBase, maxWranglerFileBytes, pBase)
-			_ = root.Close()
-			if rErr != nil {
-				return printErr(stderr, prog, rErr)
-			}
-			pinRes, err := PinManifestReference(rawManifest, eval.WorkerName, out.Reference)
+		// Byte-surgical manifest pin (also prints read-only diff under --dry-run --diff).
+		if manifestPath != "" && out.Reference != "" {
+			pinRes, err := PinManifestReference(rawManifestBefore, eval.WorkerName, out.Reference)
 			if err != nil {
 				return printErr(stderr, prog, err)
 			}
 			if diff && pinRes.Changed && !asJSON {
-				_, _ = io.WriteString(stdout, FormatUnifiedLineDiff(manifestPath, rawManifest, pinRes.UpdatedBody))
+				_, _ = io.WriteString(stdout, FormatUnifiedLineDiff(manifestPath, rawManifestBefore, pinRes.UpdatedBody))
 			}
-			if !noWrite && pinRes.Changed {
+			if !dryRun && !noWrite && pinRes.Changed {
 				if err := writeManifestFile(manifestPath, pinRes.UpdatedBody); err != nil {
 					return printErr(stderr, prog, err)
 				}
@@ -652,12 +671,15 @@ func cmdDeploy(ctx context.Context, args []string, prog string, stdout, stderr i
 	return emitDeployOutput(stdout, asJSON, out)
 }
 
-func validateDeployFlagMatrix(set map[string]bool, inline, apply, noWrite, dryRun, waitReady, pfEnable, diff bool, manifestPath string, autoBuild, skipBuild bool, buildCmd, distDir string, plainHTTP, allowInsecureHTTPCreds bool, sizeLimit int64, replicas int) error {
+func validateDeployFlagMatrix(set map[string]bool, inline, apply, noWrite, dryRun, waitReady, pfEnable, diff, asJSON bool, manifestPath string, autoBuild, skipBuild bool, buildCmd, distDir string, plainHTTP, allowInsecureHTTPCreds bool, sizeLimit int64, replicas int) error {
 	if sizeLimit <= 0 || sizeLimit > stagercontract.MaxAppDirSizeLimit {
 		return &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "--app-dir-size-limit out of allowed range"}
 	}
 	if set["replicas"] && (replicas < 0 || replicas > 1000) {
 		return &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "--replicas must be between 0 and 1000"}
+	}
+	if pfEnable && asJSON {
+		return &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "--port-forward (blocking tunnel) cannot be combined with --json"}
 	}
 	if inline {
 		for _, bad := range []string{"registry", "pin-registry", "tag", "dist-dir", "build-cmd", "auto-build", "ca-file", "allowed-bearer-realms", "plain-http", "allow-insecure-http-creds", "docker-config", "no-credential-helpers"} {
@@ -718,26 +740,72 @@ func resolveInlineEntry(baseDir string, cfg map[string]any) (string, error) {
 	return "", &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "inline entrypoint file is missing"}
 }
 
-func loadWorkerUnstructured(path string) (*unstructured.Unstructured, error) {
-	clean := filepath.Clean(path)
-	dir, base := filepath.Split(clean)
-	if dir == "" {
-		dir = "."
-	}
-	root, err := openCleanDirRoot(dir, "manifest directory")
+func loadWorkerUnstructuredBytes(raw []byte, explicitName, fallbackName string) (*unstructured.Unstructured, error) {
+	docs, err := parseAllYAMLDocs(raw)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = root.Close() }()
-	raw, err := readRegularFileBounded(root, base, maxWranglerFileBytes, base)
-	if err != nil {
-		return nil, err
+	var allWorkers []*yaml.Node
+	var exactMatches []*yaml.Node
+	for _, d := range docs {
+		if d.Kind != yaml.DocumentNode || len(d.Content) == 0 {
+			continue
+		}
+		root := d.Content[0]
+		if root.Kind != yaml.MappingNode {
+			continue
+		}
+		if !strings.HasPrefix(scalarValueAt(root, "apiVersion"), "kworkerd.io/") || scalarValueAt(root, "kind") != "Worker" {
+			continue
+		}
+		docName := scalarValueAt(root, "metadata", "name")
+		if explicitName != "" && docName != explicitName {
+			continue
+		}
+		allWorkers = append(allWorkers, root)
+		if fallbackName != "" && docName == fallbackName {
+			exactMatches = append(exactMatches, root)
+		}
+	}
+	matches := allWorkers
+	if explicitName == "" && len(exactMatches) > 0 {
+		matches = exactMatches
+	}
+	if len(matches) == 0 {
+		return nil, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "no matching kworkerd Worker document found in manifest"}
+	}
+	if len(matches) > 1 {
+		return nil, &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "manifest contains multiple Worker documents; pass --worker-name to select one"}
 	}
 	var m map[string]any
-	if err := yaml.Unmarshal(raw, &m); err != nil {
-		return nil, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "manifest is not valid YAML"}
+	if err := matches[0].Decode(&m); err != nil {
+		return nil, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "manifest Worker document is invalid YAML"}
 	}
 	return &unstructured.Unstructured{Object: m}, nil
+}
+
+func renderInlineWorkerYAML(name, namespace, storeRef string, replicas *int32, code, wranglerJSON string) string {
+	obj := map[string]any{
+		"apiVersion": "kworkerd.io/v1alpha1",
+		"kind":       "Worker",
+		"metadata":   map[string]any{"name": name, "namespace": namespace},
+		"spec": map[string]any{
+			"source": map[string]any{
+				"inline": map[string]any{
+					"code":         code,
+					"wranglerJson": wranglerJSON,
+				},
+			},
+		},
+	}
+	if storeRef != "" {
+		_ = unstructured.SetNestedField(obj, storeRef, "spec", "storage", "storeRef")
+	}
+	if replicas != nil {
+		_ = unstructured.SetNestedField(obj, int64(*replicas), "spec", "runtime", "replicas")
+	}
+	b, _ := yaml.Marshal(obj)
+	return string(b)
 }
 
 func emitDeployOutput(stdout io.Writer, asJSON bool, out deployJSONOutput) int {
@@ -939,6 +1007,7 @@ func cmdTail(ctx context.Context, args []string, prog string, stdout, stderr io.
 		PodFilter:  podFilter,
 		JSON:       asJSON,
 		Out:        stdout,
+		ErrOut:     stderr,
 		LogOpener:  deps.LogOpener,
 		Now:        deps.Now,
 	})

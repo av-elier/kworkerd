@@ -14,6 +14,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 
 	"github.com/av-elier/kworkerd/api/v1alpha1"
 	"github.com/av-elier/kworkerd/internal/cli"
@@ -28,7 +29,7 @@ func TestE2ECLIDevLoop(t *testing.T) {
 		t.Skip("E2E_REGISTRY_HOST / E2E_REGISTRY_NAMESPACE not set")
 	}
 
-	createS3Store(t, e, "e2e-s3", true)
+	createS3Store(t, e, "e2e-cli-s3", true)
 	ns := e.newNamespace(t, "e2e-cli", true)
 	localRegPort := openServicePortForward(t, e, e.cfg.RegistryNamespace, "registry", 5000)
 
@@ -55,7 +56,7 @@ rules = [{ type = "Text", globs = ["**/*.txt"] }]
 
 	// 1. kworkerd init
 	var stdout, stderr bytes.Buffer
-	if rc := cli.Run([]string{"kworkerd", "init", "--dir", projDir, "-n", ns, "--store-ref", "e2e-s3", "--registry", e.cfg.RegistryHost + "/kcelld/cli-loop"}, &stdout, &stderr); rc != 0 {
+	if rc := cli.Run([]string{"kworkerd", "init", "--dir", projDir, "-n", ns, "--store-ref", "e2e-cli-s3", "--registry", e.cfg.RegistryHost + "/kcelld/cli-loop"}, &stdout, &stderr); rc != 0 {
 		t.Fatalf("kworkerd init rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
 	}
 	manifestPath := filepath.Join(projDir, "deploy", "worker.yaml")
@@ -139,30 +140,40 @@ rules = [{ type = "Text", globs = ["**/*.txt"] }]
 		t.Fatalf("unexpected status JSON: err=%v out=%s", err, stdout.String())
 	}
 
-	// 6. kworkerd tail --follow=false --json captures workerd log line + status + events.
-	stdout.Reset()
-	stderr.Reset()
-	if rc := cli.Run([]string{"kworkerd", "tail", "cli-loop", "--kubeconfig", e.cfg.Kubeconfig, "-n", ns, "--follow=false", "--json"}, &stdout, &stderr); rc != 0 {
-		t.Fatalf("kworkerd tail rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
-	}
-	var gotStatus, gotWorkerd bool
-	for _, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
-		if line == "" {
-			continue
+	// 6. kworkerd tail --follow=false --json captures workerd log line + status + events (poll up to 10s for log flush).
+	var gotStatus, gotWorkerd, gotEvent bool
+	var lastTailOut string
+	pollErr := wait.PollUntilContextTimeout(t.Context(), 500*time.Millisecond, 10*time.Second, true, func(_ context.Context) (bool, error) {
+		stdout.Reset()
+		stderr.Reset()
+		if rc := cli.Run([]string{"kworkerd", "tail", "cli-loop", "--kubeconfig", e.cfg.Kubeconfig, "-n", ns, "--follow=false", "--json"}, &stdout, &stderr); rc != 0 {
+			return false, fmt.Errorf("kworkerd tail rc=%d out=%s err=%s", rc, stdout.String(), stderr.String())
 		}
-		var ev cli.TailEvent
-		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			t.Fatalf("invalid tail NDJSON %q: %v", line, err)
+		lastTailOut = stdout.String()
+		gotStatus, gotWorkerd, gotEvent = false, false, false
+		for _, line := range strings.Split(strings.TrimSpace(lastTailOut), "\n") {
+			if line == "" {
+				continue
+			}
+			var ev cli.TailEvent
+			if err := json.Unmarshal([]byte(line), &ev); err != nil {
+				return false, fmt.Errorf("invalid tail NDJSON %q: %w", line, err)
+			}
+			switch ev.Source {
+			case "status":
+				gotStatus = true
+			case "event":
+				gotEvent = true
+			case "workerd":
+				if strings.Contains(ev.Message, "cli-loop-request:/ping") {
+					gotWorkerd = true
+				}
+			}
 		}
-		if ev.Source == "status" {
-			gotStatus = true
-		}
-		if ev.Source == "workerd" && strings.Contains(ev.Message, "cli-loop-request:/ping") {
-			gotWorkerd = true
-		}
-	}
-	if !gotStatus || !gotWorkerd {
-		t.Fatalf("tail missing expected entries (status=%v workerd=%v): %s", gotStatus, gotWorkerd, stdout.String())
+		return gotStatus && gotWorkerd && gotEvent, nil
+	})
+	if pollErr != nil {
+		t.Fatalf("tail missing expected entries (status=%v workerd=%v event=%v, err=%v): %s", gotStatus, gotWorkerd, gotEvent, pollErr, lastTailOut)
 	}
 	t.Logf("cli_dev_loop_e2e=ok")
 }

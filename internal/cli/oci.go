@@ -34,7 +34,11 @@ const (
 	maxDockerConfigBytes   int64 = 4 << 20
 )
 
-var ociPinnedRefPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$`)
+var (
+	ociPinnedRefPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$`)
+	ociTagPattern       = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+	registryHostPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.:[\]-]*$`)
+)
 
 // BuiltArtifact holds a deterministic FROM scratch OCI image built purely in Go.
 type BuiltArtifact struct {
@@ -266,10 +270,10 @@ func PushOCIArtifact(ctx context.Context, artifact *BuiltArtifact, opts PushOpti
 	if err != nil || ref.Repository == "" || ref.Reference != "" {
 		return PushResult{}, &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "--registry must be <host>/<repo> without tag or digest"}
 	}
-	if opts.Tag != "" && (strings.ContainsAny(opts.Tag, " \t\r\n/@:") || strings.HasPrefix(opts.Tag, "-")) {
+	if opts.Tag != "" && !ociTagPattern.MatchString(opts.Tag) {
 		return PushResult{}, &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "invalid --tag"}
 	}
-	if opts.PinRegistry != "" && strings.ContainsAny(opts.PinRegistry, " \t\r\n/@") {
+	if opts.PinRegistry != "" && !validRegistryHost(opts.PinRegistry) {
 		return PushResult{}, &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "invalid --pin-registry host"}
 	}
 
@@ -339,7 +343,7 @@ func resolveRegistryCredentials(ctx context.Context, lookupKey, explicitPath str
 		return nil, ""
 	}
 	paths := candidateDockerConfigPaths(explicitPath)
-	var firstExisting string
+	var existingPaths []string
 	for _, p := range paths {
 		dir, base := filepath.Split(p)
 		if dir == "" {
@@ -354,9 +358,7 @@ func resolveRegistryCredentials(ctx context.Context, lookupKey, explicitPath str
 		if rErr != nil {
 			continue
 		}
-		if firstExisting == "" {
-			firstExisting = p
-		}
+		existingPaths = append(existingPaths, p)
 		staticCreds, _, _, pErr := stager.ParseDockerConfigStatic(raw, lookupKey)
 		if pErr != nil {
 			continue
@@ -365,21 +367,37 @@ func resolveRegistryCredentials(ctx context.Context, lookupKey, explicitPath str
 			return map[string]auth.Credential{lookupKey: cred}, ""
 		}
 	}
-	if noHelpers || firstExisting == "" {
+	if noHelpers || len(existingPaths) == 0 {
 		return nil, ""
 	}
-	store, err := credentials.NewStore(firstExisting, credentials.StoreOptions{})
-	if err != nil {
-		return nil, "docker credential store unavailable; proceeding without credentials"
+	sawHelperErr := false
+	for _, p := range existingPaths {
+		store, err := credentials.NewStore(p, credentials.StoreOptions{})
+		if err != nil {
+			sawHelperErr = true
+			continue
+		}
+		cred, err := store.Get(ctx, lookupKey)
+		if err != nil {
+			sawHelperErr = true
+			continue
+		}
+		if cred.Username != "" || cred.Password != "" || cred.RefreshToken != "" || cred.AccessToken != "" {
+			return map[string]auth.Credential{lookupKey: cred}, ""
+		}
 	}
-	cred, err := store.Get(ctx, lookupKey)
-	if err != nil {
+	if sawHelperErr {
 		return nil, "registry credential helper failed; proceeding without credentials"
 	}
-	if cred.Username == "" && cred.Password == "" && cred.RefreshToken == "" && cred.AccessToken == "" {
-		return nil, ""
+	return nil, ""
+}
+
+func validRegistryHost(h string) bool {
+	if !registryHostPattern.MatchString(h) || strings.Contains(h, "..") || strings.ContainsAny(h, "?#/@ \t\r\n") {
+		return false
 	}
-	return map[string]auth.Credential{lookupKey: cred}, ""
+	_, err := registry.ParseReference(h + "/test/repo")
+	return err == nil
 }
 
 func candidateDockerConfigPaths(explicitPath string) []string {
@@ -419,6 +437,9 @@ func ComputePinnedReference(registryRepo, pinRegistry, dgst string) (string, err
 	}
 	host := ref.Registry
 	if pinRegistry != "" {
+		if !validRegistryHost(pinRegistry) {
+			return "", &stagercontract.StagerError{Code: stagercontract.ExitUsage, Msg: "invalid --pin-registry host"}
+		}
 		host = pinRegistry
 	}
 	return fmt.Sprintf("%s/%s@%s", host, ref.Repository, dgst), nil
@@ -468,6 +489,13 @@ func readRegularFileBounded(root *os.Root, name string, maxBytes int64, label st
 		return nil, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "failed to open " + label}
 	}
 	defer func() { _ = f.Close() }()
+	finfo, err := f.Stat()
+	if err != nil || !finfo.Mode().IsRegular() {
+		return nil, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: label + " must be a regular non-symlink file"}
+	}
+	if finfo.Size() > maxBytes {
+		return nil, &stagercontract.StagerError{Code: stagercontract.ExitBundleTooLarge, Msg: label + " exceeds size limit"}
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, &stagercontract.StagerError{Code: stagercontract.ExitFailed, Msg: "failed to read " + label}

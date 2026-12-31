@@ -301,8 +301,8 @@ func buildWorkerApplyObject(opts ApplyWorkerOptions, exists bool) *unstructured.
 			delete(meta, "managedFields")
 		}
 		// Never silently re-assert spec.runtime.replicas from a base manifest
-		// unless --replicas was explicitly passed (prevents HPA/SSA fights).
-		if opts.Replicas == nil {
+		// when unset OR on existing Workers (existing Workers scale strictly via /scale).
+		if opts.Replicas == nil || exists {
 			unstructured.RemoveNestedField(base, "spec", "runtime", "replicas")
 		}
 	} else {
@@ -673,7 +673,11 @@ func RunPortForwardLoop(ctx context.Context, kc *KubeClients, ns, workerName str
 			}
 		}
 		readyCh := make(chan int, 1)
+		attemptDone := make(chan struct{})
+		var readyWG sync.WaitGroup
+		readyWG.Add(1)
 		go func() {
+			defer readyWG.Done()
 			select {
 			case port := <-readyCh:
 				localURL := fmt.Sprintf("http://127.0.0.1:%d/", port)
@@ -685,10 +689,13 @@ func RunPortForwardLoop(ctx context.Context, kc *KubeClients, ns, workerName str
 				if out != nil {
 					_, _ = fmt.Fprintf(out, "Forwarding %s -> %s/%s:%d (Ctrl+C to stop)\n", localURL, ns, podName, workerdHTTPPort)
 				}
+			case <-attemptDone:
 			case <-ctx.Done():
 			}
 		}()
 		pfErr := kc.PFRunner.Forward(ctx, ns, podName, localPort, workerdHTTPPort, readyCh, errOut)
+		close(attemptDone)
+		readyWG.Wait()
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -720,24 +727,39 @@ func (s spdyPortForwardRunner) Forward(ctx context.Context, ns, podName string, 
 	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, reqURL)
 
 	stopCh := make(chan struct{})
+	pfDone := make(chan struct{})
+	var stopWG sync.WaitGroup
+	stopWG.Add(1)
 	go func() {
-		<-ctx.Done()
-		close(stopCh)
+		defer stopWG.Done()
+		select {
+		case <-ctx.Done():
+			close(stopCh)
+		case <-pfDone:
+		}
 	}()
 	fwReady := make(chan struct{})
 	ports := []string{fmt.Sprintf("%d:%d", localPort, remotePort)}
 	fw, err := portforward.NewOnAddresses(dialer, []string{"127.0.0.1"}, ports, stopCh, fwReady, io.Discard, errOut)
 	if err != nil {
+		close(pfDone)
+		stopWG.Wait()
 		return err
 	}
+	stopWG.Add(1)
 	go func() {
+		defer stopWG.Done()
 		select {
 		case <-fwReady:
 			if forwarded, gErr := fw.GetPorts(); gErr == nil && len(forwarded) > 0 {
 				readyCh <- int(forwarded[0].Local)
 			}
 		case <-stopCh:
+		case <-pfDone:
 		}
 	}()
-	return fw.ForwardPorts()
+	err = fw.ForwardPorts()
+	close(pfDone)
+	stopWG.Wait()
+	return err
 }
