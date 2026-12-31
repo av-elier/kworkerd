@@ -132,7 +132,7 @@ for disaster recovery.
 
 Each Worker gets a managed `ClusterIP` Service named **exactly `metadata.name`** in the Worker's
 namespace, port `:80 → :8787` (target port `http`). You can either let `kworkerd` manage the
-`HTTPRoute` via `spec.route` (`14A` / `v0.5.0-prep`, populating `status.url` and the `kubectl get wk`
+`HTTPRoute` via `spec.route` (`v0.5.0` / Block `14A`, populating `status.url` and the `kubectl get wk`
 `URL` column when Gateway API CRDs are installed and `--default-gateway` / `--default-route-domain`
 are configured), or expose the Service manually with a Gateway API `HTTPRoute`:
 

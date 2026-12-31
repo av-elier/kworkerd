@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	// Pinned v0.4.0 reusable workflow commit SHA for generated app-repo workflows.
-	releaseOCIWorkflowRef = "av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@8efcbcecff199c80741dd3af5d7a4496ab16e07e # v0.4.0"
+	// Pinned v0.5.0 reusable workflow commit SHA for generated app-repo workflows.
+	releaseOCIWorkflowRef = "av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@e37897f58c1335778bee7c3b9ea41e1933c2fb88 # v0.5.0"
 	placeholderDigest     = "0000000000000000000000000000000000000000000000000000000000000000"
 	maxPackageJSONBytes   = 1 << 20 // 1 MiB
 )

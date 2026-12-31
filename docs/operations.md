@@ -105,7 +105,7 @@ If a previously valid `optional: true` `configMapRef`/`secretRef` (or any ref) i
 
 **Controller concurrency (`--worker-concurrency` / `--store-concurrency`):** Both default to **`4`** (up from `1` in `v0.1.0`, valid range `1..64`), eliminating head-of-line blocking behind slow bucket probes at the cost of up to ~4× worst-case parallel direct API-server requests during bursts. Pass `--worker-concurrency=1 --store-concurrency=1` on tightly constrained control planes.
 
-**`v0.3.0` runtime flags:** `--workerd-image-channels` (staged `workerd` rollout channels, §4 Channel Promotion), the HA manager default (`replicas: 2` + `RollingUpdate` + `PDB`; opt out with `hack/render-install.sh --replicas 1`), and the opt-in manager `NetworkPolicy` rendered by `--api-cidr` (dual-stack IPv4/IPv6; the default `install.yaml` omits it). `ClusterStore.spec.s3.addressingStyle` (`Auto|Path|VirtualHosted`) and the stager purge flag `--s3-addressing-style` are per-store/per-purge settings, not manager flags. **`14A` (`v0.5.0-prep`)** adds 6 route flags (`--default-gateway`, `--default-gateway-section-name`, `--default-route-domain`, `--default-route-scheme`, `--allowed-route-domains`, `--allowed-route-gateways`). See [docs/api-reference.md §8](api-reference.md#8-manager-cli-flags) for all 31 manager flags.
+**`v0.3.0` runtime flags:** `--workerd-image-channels` (staged `workerd` rollout channels, §4 Channel Promotion), the HA manager default (`replicas: 2` + `RollingUpdate` + `PDB`; opt out with `hack/render-install.sh --replicas 1`), and the opt-in manager `NetworkPolicy` rendered by `--api-cidr` (dual-stack IPv4/IPv6; the default `install.yaml` omits it). `ClusterStore.spec.s3.addressingStyle` (`Auto|Path|VirtualHosted`) and the stager purge flag `--s3-addressing-style` are per-store/per-purge settings, not manager flags. **`v0.5.0` (`14A`)** adds 6 route flags (`--default-gateway`, `--default-gateway-section-name`, `--default-route-domain`, `--default-route-scheme`, `--allowed-route-domains`, `--allowed-route-gateways`). See [docs/api-reference.md §8](api-reference.md#8-manager-cli-flags) for all 31 manager flags.
 
 ## 6. Bucket Backup, Restore & Telemetry Lifecycle
 
@@ -115,7 +115,7 @@ If a previously valid `optional: true` `configMapRef`/`secretRef` (or any ref) i
 - **OTel Collector `k8sattributes` note (`v0.3.0`):** `workerd 2026-12-23` **ignores** `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` — the exported `service.name` is always the `Worker.metadata.name`, so same-named Workers in different namespaces collapse into one service. Run an OpenTelemetry Collector with the **`k8sattributes` processor** in front of your backend to enrich spans with `k8s.namespace.name` / `k8s.pod.name`, or give each environment a distinct Worker name (see [migration.md](migration.md) §5).
 - Back up only while all Writers for a `status.bucketPrefix` are scaled to `0` and leases have expired. Restore into the exact same `<bucket>/<namespace>/<name>/` prefix with `Worker` scaled to `0`, then scale back up.
 
-## 7. Custom `kworkerd_*` Metrics (`v0.3.0` Block 12.1, `v0.4.0` Block 13.2, `v0.5.0-prep` Block 14A)
+## 7. Custom `kworkerd_*` Metrics (`v0.3.0` Block 12.1, `v0.4.0` Block 13.2, `v0.5.0` Block 14A)
 
 The controllers emit 10 custom Prometheus metrics on the manager's metrics endpoint (default `127.0.0.1:8080`, fail-closed; expose them with the opt-in `config/monitoring/{metrics-overlay,service,servicemonitor}.yaml`):
 
@@ -132,7 +132,7 @@ The controllers emit 10 custom Prometheus metrics on the manager's metrics endpo
 | `kworkerd_fleet_rollout_in_flight` | gauge | `channel` | Worker fleet rollouts currently mid-rollout, per runtime channel (`--max-concurrent-fleet-rollouts`) |
 | `kworkerd_fleet_rollout_blocked` | gauge | `channel`, `reason` (`paused`/`concurrency_limit`/`circuit_breaker`) | Worker rollouts held by the fleet rollout gate, per channel and hold reason |
 
-## 7b. Routes & Ephemeral Lifecycle Operations (`14A`, `v0.5.0-prep`)
+## 7b. Routes & Ephemeral Lifecycle Operations (`v0.5.0`, Block `14A`)
 
 - **Installing Gateway API CRDs later:** if `spec.route` is set before Gateway API CRDs exist, the Worker reports `RouteReady=False/GatewayAPINotInstalled`. Direct discovery re-probes every `15s` and resumes automatically once CRDs appear (applying via `DynamicRESTMapper` cache-miss refresh); **restart the manager** to activate the leader-only event-driven `HTTPRouteCache` watch for instant `status.parents` updates. Conversely, uninstalling Gateway API CRDs while an active `HTTPRouteCache` watch is running causes expected reflector `Failed to watch ... HTTPRoute: the server could not find the requested resource` log lines until the CRDs return or the manager restarts.
 - **Scoped `httpIngressFrom` caveat:** `RouteIngressBlocked` fires only for explicit `httpIngressFrom: []`. A non-empty scoped allowlist that omits the Gateway data-plane pods silently blocks HTTP traffic — include the Gateway namespace/pod peer explicitly whenever `spec.route` is set.

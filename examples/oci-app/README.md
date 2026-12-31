@@ -11,7 +11,7 @@ Only application code, bundle config, and a single `Worker` manifest live in you
 | `src/index.ts` | ESM TypeScript Worker reading `env.LOG_LEVEL` and optional `env.API_TOKEN.get()` (zero runtime deps) |
 | `wrangler.json` | Native Wrangler config with `"no_bundle": true`, `compatibility_date`, default `vars`, and `secrets_store_secrets` |
 | `Containerfile` | `FROM scratch` artifact copying `dist/` to `/` (no `workerd` runtime inside) |
-| `.github/workflows/release.yml` | Calls `av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@8efcbcecff199c80741dd3af5d7a4496ab16e07e` (`v0.4.0`) |
+| `.github/workflows/release.yml` | Calls `av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@e37897f58c1335778bee7c3b9ea41e1933c2fb88` (`v0.5.0`) |
 | `deploy/worker.yaml` | `kworkerd.io/v1alpha1` `Worker` manifest with env overlay, `secretsStoreRefs`, and digest-pinned `oci.reference` |
 
 ## What `dist/` Must Contain
@@ -73,7 +73,7 @@ Or manually:
 
 On every push to `main` (skipping commits whose message contains `[pin]`):
 
-1. `.github/workflows/release.yml` calls `av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@8efcbcecff199c80741dd3af5d7a4496ab16e07e` (`v0.4.0`).
+1. `.github/workflows/release.yml` calls `av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@e37897f58c1335778bee7c3b9ea41e1933c2fb88` (`v0.5.0`).
 2. The `release` job runs `build` to populate `dist/`, builds `Containerfile`, and pushes `ghcr.io/<org>/<repo>:<commit-sha>` using only `GITHUB_TOKEN` (`packages: write`; only `ghcr.io` is permitted with `GITHUB_TOKEN`).
 3. The `pin` job updates `spec.source.oci.reference` in `deploy/worker.yaml` to the pushed `@sha256:...` digest and commits `[pin] <image>@sha256:...` back to the branch (`contents: write`).
 4. GitOps (Flux or Argo CD) reconciles `deploy/worker.yaml` and rolls out the new digest (`maxSurge: 1, maxUnavailable: 0`). CI never receives `ClusterStore` bucket credentials or Kubernetes cluster credentials.

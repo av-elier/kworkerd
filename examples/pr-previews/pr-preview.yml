@@ -1,6 +1,6 @@
 # Copy-pasteable caller workflow wiring pull_request events to the reusable
-# kworkerd PR-preview workflow. Replace <40-hex-sha> with the pinned commit
-# SHA of your chosen kworkerd release (never a mutable branch/tag).
+# kworkerd PR-preview workflow pinned to the published v0.5.0 commit SHA
+# (never use a mutable branch/tag).
 name: pr-preview
 
 on:
@@ -16,7 +16,7 @@ jobs:
       contents: read
       packages: write
       pull-requests: write
-    uses: av-elier/kworkerd/.github/workflows/preview-worker.yml@<40-hex-sha> # v0.5.0
+    uses: av-elier/kworkerd/.github/workflows/preview-worker.yml@e37897f58c1335778bee7c3b9ea41e1933c2fb88 # v0.5.0
     with:
       action: deploy
       image: ghcr.io/acme/my-worker
@@ -31,7 +31,7 @@ jobs:
     if: github.event.action == 'closed'
     permissions:
       pull-requests: write
-    uses: av-elier/kworkerd/.github/workflows/preview-worker.yml@<40-hex-sha> # v0.5.0
+    uses: av-elier/kworkerd/.github/workflows/preview-worker.yml@e37897f58c1335778bee7c3b9ea41e1933c2fb88 # v0.5.0
     with:
       action: cleanup
       image: ghcr.io/acme/my-worker

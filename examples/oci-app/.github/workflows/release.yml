@@ -13,7 +13,7 @@ jobs:
     permissions:
       contents: write
       packages: write
-    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@8efcbcecff199c80741dd3af5d7a4496ab16e07e # v0.4.0
+    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@e37897f58c1335778bee7c3b9ea41e1933c2fb88 # v0.5.0
     with:
       image: ghcr.io/acme/agents-app
       # For reproducible builds in a real repo, commit package.json and

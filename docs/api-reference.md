@@ -133,7 +133,7 @@ Import rules: every key of `vars` and every resulting `vars` key must be a valid
 
 > **OTel `service.name` note (`workerd 2026-12-23`):** the pinned `workerd` **ignores** `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` — the exported `service.name` is always the `Worker.metadata.name`, so same-named Workers in different namespaces collapse into one service. Run an OpenTelemetry Collector with the **`k8sattributes` processor** in front of your backend to enrich spans with `k8s.namespace.name` / `k8s.pod.name`, or give each environment a distinct Worker name (see [migration.md](migration.md) §5).
 
-### 3.5 `spec.route` (Optional — Gateway API `HTTPRoute` → `status.url`, `14A` / `v0.5.0-prep`)
+### 3.5 `spec.route` (Optional — Gateway API `HTTPRoute` → `status.url`, `v0.5.0` / Block `14A`)
 
 Strictly additive. When omitted, `kworkerd` creates no `HTTPRoute`, clears `status.url`, leaves `RouteReady` absent, and preserves `v0.4.0` behavior.
 
@@ -144,7 +144,7 @@ Strictly additive. When omitted, `kworkerd` creates no `HTTPRoute`, clears `stat
 | `spec.route.pathPrefix` | `"/"` | `PathPrefix` match routed to `Service/<name>:80`. Must start with `/`; CEL rejects `.`/`..` segments, `//`, and trailing `/` except `"/"`. Different prefixes (`/` vs `/api`) coexist per Gateway API precedence. |
 | `spec.route.scheme` | `--default-route-scheme` (`https`) | `"http"` or `"https"` — cosmetic scheme written into `status.url` (`workerd` always serves plain HTTP on `:8787` and ignores `X-Forwarded-Proto`; TLS termination stays at the Gateway). |
 
-### 3.6 `spec.lifecycle` (Optional — PR-Agnostic TTL / Expiry, `14A` / `v0.5.0-prep`)
+### 3.6 `spec.lifecycle` (Optional — PR-Agnostic TTL / Expiry, `v0.5.0` / Block `14A`)
 
 Mutually exclusive declarative expiration (`MinProperties=1`). When omitted, no expiry is stamped, `status.expiresAt` is cleared, and healthy Workers keep `RequeueAfter == 0`.
 

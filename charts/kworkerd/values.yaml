@@ -3,7 +3,7 @@
 # The chart mirrors config/ structurally 1:1 and covers all 31 cmd/manager
 # flags through named values (there is deliberately NO raw extraArgs escape
 # hatch). Every image is pinned by digest; the manager refuses to start with
-# a mutable tag. The digests below are the published v0.4.0 pins; the release
+# a mutable tag. The digests below are the published v0.5.0 pins; the release
 # pipeline updates them to the release being published.
 
 # -- Number of manager replicas (1..10). The default 2 runs behind a
@@ -19,11 +19,11 @@ image:
   # is appended as @sha256:...). Updated by the release pipeline.
   manager:
     repository: ghcr.io/av-elier/kworkerd-manager
-    digest: "sha256:18e1c6121f4d12a4f11cd4d85a571eabd8216c4bb1e70ce232cb83cb749095df"
+    digest: "sha256:793d0c48f44b107e92449ee7e2b517fa8841e0321eb1fb8c56422f9449d9cd76"
   # -- Stager image, pinned by digest. Passed to the manager as STAGER_IMAGE.
   stager:
     repository: ghcr.io/av-elier/kworkerd-stager
-    digest: "sha256:634f73d85537efffbb9d64feb73d77ab271ba26f6c37f29fba295745a9465d07"
+    digest: "sha256:7a31b728f012ae2e3f59235c6f3f503a12669f13440ba5d6c90dbb9db682e1cf"
   # -- workerd image, pinned by digest. Passed to the manager as WORKERD_IMAGE
   # and defaults the "stable" runtime channel. Matches
   # config/release/workerd-image.txt.

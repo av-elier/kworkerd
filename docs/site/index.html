@@ -47,7 +47,7 @@
           <div class="spec-item"><span class="spec-key">PIN:</span><span class="spec-val">workerd 2026-12-23</span></div>
           <div class="spec-item"><span class="spec-key">GO:</span><span class="spec-val">1.26.12</span></div>
           <div class="spec-item"><span class="spec-key">BENCH:</span><span class="spec-val">05f7b89</span></div>
-          <div class="spec-item"><span class="spec-key">STATUS:</span><span class="spec-val">V0.4.0 / V0.5.0-PREP</span></div>
+          <div class="spec-item"><span class="spec-key">STATUS:</span><span class="spec-val">V0.5.0</span></div>
         </div>
 
         <aside class="agent-disclaimer" aria-label="Project goal and authorship disclaimer">
@@ -68,8 +68,8 @@
               <a class="btn btn-secondary" href="https://github.com/av-elier/kworkerd/blob/main/docs/business-value.md">Business Value</a>
             </div>
             <p class="hero-status">
-              <span class="status-tag">[PASS]</span> Remote GitHub Actions CI <code>11/11</code> on published <code>v0.4.0</code> (<code>8efcbce</code>: <code>envtest 1.28.3 &amp; 1.35.0</code> w/ <code>HELM_PARITY_REQUIRED=1</code>, <code>coverage</code>, <code>race</code>, <code>gitleaks</code>, <code>govulncheck</code>, <code>actionlint</code>, <code>trivy</code>, <code>kind-e2e-core</code> <code>42m15s</code> &amp; <code>kind-e2e-helm</code> <code>5m24s</code>) + signed public multi-arch GHCR images, OCI Helm chart (<code>oci://ghcr.io/av-elier/charts/kworkerd:0.4.0</code>), &amp; <code>install.yaml</code> (<code>release.yml</code> <code>52958826697</code>). <strong>On <code>main</code> (<code>v0.5.0-prep</code>, Blocks <code>14A</code> + <code>14B</code>):</strong> optional Gateway API <code>spec.route &rarr; status.url</code>, PR-agnostic <code>spec.lifecycle</code> TTL/expiry + <code>Purge</code> (31 flags, 10 metrics), fork-safe reusable <code>preview-worker.yml</code>, and unified <code>wrangler</code>-style <code>kworkerd</code> CLI (<code>init</code> / <code>check</code> / <code>deploy</code> / <code>status</code> / <code>tail</code>).
-              <span class="status-tag status-tag--pending">[PENDING]</span> Joint <code>v0.5.0</code> tag/release, live caller runs of <code>release-oci-bundle.yml</code> &amp; <code>preview-worker.yml</code>, real <code>gs://</code> GCS, and EKS/GKE Workload Identity (<code>R7</code>).
+              <span class="status-tag">[PASS]</span> Remote GitHub Actions CI <code>11/11</code> on published <code>v0.5.0</code> (<code>e37897f</code>, <code>ci.yml</code> <code>53042112636</code>: <code>envtest 1.28.3 &amp; 1.35.0</code> w/ <code>HELM_PARITY_REQUIRED=1</code>, <code>coverage</code>, <code>race</code>, <code>gitleaks</code>, <code>govulncheck</code>, <code>actionlint</code>, <code>trivy</code>, <code>kind-e2e-core</code> <code>47m13s</code> &amp; <code>kind-e2e-helm</code> <code>5m3s</code>) + signed multi-arch GHCR images, OCI Helm chart (<code>oci://ghcr.io/av-elier/charts/kworkerd:0.5.0</code>), 6 <code>kworkerd</code> CLI binaries, &amp; <code>install.yaml</code> (<code>release.yml</code> <code>53048296150</code>, 16 assets). Gateway API <code>spec.route &rarr; status.url</code>, PR-agnostic <code>spec.lifecycle</code> TTL/expiry + <code>Purge</code> (31 flags, 10 metrics), fork-safe <code>preview-worker.yml</code>, and <code>kworkerd</code> CLI (<code>init</code> / <code>check</code> / <code>deploy</code> / <code>status</code> / <code>tail</code>) are live.
+              <span class="status-tag status-tag--pending">[PENDING]</span> Live caller runs of <code>release-oci-bundle.yml</code> &amp; <code>preview-worker.yml</code>, real <code>gs://</code> GCS, and EKS/GKE Workload Identity (<code>R7</code>).
             </p>
           </div>
 
@@ -790,7 +790,7 @@
     <section id="previews" class="section section-alt" aria-labelledby="previews-heading">
       <div class="container">
         <header class="section-head">
-          <p class="section-index">&sect;03 // EPHEMERAL STATEFUL PREVIEWS &amp; HTTP ROUTING (V0.5.0-PREP)</p>
+          <p class="section-index">&sect;03 // EPHEMERAL STATEFUL PREVIEWS &amp; HTTP ROUTING</p>
           <h2 id="previews-heading"><code>spec.route &rarr; status.url</code> &amp; TTL-Purged Previews</h2>
           <p class="section-lead">
             Spin up isolated per-PR Workers with their own D1, KV, R2, and Durable Object prefix, expose them through standard Gateway API <code>HTTPRoute</code>, and guarantee automatic bucket cleanup when a PR closes or its TTL expires &mdash; with a strict boundary between PR-agnostic operator primitives and CI glue.
@@ -858,7 +858,7 @@
     <section id="cli" class="section" aria-labelledby="cli-heading">
       <div class="container">
         <header class="section-head">
-          <p class="section-index">&sect;04 // DEVELOPER WORKFLOW CLI (V0.5.0-PREP)</p>
+          <p class="section-index">&sect;04 // DEVELOPER WORKFLOW CLI</p>
           <h2 id="cli-heading"><code>kworkerd</code> CLI: Wrangler-Style Dev Loop on Kubernetes</h2>
           <p class="section-lead">
             One static Go binary (also runnable as <code>kubectl kworkerd</code>) takes a Cloudflare Workers project from <code>wrangler.toml</code> / <code>wrangler.jsonc</code> to a digest-pinned <code>FROM scratch</code> OCI bundle and live logs &mdash; zero local Docker daemon, zero bucket secrets, zero drift from <code>kworkerd-stager</code>.
@@ -898,7 +898,7 @@
               <button class="copy-btn" type="button" data-copy-target="code-cli">[copy]</button>
             </div>
             <div class="code-body">
-              <pre id="code-cli"><code># Build locally (or install as kubectl-kworkerd on PATH):
+              <pre id="code-cli"><code># Download signed v0.5.0 binary from GitHub Releases (or build locally):
 make cli
 
 # 1. Scaffold minimal manifests from an existing Workers project:
@@ -959,12 +959,12 @@ kworkerd tail my-worker -n staging --json</code></pre>
               <button class="copy-btn" type="button" data-copy-target="code-install">[copy]</button>
             </div>
             <div class="code-body">
-              <pre id="code-install"><code># Render install.yaml (published v0.4.0 digests).
+              <pre id="code-install"><code># Render install.yaml (published v0.5.0 digests).
 # Default install.yaml OMITS the manager NetworkPolicy; API_CIDR (dual-stack
 # IPv4/IPv6, 1-4 CIDRs, no :dev leaks) renders the opt-in config/networkpolicy/ lockdown:
 make install-yaml \
-  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:18e1c6121f4d12a4f11cd4d85a571eabd8216c4bb1e70ce232cb83cb749095df" \
-  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:634f73d85537efffbb9d64feb73d77ab271ba26f6c37f29fba295745a9465d07" \
+  MANAGER_IMAGE="ghcr.io/av-elier/kworkerd-manager@sha256:793d0c48f44b107e92449ee7e2b517fa8841e0321eb1fb8c56422f9449d9cd76" \
+  STAGER_IMAGE="ghcr.io/av-elier/kworkerd-stager@sha256:7a31b728f012ae2e3f59235c6f3f503a12669f13440ba5d6c90dbb9db682e1cf" \
   API_CIDR="10.96.0.1/32" \  # optional; omit for no manager NetworkPolicy
   OUTPUT_DIR=./dist
 
@@ -1031,7 +1031,7 @@ jobs:
   release:
     if: "!contains(github.event.head_commit.message, '[pin]')"
     permissions: { contents: write, packages: write }
-    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@8efcbcecff199c80741dd3af5d7a4496ab16e07e # v0.4.0
+    uses: av-elier/kworkerd/.github/workflows/release-oci-bundle.yml@e37897f58c1335778bee7c3b9ea41e1933c2fb88 # v0.5.0
     with:
       image: ghcr.io/acme/agents-app
       build: npm ci &amp;&amp; npx esbuild src/index.ts --bundle --format=esm --outfile=dist/index.js &amp;&amp; cp wrangler.json dist/
@@ -1056,10 +1056,10 @@ jobs:
               <button class="copy-btn" type="button" data-copy-target="code-verify">[copy]</button>
             </div>
             <div class="code-body">
-              <pre id="code-verify"><code># Verify published v0.4.0 release assets from GitHub Releases:
+              <pre id="code-verify"><code># Verify published v0.5.0 release assets from GitHub Releases:
 cosign verify-blob \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/av-elier/kworkerd/.github/workflows/release.yml@refs/tags/v0.4.0" \
+  --certificate-identity "https://github.com/av-elier/kworkerd/.github/workflows/release.yml@refs/tags/v0.5.0" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   SHA256SUMS.txt
 
@@ -1069,7 +1069,7 @@ sha256sum -c SHA256SUMS.txt</code></pre>
           <aside class="marginalia">
             <p class="marginalia-label">NOTES &middot; SUPPLY CHAIN</p>
             <p>Keyless Sigstore verification binds <code>SHA256SUMS.txt</code> to the exact tag workflow identity on GitHub Actions OIDC.</p>
-            <p>Releases also ship per-arch SPDX JSON SBOMs, <code>crds.yaml</code>, <code>install.yaml</code>, and opt-in <code>prometheusrule.yaml</code>.</p>
+            <p>Releases ship per-arch SPDX JSON SBOMs, <code>crds.yaml</code>, <code>install.yaml</code>, <code>kworkerd-0.5.0.tgz</code>, 6 <code>kworkerd</code> CLI binaries, and opt-in <code>prometheusrule.yaml</code>.</p>
             <a class="marginalia-link" href="https://github.com/av-elier/kworkerd/blob/main/docs/security.md">Security model &rarr;</a>
           </aside>
         </div>
@@ -1172,12 +1172,12 @@ spec:
               <tr>
                 <th scope="row">Ephemeral previews &amp; routing</th>
                 <td><span class="glyph glyph--minus">[&mdash;]</span> Hand-rolled <code>HTTPRoute</code> + CronJob cleanup scripts</td>
-                <td><span class="glyph glyph--plus">[+]</span> Opt-in <code>spec.route &rarr; status.url</code> + <code>spec.lifecycle</code> TTL/expiry + <code>preview-worker.yml</code> (<code>v0.5.0-prep</code>)</td>
+                <td><span class="glyph glyph--plus">[+]</span> Opt-in <code>spec.route &rarr; status.url</code> + <code>spec.lifecycle</code> TTL/expiry + <code>preview-worker.yml</code></td>
               </tr>
               <tr>
                 <th scope="row">Developer workflow CLI</th>
                 <td><span class="glyph glyph--minus">[&mdash;]</span> Manual <code>wrangler.toml</code> rewrite, Docker build, <code>kubectl logs</code>/<code>describe</code></td>
-                <td><span class="glyph glyph--plus">[+]</span> Single-binary <code>kworkerd</code> CLI (<code>init</code> / <code>check</code> / <code>deploy</code> / <code>status</code> / <code>tail</code>, zero Docker daemon, <code>v0.5.0-prep</code>)</td>
+                <td><span class="glyph glyph--plus">[+]</span> Single-binary <code>kworkerd</code> CLI (<code>init</code> / <code>check</code> / <code>deploy</code> / <code>status</code> / <code>tail</code>, zero Docker daemon)</td>
               </tr>
               <tr>
                 <th scope="row">Best fit</th>
@@ -1191,7 +1191,7 @@ spec:
         <aside class="honesty-plaque" aria-labelledby="honesty-plaque-title">
           <div class="plaque-head">
             <h3 class="plaque-title" id="honesty-plaque-title">HONEST SCOPE PLAQUE &middot; V1ALPHA1</h3>
-            <span class="plaque-stamp">V0.4.0 PUBLISHED &middot; V0.5.0-PREP</span>
+            <span class="plaque-stamp">V0.5.0 PUBLISHED</span>
           </div>
           <ul class="plaque-list">
             <li class="plaque-item">
@@ -1212,7 +1212,7 @@ spec:
             </li>
             <li class="plaque-item">
               <span class="plaque-marker">[PENDING EXTERNAL GATES]</span>
-              <p><code>v0.4.0</code> (<code>8efcbce</code>) CI (<code>11/11</code>, <code>52952777739</code>) and signed public GHCR release artifacts + OCI Helm chart (<code>52958826697</code>) are live &mdash; see the <a href="https://github.com/av-elier/kworkerd/blob/main/docs/migration.md">migration</a>, <a href="https://github.com/av-elier/kworkerd/blob/main/docs/homelab.md">homelab</a>, and <a href="https://github.com/av-elier/kworkerd/blob/main/docs/r9-private-egress-spike.md">R9 private-egress spike</a> guides. Live caller runs of <code>release-oci-bundle.yml</code> &amp; <code>preview-worker.yml</code>, real <code>gs://</code> GCS e2e, and EKS Pod Identity / GKE Workload Identity verification (<code>R7</code>) remain pending cloud/app setup.</p>
+              <p><code>v0.5.0</code> (<code>e37897f</code>) CI (<code>11/11</code>, <code>53042112636</code>) and signed public GHCR release artifacts + OCI Helm chart + 6 CLI binaries (<code>53048296150</code>, 16 assets) are live &mdash; see the <a href="https://github.com/av-elier/kworkerd/blob/main/docs/migration.md">migration</a>, <a href="https://github.com/av-elier/kworkerd/blob/main/docs/homelab.md">homelab</a>, and <a href="https://github.com/av-elier/kworkerd/blob/main/docs/r9-private-egress-spike.md">R9 private-egress spike</a> guides. Live caller runs of <code>release-oci-bundle.yml</code> &amp; <code>preview-worker.yml</code>, real <code>gs://</code> GCS e2e, and EKS Pod Identity / GKE Workload Identity verification (<code>R7</code>) remain pending cloud/app setup.</p>
             </li>
           </ul>
         </aside>

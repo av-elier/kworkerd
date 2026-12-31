@@ -47,10 +47,10 @@ func TestRunInitProjectDetectionNoOverwriteAndPinRoundTrip(t *testing.T) {
 		t.Fatalf("PinManifestReference on init YAML failed: changed=%v err=%v", pinRes.Changed, err)
 	}
 
-	// Generated workflow pins v0.4.0 SHA.
+	// Generated workflow pins v0.5.0 SHA.
 	// #nosec G304 -- test reads generated workflow from t.TempDir().
 	wf, err := os.ReadFile(filepath.Join(dir, ".github", "workflows", "kworkerd-release.yml"))
-	if err != nil || !strings.Contains(string(wf), "8efcbcecff199c80741dd3af5d7a4496ab16e07e") || !strings.Contains(string(wf), "npm run build") {
+	if err != nil || !strings.Contains(string(wf), "e37897f58c1335778bee7c3b9ea41e1933c2fb88") || !strings.Contains(string(wf), "npm run build") {
 		t.Fatalf("unexpected workflow: err=%v body=%s", err, string(wf))
 	}
 
